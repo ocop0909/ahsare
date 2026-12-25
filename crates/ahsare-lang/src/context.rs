@@ -22,9 +22,13 @@ fn checked(source: &str) -> Result<Program, String> {
 
 /// Direct calls between named functions of a checked standalone module.
 /// A failure means callers are unknown, never that the module has no calls.
-pub fn local_calls(source: &str) -> Result<std::collections::BTreeMap<String, BTreeSet<String>>, String> {
+pub fn local_calls(
+    source: &str,
+) -> Result<std::collections::BTreeMap<String, BTreeSet<String>>, String> {
     let mut p = checked(source)?;
-    let names: BTreeSet<_> = p.functions.iter()
+    let names: BTreeSet<_> = p
+        .functions
+        .iter()
         .filter(|f| !desugar::generated_fn(&f.name))
         .map(|f| f.name.clone())
         .collect();

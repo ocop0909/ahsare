@@ -143,4 +143,8 @@ function  proved  count_positive: for every List[Int] xs
 
 A function does not have to notice every fault. Close the ones where the call printed is a result you would not accept.
 
+At handoff, `ahsare memory save` sets a baseline. Next session, `ahsare memory` lists changes and local callers. Locate names with `ahsare memory find NAME`.
+
+For a unique project function use `ahsare context @free` and `ahsare delta @free 'premium&amount>=500' 300`. On `E_AMBIGUOUS`, check `ahsare memory find free` and specify the file.
+
 For a standalone .ahs function, start with `ahsare context FILE FN 512` (bytes). Keep its first word REV. If the returned rule matches the requested guard, use the whole rule in `ahsare delta FILE FN 'premium&amount>=500' 300 --apply REV`. Omit `--apply REV` to preview. Stop on a guard mismatch. On `return=unknown`, inspect the body and test callers. `ahsare undo` restores the file.

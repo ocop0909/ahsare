@@ -16,6 +16,8 @@ ahsare context shop.ahs free 512
 ahsare delta shop.ahs free 'premium&amount>=500' 300
 ```
 
+For a unique project function, replace `shop.ahs free` with `@free` in both commands. [Project memory](PROJECT_MEMORY.md) explains lookup and how to review callers across sessions.
+
 The first word of either response identifies the input file revision. Review the intended rule, then pass that word as REV. An agent that has already read the context can skip the preview.
 
 ```sh

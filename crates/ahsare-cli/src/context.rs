@@ -4,25 +4,28 @@ use ahsare_lang::{context, disk};
 use std::path::Path;
 
 pub fn command(args: &[String]) -> Result<()> {
-    if let [cmd, target, rest @ ..] = args {
-        if cmd == "context" && target.starts_with('@') && !target.ends_with(".ahs") {
-            let name = &target[1..];
-            let path = crate::project_memory::resolve(name)?;
-            let mut expanded = vec![cmd.clone(), path.to_string_lossy().into_owned(), name.into()];
-            expanded.extend_from_slice(rest);
-            return command(&expanded);
-        }
-    }
     let usage = || {
         CliError::InvalidArgs(
-            "context FILE.ahs FN [BYTES] | delta FILE.ahs FN 'amount>=500' 300 [--apply REV]"
+            "context (FILE.ahs FN | @FN) [BYTES] | delta (FILE.ahs FN | @FN) TEST NEW [--apply REV]"
                 .into(),
         )
     };
-    let [cmd, file, name, rest @ ..] = args else {
+    let [cmd, target, tail @ ..] = args else {
         return Err(usage());
     };
-    let path = Path::new(file);
+    let resolved;
+    let (path, name, rest) = if let Some(name) = target
+        .strip_prefix('@')
+        .filter(|_| !target.ends_with(".ahs"))
+    {
+        resolved = crate::project_memory::resolve(name)?;
+        (resolved.as_path(), name, tail)
+    } else {
+        let [name, rest @ ..] = tail else {
+            return Err(usage());
+        };
+        (Path::new(target), name.as_str(), rest)
+    };
     if path.extension().and_then(|e| e.to_str()) != Some("ahs") {
         return Err(usage());
     }
@@ -35,8 +38,7 @@ pub fn command(args: &[String]) -> Result<()> {
             [n] => n.parse().map_err(|_| usage())?,
             _ => return Err(usage()),
         };
-        let text = context::describe_line(&source, name, budget)
-            .map_err(CliError::Diagnostic)?;
+        let text = context::describe_line(&source, name, budget).map_err(CliError::Diagnostic)?;
         println!("{text}");
         return Ok(());
     }

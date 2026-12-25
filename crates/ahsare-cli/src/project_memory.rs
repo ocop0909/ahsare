@@ -39,11 +39,16 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 fn directory() -> Result<PathBuf> {
-    let get = |key| std::env::var_os(key).filter(|s| !s.is_empty()).map(PathBuf::from);
+    let get = |key| {
+        std::env::var_os(key)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    };
     if let Some(path) = get("AHSARE_MEMORY_DIR") {
         return Ok(path);
     }
-    let base = get("XDG_DATA_HOME").or_else(|| get("LOCALAPPDATA"))
+    let base = get("XDG_DATA_HOME")
+        .or_else(|| get("LOCALAPPDATA"))
         .or_else(|| get("HOME").map(|h| h.join(".local/share")))
         .ok_or_else(|| error("set AHSARE_MEMORY_DIR"))?;
     Ok(base.join("ahsare/memory"))
@@ -51,7 +56,9 @@ fn directory() -> Result<PathBuf> {
 
 fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    fs::File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+    fs::File::open(path)?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
         return Err(error(&format!("too large: {}", path.display())));
     }
@@ -80,10 +87,19 @@ fn entry(path: &Path, text: &str, hash: String) -> Entry {
     } else {
         None
     };
-    Entry { hash, symbols, calls }
+    Entry {
+        hash,
+        symbols,
+        calls,
+    }
 }
 
-fn scan(root: &Path, project: String, previous: Option<&Snapshot>) -> Result<Snapshot> {
+fn scan(
+    root: &Path,
+    project: String,
+    previous: Option<&Snapshot>,
+    ahs_only: bool,
+) -> Result<Snapshot> {
     let mut files = BTreeMap::new();
     let mut folders = vec![root.to_path_buf()];
     let mut total = 0;
@@ -97,15 +113,23 @@ fn scan(root: &Path, project: String, previous: Option<&Snapshot>) -> Result<Sna
             let item = item?;
             let kind = item.file_type()?;
             let path = item.path();
-            if kind.is_dir() && !look::skip_directory(&path) {
+            if kind.is_dir() && !look::skip_directory(&path) && !path.join(".git").try_exists()? {
                 folders.push(path);
                 continue;
             }
-            if !kind.is_file() || !look::indexable(&path) || item.file_name().to_string_lossy().starts_with('.') {
+            if !kind.is_file()
+                || (ahs_only && path.extension() != Some(std::ffi::OsStr::new("ahs")))
+                || !look::indexable(&path)
+                || item.file_name().to_string_lossy().starts_with('.')
+            {
                 continue;
             }
-            let rel = path.strip_prefix(root).map_err(|_| error("outside project"))?;
-            let native = rel.to_str().filter(|s| !s.chars().any(char::is_control))
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|_| error("outside project"))?;
+            let native = rel
+                .to_str()
+                .filter(|s| !s.chars().any(char::is_control))
                 .ok_or_else(|| error("unrepresentable path"))?;
             #[cfg(windows)]
             let key = native.replace('\\', "/");
@@ -120,23 +144,33 @@ fn scan(root: &Path, project: String, previous: Option<&Snapshot>) -> Result<Sna
             let old = previous.and_then(|s| s.files.get(&key));
             let value = match old {
                 Some(e) if e.hash == hash => Entry {
-                    hash, symbols: e.symbols.clone(), calls: e.calls.clone(),
+                    hash,
+                    symbols: e.symbols.clone(),
+                    calls: e.calls.clone(),
                 },
                 _ => {
-                    let text = std::str::from_utf8(&bytes).map_err(|_| error(&format!("not UTF-8: {key}")))?;
+                    let text = std::str::from_utf8(&bytes)
+                        .map_err(|_| error(&format!("not UTF-8: {key}")))?;
                     entry(&path, text, hash)
                 }
             };
             files.insert(key, value);
         }
     }
-    Ok(Snapshot { schema: SCHEMA.into(), project, files })
+    Ok(Snapshot {
+        schema: SCHEMA.into(),
+        project,
+        files,
+    })
 }
 
 // Follow incoming edges in both versions. A removed call must not hide its former caller.
 fn review(old: &Entry, new: &Entry, changed: &BTreeSet<&str>) -> BTreeSet<String> {
     let mut reverse: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for graph in [old.calls.as_ref(), new.calls.as_ref()].into_iter().flatten() {
+    for graph in [old.calls.as_ref(), new.calls.as_ref()]
+        .into_iter()
+        .flatten()
+    {
         for (caller, callees) in graph {
             for callee in callees {
                 reverse.entry(callee).or_default().push(caller);
@@ -168,8 +202,14 @@ fn diff(before: &Snapshot, now: &Snapshot) -> Vec<Value> {
             (Some(a), Some(b)) => {
                 let mut changed = BTreeSet::new();
                 for name in a.symbols.keys().chain(b.symbols.keys()) {
-                    let fingerprints = |e: &Entry| e.symbols.get(name).into_iter().flatten()
-                        .map(|(_, hash)| hash.clone()).collect::<Vec<_>>();
+                    let fingerprints = |e: &Entry| {
+                        e.symbols
+                            .get(name)
+                            .into_iter()
+                            .flatten()
+                            .map(|(_, hash)| hash.clone())
+                            .collect::<Vec<_>>()
+                    };
                     if fingerprints(a) != fingerprints(b) {
                         changed.insert(name.as_str());
                     }
@@ -205,15 +245,27 @@ fn render(report: &Value, machine: bool) -> String {
     if machine {
         return format!("{report}\n");
     }
-    let mut out = format!("{} files={} symbols={} unchecked={}\n", report["mode"].as_str().unwrap_or(""),
-        report["source_files"], report["symbols"], report["unchecked"]);
+    let mut out = format!(
+        "{} files={} symbols={} unchecked={}\n",
+        report["mode"].as_str().unwrap_or(""),
+        report["source_files"],
+        report["symbols"],
+        report["unchecked"]
+    );
     if let Some(files) = report["files"].as_array() {
-        let label = if report["mode"] == "find" { "matches" } else { "changed" };
+        let label = if report["mode"] == "find" {
+            "matches"
+        } else {
+            "changed"
+        };
         out.push_str(&format!("{label}={}\n", files.len()));
         for row in files {
             let path = row["path"].as_str().unwrap_or("");
             if let Some(line) = row["line"].as_u64() {
-                out.push_str(&format!("{path}:{line} {}\n",row["name"].as_str().unwrap_or("")));
+                out.push_str(&format!(
+                    "{path}:{line} {}\n",
+                    row["name"].as_str().unwrap_or("")
+                ));
                 continue;
             }
             out.push_str(&format!("{} {path}", row["status"].as_str().unwrap_or("")));
@@ -246,12 +298,17 @@ pub fn resolve(name: &str) -> Result<PathBuf> {
     let key = project_key(&root);
     let path = directory()?.join(format!("{key}.json"));
     let old = load(&path, &key)?;
-    let now = scan(&root, key, old.as_ref())?;
+    let now = scan(&root, key, old.as_ref(), true)?;
     let mut hits = now.files.iter().filter(|(p, e)| {
-        p.ends_with(".ahs") && (e.symbols.contains_key(name)
-            || e.calls.as_ref().is_some_and(|graph| graph.contains_key(name)))
+        p.ends_with(".ahs")
+            && (e.symbols.contains_key(name)
+                || e.calls
+                    .as_ref()
+                    .is_some_and(|graph| graph.contains_key(name)))
     });
-    let (path, _) = hits.next().ok_or_else(|| CliError::Diagnostic("E_NAME".into()))?;
+    let (path, _) = hits
+        .next()
+        .ok_or_else(|| CliError::Diagnostic("E_NAME".into()))?;
     if hits.next().is_some() {
         return Err(CliError::Diagnostic("E_AMBIGUOUS use memory find".into()));
     }
@@ -287,9 +344,13 @@ pub fn command(args: &[String]) -> Result<()> {
             return Err(error("run memory save directly"));
         }
         fs::create_dir_all(&dir)?;
-        let lock = fs::OpenOptions::new().create(true).truncate(false).write(true)
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
             .open(dir.join(format!("{key}.lock")))?;
-        lock.try_lock().map_err(|_| error("another save is running"))?;
+        lock.try_lock()
+            .map_err(|_| error("another save is running"))?;
         Some(lock)
     } else {
         None
@@ -298,9 +359,18 @@ pub fn command(args: &[String]) -> Result<()> {
     if old.is_none() && mode == "diff" {
         return Err(error("no baseline: run ahsare memory save"));
     }
-    let now = scan(&root, key, old.as_ref())?;
-    let symbols: usize = now.files.values().flat_map(|e| e.symbols.values()).map(Vec::len).sum();
-    let unchecked = now.files.iter().filter(|(p,e)| p.ends_with(".ahs") && e.calls.is_none()).count();
+    let now = scan(&root, key, old.as_ref(), false)?;
+    let symbols: usize = now
+        .files
+        .values()
+        .flat_map(|e| e.symbols.values())
+        .map(Vec::len)
+        .sum();
+    let unchecked = now
+        .files
+        .iter()
+        .filter(|(p, e)| p.ends_with(".ahs") && e.calls.is_none())
+        .count();
     let mut report = json!({"schema":SCHEMA, "mode":mode, "source_files":now.files.len(),
         "symbols":symbols, "unchecked":unchecked});
     if mode == "diff" {
