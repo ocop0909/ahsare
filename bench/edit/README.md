@@ -91,3 +91,16 @@ python3 bench/edit/heldout_replay.py "$AHSARE" "$SMALL_LOG" "$LARGE_LOG"
 ```
 
 The score columns are file, arm, correct at first try, correct after retry, unlisted attempts, calls, prompt tokens, generated tokens and total. Keep raw completions and model files outside the source tree.
+
+### Five-language maintenance
+
+The [results and scope](../../docs/INTENT_CHECKS.md) distinguish the frozen baseline from the constrained follow-up. For both, use llama.cpp b6500 with Qwen2.5-Coder-0.5B-Instruct Q4_K_M on loopback port 19473, CPU only, one thread and one slot with context 2048. Use separate private output paths for the two arms. The scripts resume from complete rows in those files. Keep them outside version control.
+
+```sh
+python3 bench/edit/maintenance.py run "$BASE_LOG"
+python3 bench/edit/maintenance_constrained.py "$MASK_LOG"
+python3 bench/edit/maintenance_replay.py "$AHSARE" "$BASE_LOG" "$MASK_LOG"
+python3 bench/edit/session.py "$AHSARE"
+```
+
+Use the prebuilt binary from GitHub Actions for replay. The model logs are scored as data. The separate replay and undo checks use independently generated reference edits. The session audit needs tiktoken with cl100k_base and o200k_base cached. The cross-language execution fixture in `maintenance_verify.py` runs only on GitHub Actions via [the Dev Linux test](../../crates/ahsare-cli/tests/project_limits.rs). It renders the initial version and 30 reference versions, runs all five language implementations and compares each at the same 642 points. The same job also checks 30 pairs of exact and relative edits against each other and restores the original module after every application. The relative edits receive the reference noun phrase and signed adjustment as inputs.

@@ -8,14 +8,15 @@ fn shared_project_limits_on_github_linux() {
     {
         return;
     }
-    let status = std::process::Command::new("python3")
-        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .args([
-            "-B",
-            "bench/edit/maintenance_verify.py",
-            env!("CARGO_BIN_EXE_ahsare"),
-        ])
-        .status()
-        .unwrap();
-    assert!(status.success());
+    for script in [
+        "bench/edit/maintenance_verify.py",
+        "bench/edit/maintenance_replay.py",
+    ] {
+        let status = std::process::Command::new("python3")
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .args(["-B", script, env!("CARGO_BIN_EXE_ahsare")])
+            .status()
+            .unwrap();
+        assert!(status.success(), "{script}");
+    }
 }

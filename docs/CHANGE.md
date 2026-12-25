@@ -20,6 +20,8 @@ Replace `REV` with the first field of the preview. This example replaces 500 wit
 
 [Decision goals](GOALS.md) add `goal`, `repair`, `inherit` and `formula` rows, boundary examples and version comparison.
 
+[Intent planning](INTENT.md) adds sets of isolated integer points, pure decision gates, bounded affine operations, caller risk and shadow comparisons.
+
 ## Request format
 
 The short form takes one quoted region. For several decisions use `ahsare change task.txt` or `ahsare change -` with standard input. Each statement occupies one line. Blank lines and lines beginning with `#` after trimming are ignored. The following request assumes that VIP calls SHIP with premium true and REG calls it with premium false.

@@ -59,7 +59,7 @@ These four commands use Rust without Python. `grammar` filters up to 32 proposed
 
 ## Vocabulary and method selection
 
-The optional [agent client](AGENT.md) needs Python 3.11+, SQLite and tiktoken for the cost optimizer. Use the same model label and encoding for a forecast and its observations.
+The optional [agent client](AGENT.md) needs Python 3.11+ and SQLite. The optimizer can use Python tiktoken or the embedded [Rust counter](INTENT.md#paying-for-context-once). Use the same model label and encoding for a forecast and its observations.
 
 ```sh
 ahsare agent define vip 'premium=true,total=300..499=>true'

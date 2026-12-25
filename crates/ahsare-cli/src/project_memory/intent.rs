@@ -60,7 +60,11 @@ fn find(files: &Sources, query: &str) -> Result<String> {
                 .iter()
                 .map(|&word| {
                     let term = stem(word);
-                    if name.split('_').chain(marker.split('_')).any(|part| stem(part) == term) {
+                    if name
+                        .split('_')
+                        .chain(marker.split('_'))
+                        .any(|part| stem(part) == term)
+                    {
                         10 + term.len().min(24) as i32
                     } else if word.len() >= 3 && name.contains(word) {
                         5
@@ -388,7 +392,12 @@ pub fn command(args: &[String]) -> Result<()> {
             s => words.push(s),
         }
     }
-    if save && !matches!(words.first(), Some(&"solve" | &"join" | &"pick" | &"adjust")) {
+    if save
+        && !matches!(
+            words.first(),
+            Some(&"solve" | &"join" | &"pick" | &"adjust")
+        )
+    {
         return Err(err("E_ARGS save"));
     }
     let p = Project {
