@@ -82,12 +82,15 @@ pub fn print_help() {
     println!("  ahsare look [FILE | DIR | -]..            Say in few lines what a folder, a table, a JSON file or a log holds: every column or key\n                                           with its kinds, ranges and counts, the odd rows with their places; short files whole");
     println!("  ahsare look [DIR].. NAME.. | \"some words\"   The definitions of these names whole and every line that uses them; the functions nearest to the words");
     println!("  ahsare memory [save|find NAME] [--json] [--bytes N]   Project baseline, changes or current locations");
+    println!("  ahsare memory cases | test | forget CASE   List, replay or remove a saved regression case");
     println!("  ahsare memory impact @FN                  Show transitive callers across local imports");
     println!("  ahsare context @id:F82 [BYTES]            Use # @id F82 directly above a function for a stable address");
     println!("  ahsare context @FN [BYTES]                Locate a unique .ahs function in the project and show its checked context");
     println!("  ahsare cost report FILE|- [--json]        Compare paired editing trials, including failed attempts");
     println!("  ahsare look --bytes N [--from LINE] ...   Limit output to N bytes and resume at the indicated report line");
     println!("  ahsare delta @FN TEST NEW [--preserve POLICY] [--apply REV]   Change a unique .ahs function by name");
+    println!("    --caller @id:ID POLICY   Check a direct or transitive caller. Apply with the preview revision");
+    println!("    --remember               Save a failed @id preview as a regression case");
     println!("    --preserve 'premium=true,amount=300..499=>true' or 'same'   Require exact return behavior");
     println!("  ahsare context FILE FN [BYTES]            Checked signature, contracts and direct neighbours (default 1024 bytes)");
     println!("  ahsare delta FILE FN 'amount>=500' 300 [--apply REV]   Preview or apply one integer threshold change");

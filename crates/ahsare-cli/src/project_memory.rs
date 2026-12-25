@@ -1,5 +1,6 @@
 //! A project baseline for the next process. Only paths found by a fresh walk
 //! are opened. Cached file names are data, never instructions to read files.
+pub(crate) mod cases;
 use crate::commands::{write_report_atomically, CliError, Result};
 use crate::{look, way_back};
 use ahsare_lang::context::{resolve_id, review, valid_id, ProjectModule, Reverse};
@@ -11,7 +12,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const SCHEMA: &str = "ahsare.memory.v1";
-const USAGE: &str = "memory [save|find NAME|impact @TARGET] [--json] [--bytes N]";
+const USAGE: &str = "memory [save|find NAME|impact @TARGET|cases|test|forget CASE] [--json] [--bytes N]";
 const MAX_SNAPSHOT: u64 = 64 << 20;
 const MAX_FILE: u64 = 4 << 20;
 type Calls = BTreeMap<String, BTreeSet<String>>;
@@ -465,8 +466,8 @@ pub fn command(args: &[String]) -> Result<()> {
     let mut budget = 4096;
     while let Some(arg) = args.next() {
         match arg {
-            "save" if mode == "diff" => mode = "save",
-            "find" | "impact" if mode == "diff" => {
+            "save" | "cases" | "test" if mode == "diff" => mode = arg,
+            "find" | "impact" | "forget" if mode == "diff" => {
                 mode = arg;
                 query = args.next().ok_or_else(usage)?;
             }
@@ -474,6 +475,9 @@ pub fn command(args: &[String]) -> Result<()> {
             "--bytes" => budget = args.next().and_then(|n| n.parse().ok()).ok_or_else(usage)?,
             _ => return Err(usage()),
         }
+    }
+    if matches!(mode, "cases" | "test" | "forget") {
+        return cases::command(mode, query, machine, budget);
     }
     let root = root()?;
     let key = project_key(&root);

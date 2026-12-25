@@ -482,3 +482,102 @@ fn preserve_refuses_to_guess_about_effects_and_accepts_an_inert_threshold() {
     let change = p.ok(&["delta", "@f", "n>=500", "300", "--preserve", "same"]);
     assert!(change.contains("preserve=proved scope=return"));
 }
+
+const SHIPPING: &str = "# @id S1\nfn free(premium: Bool, amount: Int) -> Bool:\n    return premium and amount >= 500\n";
+const QUOTE: &str = "import \"rules\" as rates\nfn quote(n: Int, member: Bool) -> Bool:\n    return rates.free(member, n)\n";
+const CLIENTS: &str = "import \"cart\" (quote)\n# @id REG\nfn regular(total: Int) -> Bool:\n    return quote(total, false)\n# @id VIP\nfn special(total: Int) -> Bool:\n    return quote(total, true)\n";
+
+fn shipping(name: &str) -> Project {
+    let p = Project::new(name);
+    p.put("a/rules.ahs", SHIPPING);
+    p.put("a/cart.ahs", QUOTE);
+    p.put("a/app.ahs", CLIENTS);
+    p
+}
+
+#[test]
+fn caller_write_requires_current_proof_and_matches_real_program_results() {
+    let p = shipping("linked");
+    let args = ["delta", "@id:S1", "amount>=500", "300", "--preserve",
+        "premium=true,amount=300..499=>true", "--caller", "@id:REG", "same",
+        "--caller", "@id:VIP", "total=300..499=>true"];
+    let preview = p.ok(&args);
+    assert!(preview.contains("callers=proved:2"));
+    let mut write = args.to_vec();
+    write.extend(["--apply", preview.split_whitespace().next().unwrap()]);
+    p.put("a/cart.ahs", &format!("{QUOTE}# new revision\n"));
+    let stale = p.run("a", &write);
+    assert!(!stale.status.success());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("E_STALE"));
+    assert_eq!(std::fs::read_to_string(p.0.join("a/rules.ahs")).unwrap(), SHIPPING);
+    p.put("a/cart.ahs", QUOTE);
+    let mut app = format!("{CLIENTS}fn main():\n");
+    for n in [299, 300, 499, 500] {
+        app.push_str(&format!("    print(regular({n}))\n    print(special({n}))\n"));
+    }
+    p.put("a/app.ahs", &app);
+    let run = || p.ok(&["run", "--interp", "--no-return-value", "app.ahs"]).to_lowercase();
+    let before = run();
+    assert_eq!(before.trim(), "false\nfalse\nfalse\nfalse\nfalse\nfalse\nfalse\ntrue");
+    let preview = p.ok(&args);
+    *write.last_mut().unwrap() = preview.split_whitespace().next().unwrap();
+    p.ok(&write);
+    assert_eq!(run().trim(), "false\nfalse\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue");
+    p.ok(&["undo"]);
+    assert_eq!(run(), before);
+}
+
+#[test]
+fn remembered_caller_is_replayed_after_rename_and_across_processes() {
+    let p = shipping("cases");
+    let reject = ["delta", "@id:S1", "amount>=500", "300", "--caller", "@id:VIP", "same"];
+    assert!(!p.run("a", &reject).status.success());
+    assert_eq!(p.ok(&["memory", "cases"]), "cases=0\n");
+    let mut save = reject.to_vec();
+    save.push("--remember");
+    for _ in 0..2 {
+        let out = p.run("a", &save);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("caller=@id:VIP saved="), "{out:?}");
+    }
+    p.ok(&["memory", "save"]);
+    let list: Value = serde_json::from_str(&p.ok(&["memory", "cases", "--json"])).unwrap();
+    assert_eq!(list.as_object().unwrap().len(), 1);
+    let token = list.as_object().unwrap().keys().next().unwrap();
+    assert_eq!(list[token]["id"], "VIP");
+    assert_eq!(list[token]["check"]["inputs"]["total"], 300);
+    assert_eq!(list[token]["check"]["expected"], false);
+    assert_eq!(p.run("b", &["memory", "test"]).stdout, b"passed=0\n");
+    p.put("a/app.ahs", &CLIENTS.replace("special", "discount"));
+    assert_eq!(p.ok(&["memory", "test"]), "passed=1\n");
+    let summary = p.ok(&["context", "@id:S1"]);
+    let apply = ["delta", "@id:S1", "amount>=500", "300", "--apply", summary.split_whitespace().next().unwrap()];
+    let rejected = p.run("a", &apply);
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("E_REGRESSION"));
+    assert_eq!(std::fs::read_to_string(p.0.join("a/rules.ahs")).unwrap(), SHIPPING);
+    assert!(!p.run("a", &["memory", "forget", token, "--bytes", "1"]).status.success());
+    assert_eq!(p.ok(&["memory", "test"]), "passed=1\n");
+    p.ok(&["memory", "forget", token]);
+    p.ok(&apply);
+    p.ok(&["undo"]);
+    assert_eq!(p.ok(&["memory", "test"]), "passed=0\n");
+}
+
+#[test]
+fn missing_required_change_records_the_desired_value_and_blocks_unproved_replay() {
+    let p = shipping("required");
+    let args = ["delta", "@id:S1", "amount>=500", "301", "--preserve",
+        "premium=true,amount=300..499=>true", "--remember"];
+    let out = p.run("a", &args);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("saved="));
+    let out = p.run("a", &["memory", "test"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("expected=true got=false"));
+    let ctx = p.ok(&["context", "@id:S1"]);
+    let good = p.ok(&["delta", "@id:S1", "amount>=500", "300", "--apply", ctx.split_whitespace().next().unwrap()]);
+    assert!(good.contains("cases=1"));
+    assert_eq!(p.ok(&["memory", "test"]), "passed=1\n");
+    p.put("a/rules.ahs", &SHIPPING.replace("return", "print(amount)\n    return"));
+    let test = p.run("a", &["memory", "test"]);
+    assert!(!test.status.success());
+    assert!(String::from_utf8_lossy(&test.stderr).contains("E_UNPROVEN"));
+}

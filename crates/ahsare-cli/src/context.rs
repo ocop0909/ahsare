@@ -1,4 +1,5 @@
 use crate::commands::{CliError, Result};
+use crate::project_memory::cases;
 use crate::way_back;
 use ahsare_lang::{context, disk};
 use std::path::Path;
@@ -6,7 +7,7 @@ use std::path::Path;
 pub fn command(args: &[String]) -> Result<()> {
     let usage = || {
         CliError::InvalidArgs(
-            "context (FILE.ahs FN | @FN) [BYTES] | delta (FILE.ahs FN | @FN) TEST NEW [--preserve POLICY] [--apply REV]"
+            "context (FILE.ahs FN | @FN) [BYTES] | delta (FILE.ahs FN | @FN) TEST NEW [--preserve POLICY] [--caller @id:ID POLICY] [--remember | --apply REV]"
                 .into(),
         )
     };
@@ -52,27 +53,73 @@ pub fn command(args: &[String]) -> Result<()> {
     let [key, value, opts @ ..] = rest else {
         return Err(usage());
     };
-    let (policy, opts) = match opts {
-        [flag, spec, rest @ ..] if flag == "--preserve" => (Some(spec.as_str()), rest),
-        _ => (None, opts),
-    };
-    let new = value.parse().map_err(|_| usage())?;
-    let change = match &module {
-        Some(m) => m.delta_with_policy(name, key, new, policy),
-        None => context::delta_with_policy(&source, name, key, new, policy),
+    let mut policy = None;
+    let mut callers = Vec::new();
+    let mut remember = false;
+    let mut apply = None;
+    let mut flags = opts.iter().map(String::as_str);
+    while let Some(flag) = flags.next() {
+        match flag {
+            "--preserve" if policy.is_none() => policy = Some(flags.next().ok_or_else(usage)?),
+            "--caller" if query.is_some() => {
+                let id = flags.next().and_then(|v| v.strip_prefix("@id:"))
+                    .filter(|id| context::valid_id(id)).ok_or_else(usage)?;
+                callers.push((id.to_owned(), flags.next().ok_or_else(usage)?.to_owned()));
+            }
+            "--remember" if !remember => remember = true,
+            "--apply" if apply.is_none() => apply = Some(flags.next().ok_or_else(usage)?),
+            _ => return Err(usage()),
+        }
     }
-    .map_err(CliError::Diagnostic)?;
-    match opts {
-        [] => println!("{}", change.report),
-        [flag, rev] if flag == "--apply" => {
-            if rev != &change.revision || read()? != source {
+    let target_id = query.and_then(|v| v.strip_prefix("id:"));
+    if remember && (target_id.is_none() || apply.is_some() || (policy.is_none() && callers.is_empty())) {
+        return Err(usage());
+    }
+    let new = value.parse().map_err(|_| usage())?;
+    let mut change = match &module {
+        Some(m) => match m.reviewed_delta(name, key, new, policy, &callers) {
+            Ok(change) => change,
+            Err(mut failure) => {
+                if remember {
+                    if let (Some(id), Some(case)) = (failure.caller.as_deref().or(target_id), failure.witness) {
+                        let token = cases::remember(id, case)?;
+                        failure.message.push_str(&format!(" saved={token}"));
+                    }
+                }
+                return Err(CliError::Diagnostic(failure.message));
+            }
+        },
+        None => context::delta_with_policy(&source, name, key, new, policy)
+            .map_err(CliError::Diagnostic)?,
+    };
+    if let Some(addr) = &address {
+        let n = cases::check_candidate(addr, &change.source)?;
+        if n != 0 {
+            change.report.push_str(&format!(" cases={n}"));
+        }
+    }
+    match apply {
+        None => println!("{}", change.report),
+        Some(rev) => {
+            if rev != change.revision || read()? != source {
                 return Err(CliError::Diagnostic("E_STALE".into()));
             }
             if let Some(query) = query {
                 let fresh = crate::project_memory::resolve(query)?;
-                if fresh.path != path || fresh.name != name || fresh.module()?.revision() != *rev {
+                if fresh.path != path || fresh.name != name || fresh.source() != source {
                     return Err(CliError::Diagnostic("E_STALE".into()));
                 }
+                let m = fresh.module()?;
+                let revision = if callers.is_empty() {
+                    m.revision()
+                } else {
+                    m.reviewed_delta(name, key, new, policy, &callers)
+                        .map_err(|e| CliError::Diagnostic(e.message))?.revision
+                };
+                if revision != rev {
+                    return Err(CliError::Diagnostic("E_STALE".into()));
+                }
+                cases::check_candidate(&fresh, &change.source)?;
             }
             if way_back::active() || std::env::var("AHSARE_UNDO").is_ok_and(|s| s == "0") {
                 return Err(CliError::Diagnostic(
@@ -88,7 +135,6 @@ pub fn command(args: &[String]) -> Result<()> {
             result.map_err(|e| CliError::Diagnostic(format!("E_WRITE {e}")))?;
             println!("applied {}", change.report);
         }
-        _ => return Err(usage()),
     }
     Ok(())
 }

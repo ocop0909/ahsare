@@ -1,10 +1,10 @@
 //! Exact comparison of a restricted pair of typed Boolean return expressions.
 //! All atoms are constant on each cell of a finite input partition. Compile
 //! every branch first, including branches that short-circuit at evaluation time.
-use crate::ast::{BinOp, Expr, FnDecl, Stmt, TypeAnn, UnaryOp};
-use std::collections::{BTreeMap, BTreeSet};
-use serde::{Deserialize, Serialize};
 use crate::ast::Program;
+use crate::ast::{BinOp, Expr, FnDecl, Stmt, TypeAnn, UnaryOp};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A single required return value at typed inputs. No source or executable text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,7 +30,11 @@ pub struct Rejection {
 
 impl From<String> for Rejection {
     fn from(message: String) -> Self {
-        Self { message, caller: None, witness: None }
+        Self {
+            message,
+            caller: None,
+            witness: None,
+        }
     }
 }
 
@@ -39,7 +43,6 @@ impl From<&str> for Rejection {
         message.to_owned().into()
     }
 }
-
 
 const UNKNOWN: &str = "E_UNPROVEN expected pure Bool decision";
 const INVALID: &str = "E_POLICY expected same or field=lo..hi,flag=true=>true";
@@ -280,14 +283,25 @@ pub(super) fn prove(old: &FnDecl, new: &FnDecl, spec: &str) -> Result<String, Re
                 Some(true) => "false->true",
                 Some(false) => "true->false",
             };
-            let inputs = axes.iter().zip(&values).map(|(axis, &n)| {
-                let v = if axis.boolean { Input::Bool(n != 0) } else { Input::Int(n) };
-                (axis.name.to_owned(), v)
-            }).collect();
+            let inputs = axes
+                .iter()
+                .zip(&values)
+                .map(|(axis, &n)| {
+                    let v = if axis.boolean {
+                        Input::Bool(n != 0)
+                    } else {
+                        Input::Int(n)
+                    };
+                    (axis.name.to_owned(), v)
+                })
+                .collect();
             return Err(Rejection {
                 message: format!("E_PRESERVE {args} expected={expected} got={a}->{b}"),
                 caller: None,
-                witness: Some(Witness { inputs, expected: want.unwrap_or(a) }),
+                witness: Some(Witness {
+                    inputs,
+                    expected: want.unwrap_or(a),
+                }),
             });
         }
     }
@@ -310,7 +324,8 @@ impl Expansion<'_> {
             return Err("E_UNPROVEN recursive or deep call".into());
         }
         let f = &self.program.functions[at];
-        if f.params.len() != args.len() || f.params.len() > 32
+        if f.params.len() != args.len()
+            || f.params.len() > 32
             || f.return_type != Some(TypeAnn::Bool)
             || self.program.contracts.iter().any(|c| c.fn_name == f.name)
         {
@@ -330,10 +345,18 @@ impl Expansion<'_> {
         match e {
             Expr::IntLit(..) | Expr::BoolLit(..) => Ok(e.clone()),
             Expr::Var(name, _) => {
-                let i = f.params.iter().position(|p| &p.name == name).ok_or(UNKNOWN)?;
+                let i = f
+                    .params
+                    .iter()
+                    .position(|p| &p.name == name)
+                    .ok_or(UNKNOWN)?;
                 Ok(args[i].clone())
             }
-            Expr::Call { name, args: supplied, .. } => {
+            Expr::Call {
+                name,
+                args: supplied,
+                ..
+            } => {
                 let at = super::target(self.program, name).map_err(|_| UNKNOWN)?;
                 let dest = &self.program.functions[at];
                 if dest.params.len() != supplied.len() || supplied.len() > 32 {
@@ -344,30 +367,50 @@ impl Expansion<'_> {
                     let ty = match value {
                         Expr::BoolLit(..) => TypeAnn::Bool,
                         Expr::IntLit(..) => TypeAnn::Int64,
-                        Expr::Var(id, _) => f.params.iter().find(|p| &p.name == id)
-                            .and_then(|p| p.ty.clone()).ok_or(UNKNOWN)?,
+                        Expr::Var(id, _) => f
+                            .params
+                            .iter()
+                            .find(|p| &p.name == id)
+                            .and_then(|p| p.ty.clone())
+                            .ok_or(UNKNOWN)?,
                         _ => return Err(UNKNOWN.into()),
                     };
-                    if !matches!(ty, TypeAnn::Bool | TypeAnn::Int64) || param.ty.as_ref() != Some(&ty) {
+                    if !matches!(ty, TypeAnn::Bool | TypeAnn::Int64)
+                        || param.ty.as_ref() != Some(&ty)
+                    {
                         return Err(UNKNOWN.into());
                     }
                     bound.push(self.expression(value, f, args)?);
                 }
                 self.enter(at, &bound)
             }
-            Expr::Unary { op: UnaryOp::Not, expr, line } => Ok(Expr::Unary {
+            Expr::Unary {
+                op: UnaryOp::Not,
+                expr,
+                line,
+            } => Ok(Expr::Unary {
                 op: UnaryOp::Not,
                 expr: Box::new(self.expression(expr, f, args)?),
                 line: *line,
             }),
-            Expr::Binary { op, left, right, line } => {
+            Expr::Binary {
+                op,
+                left,
+                right,
+                line,
+            } => {
                 let a = self.expression(left, f, args)?;
                 let b = self.expression(right, f, args)?;
                 if let (Expr::IntLit(x, _), Expr::IntLit(y, _)) = (&a, &b) {
                     let value = crate::value::int_cmp(*op, *x, *y).ok_or(UNKNOWN)?;
                     return Ok(Expr::BoolLit(value, *line));
                 }
-                Ok(Expr::Binary { op: *op, left: Box::new(a), right: Box::new(b), line: *line })
+                Ok(Expr::Binary {
+                    op: *op,
+                    left: Box::new(a),
+                    right: Box::new(b),
+                    line: *line,
+                })
             }
             _ => Err(UNKNOWN.into()),
         }
@@ -376,13 +419,26 @@ impl Expansion<'_> {
 
 pub(super) fn expand(p: &Program, at: usize, required: Option<&str>) -> Result<FnDecl, String> {
     let mut f = p.functions[at].clone();
-    let mut exp = Expansion { program: p, required, reached: false, remaining: 256, stack: Vec::new() };
-    let args = f.params.iter().map(|p| Expr::Var(p.name.clone(), f.line)).collect::<Vec<_>>();
+    let mut exp = Expansion {
+        program: p,
+        required,
+        reached: false,
+        remaining: 256,
+        stack: Vec::new(),
+    };
+    let args = f
+        .params
+        .iter()
+        .map(|p| Expr::Var(p.name.clone(), f.line))
+        .collect::<Vec<_>>();
     let value = exp.enter(at, &args)?;
     if required.is_some() && !exp.reached {
         return Err("E_CALLER unrelated".into());
     }
-    f.body = vec![Stmt::Return { value: Some(value), line: f.line }];
+    f.body = vec![Stmt::Return {
+        value: Some(value),
+        line: f.line,
+    }];
     Ok(f)
 }
 

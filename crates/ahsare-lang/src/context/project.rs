@@ -39,10 +39,16 @@ pub fn resolve_id(files: &Sources, id: &str) -> Result<Node, String> {
     }
     let (path, line) = found.ok_or("E_NAME")?;
     let module = ProjectModule::load(path, files, &mut (256 << 20))?;
-    let name = module.program.functions.iter().find(|f| {
-        !desugar::generated_fn(&f.name) && !desugar::hidden_fn(&f.name)
-            && module.bundle.locate(f.line) == (path.as_str(), line)
-    }).ok_or_else(|| format!("E_ID {path}:{line} expected checked function"))?;
+    let name = module
+        .program
+        .functions
+        .iter()
+        .find(|f| {
+            !desugar::generated_fn(&f.name)
+                && !desugar::hidden_fn(&f.name)
+                && module.bundle.locate(f.line) == (path.as_str(), line)
+        })
+        .ok_or_else(|| format!("E_ID {path}:{line} expected checked function"))?;
     Ok((path.clone(), name.name.clone()))
 }
 
@@ -89,14 +95,19 @@ pub fn impact(files: &Sources, path: &str, name: &str) -> Result<String, String>
         }
         for (caller, edges) in graph.calls {
             for target in edges {
-                reverse.entry(target).or_default().insert((file.clone(), caller.clone()));
+                reverse
+                    .entry(target)
+                    .or_default()
+                    .insert((file.clone(), caller.clone()));
             }
         }
     }
     let line = line.ok_or("E_UNCHECKED")?;
     let callers = review(&reverse, path, &BTreeSet::from([name]));
     let list = callers.into_iter().collect::<Vec<_>>().join(",");
-    Ok(format!("{path}:{line} {name} unchecked={unchecked} review={list}"))
+    Ok(format!(
+        "{path}:{line} {name} unchecked={unchecked} review={list}"
+    ))
 }
 
 /// Checked declarations and direct edges leaving functions in the entry file.
@@ -183,7 +194,14 @@ impl<'a> ProjectModule<'a> {
 
     /// Budget the reply without CLI framing.
     pub fn describe(&self, name: &str, limit: usize) -> Result<String, String> {
-        summary(&self.program, self.own(name)?, &self.revision(), limit, 0, |s| self.bundle.demangle(s))
+        summary(
+            &self.program,
+            self.own(name)?,
+            &self.revision(),
+            limit,
+            0,
+            |s| self.bundle.demangle(s),
+        )
     }
 
     pub fn describe_line(&self, name: &str, limit: usize) -> Result<String, String> {
@@ -208,7 +226,8 @@ impl<'a> ProjectModule<'a> {
         new: i64,
         policy: Option<&str>,
     ) -> Result<Delta, String> {
-        self.reviewed_delta(name, key, new, policy, &[]).map_err(|e| e.message)
+        self.reviewed_delta(name, key, new, policy, &[])
+            .map_err(|e| e.message)
     }
 
     /// Check explicit caller policies against the original and candidate bundles.
@@ -279,17 +298,29 @@ impl<'a> ProjectModule<'a> {
         let rev = stamp.finalize().to_hex()[..16].to_owned();
         delta.report.replace_range(..delta.revision.len(), &rev);
         delta.revision = rev;
-        delta.report.push_str(&format!(" callers=proved:{}", callers.len()));
+        delta
+            .report
+            .push_str(&format!(" callers=proved:{}", callers.len()));
         Ok(delta)
     }
 
-    fn expanded(&self, name: &str, required: Option<(&str, usize)>) -> Result<crate::ast::FnDecl, String> {
+    fn expanded(
+        &self,
+        name: &str,
+        required: Option<(&str, usize)>,
+    ) -> Result<crate::ast::FnDecl, String> {
         let at = self.own(name)?;
         let callee = if let Some(location) = required {
-            let f = self.program.functions.iter().find(|f| {
-                !desugar::generated_fn(&f.name) && !desugar::hidden_fn(&f.name)
-                    && self.bundle.locate(f.line) == location
-            }).ok_or("E_CALLER unrelated")?;
+            let f = self
+                .program
+                .functions
+                .iter()
+                .find(|f| {
+                    !desugar::generated_fn(&f.name)
+                        && !desugar::hidden_fn(&f.name)
+                        && self.bundle.locate(f.line) == location
+                })
+                .ok_or("E_CALLER unrelated")?;
             Some(f.name.as_str())
         } else {
             None
@@ -390,22 +421,48 @@ mod caller_tests {
     fn caller_proofs_bind_the_import_closure_and_generate_typed_examples() {
         let mut files = shop();
         let m = ProjectModule::load("rules.ahs", &files, &mut 4096).unwrap();
-        let checks = [("REG".into(), "same".into()), ("VIP".into(), "total=300..499=>true".into())];
-        let good = m.reviewed_delta("free", "amount>=500", 300, None, &checks).unwrap();
+        let checks = [
+            ("REG".into(), "same".into()),
+            ("VIP".into(), "total=300..499=>true".into()),
+        ];
+        let good = m
+            .reviewed_delta("free", "amount>=500", 300, None, &checks)
+            .unwrap();
         assert!(good.report.contains("callers=proved:2"));
-        let err = m.reviewed_delta("free", "amount>=500", 300, None,
-            &[("VIP".into(), "same".into())]).err().unwrap();
-        assert!(err.message.contains("total=300 expected=same got=false->true"), "{}", err.message);
+        let err = m
+            .reviewed_delta(
+                "free",
+                "amount>=500",
+                300,
+                None,
+                &[("VIP".into(), "same".into())],
+            )
+            .err()
+            .unwrap();
+        assert!(
+            err.message
+                .contains("total=300 expected=same got=false->true"),
+            "{}",
+            err.message
+        );
         assert_eq!(err.caller.as_deref(), Some("VIP"));
         let case = err.witness.unwrap();
-        ProjectModule::load("app.ahs", &files, &mut 4096).unwrap().replay("special", &case).unwrap();
+        ProjectModule::load("app.ahs", &files, &mut 4096)
+            .unwrap()
+            .replay("special", &case)
+            .unwrap();
         files.get_mut("cart.ahs").unwrap().push_str("# edited\n");
         let m = ProjectModule::load("rules.ahs", &files, &mut 4096).unwrap();
-        let fresh = m.reviewed_delta("free", "amount>=500", 300, None, &checks).unwrap();
+        let fresh = m
+            .reviewed_delta("free", "amount>=500", 300, None, &checks)
+            .unwrap();
         assert_ne!(good.revision, fresh.revision);
         files.insert("rules.ahs".into(), good.source);
         let after = ProjectModule::load("app.ahs", &files, &mut 4096).unwrap();
-        assert!(after.replay("special", &case).unwrap_err().starts_with("E_REGRESSION"));
+        assert!(after
+            .replay("special", &case)
+            .unwrap_err()
+            .starts_with("E_REGRESSION"));
     }
 
     #[test]
@@ -414,7 +471,16 @@ mod caller_tests {
         files.insert("other.ahs".into(), "import \"rules\"\n# @id X\nfn other(n: Int) -> Bool:\n    return n >= 500\n# @id Y\nfn writes(n: Int) -> Bool:\n    print(n)\n    return free(false, n)\n".into());
         let m = ProjectModule::load("rules.ahs", &files, &mut 4096).unwrap();
         for (id, code) in [("X", "E_CALLER"), ("Y", "E_UNPROVEN"), ("S1", "E_CALLER")] {
-            let error = m.reviewed_delta("free", "amount>=500", 300, None, &[(id.into(), "same".into())]).err().unwrap();
+            let error = m
+                .reviewed_delta(
+                    "free",
+                    "amount>=500",
+                    300,
+                    None,
+                    &[(id.into(), "same".into())],
+                )
+                .err()
+                .unwrap();
             assert!(error.message.starts_with(code), "{}", error.message);
             assert!(error.witness.is_none());
         }
