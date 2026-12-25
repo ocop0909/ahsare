@@ -1564,6 +1564,42 @@ fn par_eager() -> bool {
 thread_local! {
     /// Set while this thread works out a loop's calls ahead.
     static PRE_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set while a checked part is worked out ahead (docs/DESIGN_V129.md): calls cheaper
+    /// than [`CHECKED_MIN_NS`] each give no part, since the loop's check on every pass would
+    /// cost more than the threads save.
+    static PRE_CHECKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The slots `par_map` runs its items in on the calling thread, kept between calls: a
+    /// small loop inside a long one asks for work ahead on every pass of the long one, and
+    /// a fresh stack of `STACK_SLOTS` values each time cost more than the loop itself.
+    /// Every call leaves its slots empty (`run_in` clears its frame), so the stack comes
+    /// back as it went.
+    static PAR_STACK: std::cell::RefCell<Vec<Value>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The fewest elements `__par_pre` works out ahead at once.
+const PRE_MIN_PART: usize = 8;
+
+/// The least time of one call, in nanoseconds, for a checked part (see `PRE_CHECKED`).
+const CHECKED_MIN_NS: u128 = 2_000;
+
+/// The thread's `PAR_STACK`, given back when dropped.
+struct ParStack(Vec<Value>);
+
+impl ParStack {
+    fn take() -> Self {
+        let mut s = PAR_STACK.with(|p| std::mem::take(&mut *p.borrow_mut()));
+        if s.len() < STACK_SLOTS {
+            s = vec![Value::Unit; STACK_SLOTS];
+        }
+        ParStack(s)
+    }
+}
+
+impl Drop for ParStack {
+    fn drop(&mut self) {
+        let s = std::mem::take(&mut self.0);
+        PAR_STACK.with(|p| *p.borrow_mut() = s);
+    }
 }
 
 /// One item of a parallel comprehension: `None` when its condition leaves it out.
@@ -1662,11 +1698,32 @@ impl AhsareInterpreter {
         args: &[Value],
         depth: (usize, usize),
     ) -> Result<Value, LangError> {
-        let none = || Ok(Value::List(crate::List::new(Vec::new())));
-        let [items, item, cond, caps, plain, from] = args else {
-            return Err(LangError::RuntimeError(
-                "`__par_pre` takes 6 arguments".into(),
-            ));
+        // The seventh argument: 0, or 1 for the values with the elements they were worked out
+        // from (`[values, elements]`, for `__par_ok`), or 2 for that over the second of each
+        // pair the loop walks (docs/DESIGN_V129.md).
+        let (items, item, cond, caps, plain, from, mode) = match args {
+            [items, item, cond, caps, plain, from] => (items, item, cond, caps, plain, from, 0),
+            [items, item, cond, caps, plain, from, mode] => {
+                let mode = match mode {
+                    Value::Int(m) => *m,
+                    Value::Bool(true) => 1,
+                    _ => 0,
+                };
+                (items, item, cond, caps, plain, from, mode)
+            }
+            _ => {
+                return Err(LangError::RuntimeError(
+                    "`__par_pre` takes 6 or 7 arguments".into(),
+                ))
+            }
+        };
+        let empty = || Value::List(crate::List::new(Vec::new()));
+        let none = || {
+            Ok(if mode != 0 {
+                Value::List(crate::List::new(vec![empty(), empty()]))
+            } else {
+                empty()
+            })
         };
         // A traced run records every step on this thread, in order; a run that keeps the
         // errors a `try` took (`--caught`) keeps them on this thread too.
@@ -1692,7 +1749,24 @@ impl AhsareInterpreter {
             return none();
         }
         let w = from.max(threads * 32).min(1 << 15).min(n - from);
-        let window: Vec<Value> = (from..from + w).filter_map(|i| list.get(i)).collect();
+        // A part of a few elements gives threads nothing to share, and a list that grows
+        // just ahead of the loop would ask again every few passes: no part, and with an
+        // empty answer the loop stops asking.
+        if w < PRE_MIN_PART {
+            return none();
+        }
+        let mut window: Vec<Value> = (from..from + w).filter_map(|i| list.get(i)).collect();
+        if mode == 2 {
+            let mut seconds = Vec::with_capacity(window.len());
+            for p in &window {
+                match p {
+                    Value::List(pair) if pair.len() == 2 => seconds.extend(pair.get(1)),
+                    _ => return none(),
+                }
+            }
+            window = seconds;
+        }
+        let checked = mode != 0;
         if matches!(plain, Value::Bool(true)) {
             let flat = |v: &Value| {
                 matches!(
@@ -1709,15 +1783,31 @@ impl AhsareInterpreter {
             }
         }
         let args = [
-            Value::List(crate::List::new(window)),
+            Value::List(crate::List::new(window.clone())),
             item.clone(),
             cond.clone(),
             caps.clone(),
         ];
         PRE_ACTIVE.with(|p| p.set(true));
+        PRE_CHECKED.with(|p| p.set(checked));
         let r = self.par_map(&args, depth, true);
+        PRE_CHECKED.with(|p| p.set(false));
         PRE_ACTIVE.with(|p| p.set(false));
-        r
+        // Checked: the values and the elements they were worked out from, for `__par_ok`.
+        match r {
+            Ok(Value::List(values)) if checked => {
+                // As many elements as values: the part stops at the first call that failed.
+                let mut window = window;
+                window.truncate(values.len());
+                Ok(Value::List(crate::List::new(vec![
+                    Value::List(values),
+                    Value::List(crate::List::new(window)),
+                ])))
+            }
+            Err(e) => Err(e),
+            Ok(_) if checked => none(),
+            r => r,
+        }
     }
 
     pub(crate) fn par_map(
@@ -1754,7 +1844,8 @@ impl AhsareInterpreter {
         };
         let n = items.len();
         let mut out = crate::list::Builder::new(n);
-        let mut stack = vec![Value::Unit; STACK_SLOTS];
+        let mut kept = ParStack::take();
+        let stack = &mut kept.0;
         // A traced run records every step on this thread, in order; a run that keeps the
         // errors a `try` took (`--caught`) keeps them on this thread too.
         let threads = if IN_PARALLEL.with(std::cell::Cell::get)
@@ -1773,7 +1864,7 @@ impl AhsareInterpreter {
         let mut i = 0;
         while i < n {
             let x = items.get(i).unwrap_or(Value::Unit);
-            match self.par_one(&code, (item, cond), &x, &caps, depth, &mut stack) {
+            match self.par_one(&code, (item, cond), &x, &caps, depth, stack) {
                 Ok(Some(v)) => out.push(v),
                 // Worked out ahead of a loop, a pass whose condition does not hold keeps its
                 // place: the loop makes no call there.
@@ -1799,11 +1890,17 @@ impl AhsareInterpreter {
                         (depth, partial),
                         threads,
                         &mut out,
-                        &mut stack,
+                        stack,
                     )?;
                     break;
                 }
                 if spent.as_micros() >= 200 {
+                    if partial
+                        && spent.as_nanos() / (i as u128) < CHECKED_MIN_NS
+                        && PRE_CHECKED.with(std::cell::Cell::get)
+                    {
+                        return Ok(Value::List(crate::List::new(Vec::new())));
+                    }
                     let rest = spent.as_secs_f64() / i as f64 * (n - i) as f64;
                     if rest >= 0.002 {
                         self.par_rest(
@@ -1814,7 +1911,7 @@ impl AhsareInterpreter {
                             (depth, partial),
                             threads,
                             &mut out,
-                            &mut stack,
+                            stack,
                         )?;
                         break;
                     }
@@ -1822,7 +1919,7 @@ impl AhsareInterpreter {
                         // Little is left: the rest runs here without looking at the clock.
                         for at in i..n {
                             let x = items.get(at).unwrap_or(Value::Unit);
-                            match self.par_one(&code, (item, cond), &x, &caps, depth, &mut stack) {
+                            match self.par_one(&code, (item, cond), &x, &caps, depth, stack) {
                                 Ok(Some(v)) => out.push(v),
                                 Ok(None) if partial => out.push(Value::Unit),
                                 Ok(None) => {}
@@ -2009,4 +2106,26 @@ fn read_text(path: &str) -> std::io::Result<String> {
     });
     #[cfg(target_arch = "wasm32")]
     std::fs::read_to_string(path)
+}
+
+/// `__par_ok(part, i, element)` (see [`crate::par::PAR_OK`]): the pair at `i` exists and was
+/// worked out from a value that is this element: the same kind and the same value, so the
+/// pure call gives the same result.
+pub(crate) fn par_ok(args: &[Value]) -> Value {
+    let same = |a: &Value, b: &Value| match (a, b) {
+        (Value::Int(x), Value::Int(y)) => x == y,
+        (Value::Float(x), Value::Float(y)) => x.to_bits() == y.to_bits(),
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::Str(x), Value::Str(y)) => x == y,
+        (Value::Unit, Value::Unit) => true,
+        _ => false,
+    };
+    let ok = match args {
+        [Value::List(elems), Value::Int(i), elem] => usize::try_from(*i)
+            .ok()
+            .and_then(|i| elems.get(i))
+            .is_some_and(|e| same(&e, elem)),
+        _ => false,
+    };
+    Value::Bool(ok)
 }
