@@ -2394,6 +2394,31 @@ pub(crate) fn call_function_checked(
                 Value::Secret(_) => {
                     return Err(LangError::SecretLeak("Cannot unpack a secret value".into()))
                 }
+                // Python's `for k, v in ["ab", "cd"]`: a text of as many characters as names
+                // gives one to each (docs/DESIGN_V143.md).
+                Value::Str(t)
+                    if crate::dict::python_rules_running()
+                        && t.as_str().chars().count() as i64 == want =>
+                {
+                    Value::list(
+                        t.as_str()
+                            .chars()
+                            .map(|c| {
+                                Value::Str(crate::Text::from(c.encode_utf8(&mut [0; 4]) as &str))
+                            })
+                            .collect(),
+                    )
+                }
+                Value::Str(t) if crate::dict::python_rules_running() => {
+                    let n = t.as_str().chars().count();
+                    return Err(err(if (n as i64) < want {
+                        format!(
+                            "ValueError: not enough values to unpack (expected {want}, got {n})"
+                        )
+                    } else {
+                        format!("ValueError: too many values to unpack (expected {want})")
+                    }));
+                }
                 other => {
                     return Err(err(format!(
                         "Cannot unpack a {} value into {want} names",

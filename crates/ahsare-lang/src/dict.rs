@@ -351,7 +351,8 @@ fn int_form(key: &str) -> bool {
 /// Two keys are the same key: the same text, or two forms of one whole number.
 #[inline(always)]
 fn key_eq(a: &str, b: &str) -> bool {
-    same_key(a, b) || a.len() != b.len() && int_form(a) && int_form(b) && a[..18] == b[..18]
+    same_key(a, b)
+        || (a.len() == 19 || b.len() == 19) && int_form(a) && int_form(b) && a[..18] == b[..18]
 }
 
 /// [`hash_of`] of any key that is no whole number.
