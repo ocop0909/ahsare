@@ -80,7 +80,7 @@ mod why;
 pub const QUICK_REFERENCE: &str = include_str!("quick_reference.md");
 
 /// The short forms alone, a tenth of [`QUICK_REFERENCE`]: what a model needs to write a
-/// program shorter than its Python (`ahsare guide --short`, docs/DESIGN_V120.md).
+/// program shorter than its Python (`ahsare guide --short`, docs/SHORT_FORMS.md).
 pub const SHORT_REFERENCE: &str = include_str!("short_reference.md");
 
 pub use ahsare_ast::{AstModule, CapabilityMask, DimVec, NodeHash};
@@ -200,7 +200,7 @@ mod v114_tests;
 #[cfg(test)]
 mod v115_tests;
 #[cfg(test)]
-mod v120_tests;
+mod short_form_tests;
 #[cfg(test)]
 mod v15_tests;
 #[cfg(test)]

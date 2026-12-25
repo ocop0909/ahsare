@@ -55,8 +55,8 @@ Ahsare is also a language of its own, with static checks Python does not have, p
 
 **In development for [0.4.0-alpha.14](docs/releases/0.4.0-alpha.14.md)**
 
-- Ask for a [checked function summary](docs/DESIGN_V122.md) with `ahsare context`. Preview a guarded threshold change with `ahsare delta`. On 16 independent queries, summary responses used 65.6–66.2% fewer tokens than `look`. They omit implementation details.
-- In two earlier [agent editing trials](docs/DESIGN_V121.md), costs rose 6.8% and fell 7.4% respectively. The second interval includes zero. Overall savings remain unproven.
+- Ask for a [checked function summary](docs/FUNCTION_CONTEXT.md) with `ahsare context`. Preview a guarded threshold change with `ahsare delta`. On 16 independent queries, summary responses used 65.6–66.2% fewer tokens than `look`. They omit implementation details.
+- In two earlier [agent editing trials](docs/AGENT_EDITING.md), costs rose 6.8% and fell 7.4% respectively. The second interval includes zero. Overall savings remain unproven.
 
 **Already available**
 
@@ -136,7 +136,7 @@ acc.withdraw(500)
 | Rust | 984 vs 2070 | **0.48x** | 27 of 27 tasks |
 | C | 984 vs 3376 | **0.29x** | 27 of 27 tasks |
 
-What this measures is the language's own idiom: the solutions are written by hand in the short forms Ahsare offers. A model that writes Ahsare from a one-page reference mostly writes the same loops and names it would write in Python, and the programs models wrote in our agent trials came out about as long as their Python twins (1.05 times their tokens; [docs/DESIGN_V13.md](docs/DESIGN_V13.md)). With a short page of only the short forms its programs were 0 to 10% shorter on new tasks and more of them failed ([docs/DESIGN_V120.md](docs/DESIGN_V120.md)): let an agent write plain Python and run it with `ahsare`.
+What this measures is the language's own idiom: the solutions are written by hand in the short forms Ahsare offers. A model that writes Ahsare from a one-page reference mostly writes the same loops and names it would write in Python, and the programs models wrote in our agent trials came out about as long as their Python twins (1.05 times their tokens; [docs/DESIGN_V13.md](docs/DESIGN_V13.md)). With a short page of only the short forms its programs were 0 to 10% shorter on new tasks and more of them failed ([docs/SHORT_FORMS.md](docs/SHORT_FORMS.md)): let an agent write plain Python and run it with `ahsare`.
 
 ## Why Ahsare
 
@@ -514,7 +514,7 @@ A rejected program prints the line and the feature, e.g. ``error: line 16: nativ
 
 ### Inspect and change a single Ahsare function (alpha.14 development branch)
 
-`ahsare context shop.ahs free 512` returns the checked signature, contracts and nearby calls within 512 bytes. `ahsare delta shop.ahs free 'premium&amount>=500' 300` previews a change to one comparison. Pass `--apply REV` to write it with undo enabled. See [the worked example and measurement method](docs/DESIGN_V122.md).
+`ahsare context shop.ahs free 512` returns the checked signature, contracts and nearby calls within 512 bytes. `ahsare delta shop.ahs free 'premium&amount>=500' 300` previews a change to one comparison. Pass `--apply REV` to write it with undo enabled. See [the worked example and measurement method](docs/FUNCTION_CONTEXT.md).
 
 ### `ahsare check --json` (for editors and AI agents)
 

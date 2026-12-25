@@ -1,4 +1,4 @@
-//! `ahsare edit` (docs/DESIGN_V121.md), each test on a folder of its own.
+//! `ahsare edit` (docs/AGENT_EDITING.md), each test on a folder of its own.
 
 use std::io::Write;
 use std::path::PathBuf;

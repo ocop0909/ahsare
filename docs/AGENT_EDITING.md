@@ -39,7 +39,7 @@ A change is done only when its place is plain: a line that is there twice, or li
 
 ## Two earlier editing trials
 
-Each arm made three attempts on each of six tasks. Costs include failed attempts. The intervals cover the middle 90% of cost changes on resampling. These runs precede the standalone function summaries and guarded changes in [V122](DESIGN_V122.md).
+Each arm made three attempts on each of six tasks. Costs include failed attempts. The intervals cover the middle 90% of cost changes on resampling. These runs precede the standalone function summaries and guarded changes in [function context](FUNCTION_CONTEXT.md).
 
 | Trial | Plain passed | With skill passed | Input tokens | Output tokens | Cost change | 90% interval |
 |---|---:|---:|---:|---:|---:|---:|

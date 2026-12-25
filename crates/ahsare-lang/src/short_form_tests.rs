@@ -1,4 +1,4 @@
-//! Tests for docs/DESIGN_V120.md: a loop that changes its element changes the list, a block
+//! Tests for docs/SHORT_FORMS.md: a loop that changes its element changes the list, a block
 //! after `=` may hold statements, `split` with a limit, and the page of short forms.
 
 use crate::aot_dyn_tests::{assert_same_run, native_toolchain_ready};

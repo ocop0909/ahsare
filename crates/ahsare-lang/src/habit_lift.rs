@@ -2595,7 +2595,7 @@ fn changers(program: &mut Program, mut found: HashSet<String>) -> HashSet<String
 /// a function or method that sets a field) changes the element of the list, as in Python:
 /// the loop goes over the places of the list and puts each element back at the end of its
 /// turn. In Ahsare the loop's variable is a copy, so without this the change would be lost
-/// without a word (docs/DESIGN_V120.md). With classes any function given the element may
+/// without a word (docs/SHORT_FORMS.md). With classes any function given the element may
 /// change it; without, those that do are known.
 pub(crate) fn write_back_loops(program: &mut Program, classes: bool, blocks: HashSet<String>) {
     let own = if classes {

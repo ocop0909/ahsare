@@ -1,4 +1,4 @@
-//! `ahsare edit` (docs/DESIGN_V121.md): the changes of many files in one call, each said by
+//! `ahsare edit` (docs/AGENT_EDITING.md): the changes of many files in one call, each said by
 //! what is new and as little of the old as finds the place. What fits is done; what does not
 //! is named, so that only that has to be said again.
 

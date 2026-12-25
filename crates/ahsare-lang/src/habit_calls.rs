@@ -78,7 +78,7 @@ const PRELUDE_PYTHON: &str = include_str!("habit_prelude_py.txt");
 const OF_PYTHON: &str = "py:";
 
 /// Helpers of that text which a program of Ahsare's gets too: they hold nothing of
-/// Python's own kinds (docs/DESIGN_V120.md).
+/// Python's own kinds (docs/SHORT_FORMS.md).
 const OF_BOTH: [&str; 3] = ["__py_split", "__py_replace_n", "__py_bit_length"];
 
 /// The helper functions, in Ahsare. Each is added to a program that calls it; none calls
@@ -2881,7 +2881,7 @@ fn is_minus_one(e: &Expr) -> bool {
 }
 
 /// What a model writes in an `.ahs` file as it would in Python or as Ahsare's other methods
-/// are written (docs/DESIGN_V120.md): `line.strip` for `line.strip()`, and `Item(*row)`.
+/// are written (docs/SHORT_FORMS.md): `line.strip` for `line.strip()`, and `Item(*row)`.
 fn plain_spellings(program: &mut Program) {
     // Methods of a text that no record of JSON has as a key.
     const BARE: [&str; 14] = [

@@ -1,4 +1,4 @@
-//! `ahsare look` for source code (docs/DESIGN_V121.md): the definitions of a file with their
+//! `ahsare look` for source code (docs/AGENT_EDITING.md): the definitions of a file with their
 //! lines; the definitions of a name whole, with every line that uses it; and the functions
 //! nearest to some words. Nothing is parsed: a definition is found by the line it begins on
 //! and ends where a line closes it at its own depth, which is how formatted code is written.

@@ -83,7 +83,7 @@ fn put_parts(e: &mut Expr, parts: &[(String, Expr)]) {
 /// How the hidden name of a [`Given::When`] starts.
 const WHEN: &str = "__when_";
 /// `for p in ps where p.age > 3`, `by p.age`: the condition or key names the element as the
-/// loop does and not as `it` (docs/DESIGN_V120.md).
+/// loop does and not as `it` (docs/SHORT_FORMS.md).
 #[inline(never)]
 fn say_it_by_name(iter: &mut Expr, name: &str) {
     match iter {
@@ -1639,7 +1639,7 @@ impl<'a> Parser<'a> {
 
     /// Body of `fn f(x) = ...`: one expression on the same line, or an indented block that
     /// ends with its value: one line, or a case list. Statements may stand before it
-    /// (docs/DESIGN_V120.md).
+    /// (docs/SHORT_FORMS.md).
     fn parse_fn_value(&mut self) -> Result<(Vec<Stmt>, Expr), LangError> {
         if !matches!(self.peek_kind(), TokenKind::Newline) {
             return Ok((Vec::new(), self.parse_expr()?));
