@@ -639,8 +639,44 @@ pub(crate) fn lambda_parts(e: &Expr) -> Option<(Vec<String>, Expr)> {
     })
 }
 
+/// A `lambda`'s plain parameters, those with a default (each with it), and its body.
+pub(crate) type LambdaParts = (Vec<String>, Vec<(String, Expr)>, Expr);
+
+/// A `lambda` with its plain parameters and the ones with a default, each with its default
+/// (docs/DESIGN_V147.md).
+pub(crate) fn lambda_with_defaults(e: &Expr) -> Option<LambdaParts> {
+    let Expr::Call { name, args, .. } = e else {
+        return None;
+    };
+    let [Expr::ListLit(params, _), body] = args.as_slice() else {
+        return None;
+    };
+    if name != LAMBDA {
+        return None;
+    }
+    let (mut plain, mut with) = (Vec::new(), Vec::new());
+    for p in params {
+        match p {
+            Expr::Var(n, _) => plain.push(n.clone()),
+            other => {
+                let (n, v) = as_named(other)?;
+                with.push((n.to_string(), v.clone()));
+            }
+        }
+    }
+    Some((plain, with, body.clone()))
+}
+
 fn as_lambda(e: &Expr) -> Option<(Vec<&str>, &Expr)> {
     match e {
+        // One with a default is made a function of the program, which works the default out
+        // where the lambda is written.
+        Expr::Call { name, args, .. }
+            if name == LAMBDA
+                && matches!(args.first(), Some(Expr::ListLit(ps, _)) if ps.iter().any(|p| !matches!(p, Expr::Var(..)))) =>
+        {
+            None
+        }
         Expr::Call { name, args, .. } if name == LAMBDA => match args.as_slice() {
             [Expr::ListLit(params, _), body] => Some((
                 params
