@@ -12099,6 +12099,7 @@ static inline __attribute__((unused)) int ahs_par_same(AV a, AV b) {
    same element while it is the same record (DESIGN_V157). */
 static inline __attribute__((unused)) int ahs_par_same_deep(AV a, AV b) {
     if (a.tag == AT_MODEL && b.tag == AT_MODEL) return a.u.d == b.u.d;
+    if (a.tag == AT_LIST && b.tag == AT_LIST) return a.u.l == b.u.l;
     return ahs_par_same(a, b);
 }
 /* The same for a pair, part by part (strings by content: the copy is not the object). */
@@ -12121,7 +12122,14 @@ static inline __attribute__((unused)) int ahs_par_same_pair(AV a, AV b) {
 AHS_FN int ahs_par_ready_deep(AV v, int depth) {
     size_t k;
     if (ahs_par_ready(v)) return 1;
-    if (v.tag != AT_MODEL || depth <= 0) return 0;
+    if (depth <= 0) return 0;
+    /* Lists too (DESIGN_V158): reading one writes nothing. */
+    if (v.tag == AT_LIST) {
+        for (k = 0; k < v.u.l->len; k++)
+            if (!ahs_par_ready_deep(v.u.l->items[k], depth - 1)) return 0;
+        return 1;
+    }
+    if (v.tag != AT_MODEL) return 0;
     for (k = 0; k < v.u.d->n; k++)
         if (!ahs_par_ready_deep(v.u.d->vals[k], depth - 1)) return 0;
     return 1;
