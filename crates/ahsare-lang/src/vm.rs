@@ -2462,6 +2462,7 @@ impl<'c> Builder<'c> {
                 });
                 let x = (self.recs.len() - 1) as u32;
                 self.emit(Op::Rec { dst, base, x });
+                self.native += 1;
             }
             // `print(a, b)`: each value shown as it is worked out, then the line written.
             Ex::Print(items) if self.map.is_none() => {

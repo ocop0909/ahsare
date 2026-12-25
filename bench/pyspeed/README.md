@@ -116,6 +116,12 @@ Two walks written the way Python programmers write them (docs/DESIGN_V158.md):
 | `grid_bfs.py` | a breadth-first walk of a 400 by 400 grid: `for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):` and distances under `(x, y)` keys |
 | `neighbours.py` | a breadth-first walk of a graph whose steps from a node are written out: `for w in (a, b, c):` |
 
+## Classes that take operators
+
+`ops_beside.py` (docs/DESIGN_V169.md): a class with `__add__` beside a loop of a million
+sums of plain numbers. `vec_ops.py`: 200 bodies moved 500 times by vectors with `__add__`
+and `__mul__`.
+
 ## Pairs from `zip` in a comprehension
 
 `matmul_zip.py` (docs/DESIGN_V162.md): 90 by 90 matrices multiplied with
@@ -126,8 +132,7 @@ Two walks written the way Python programmers write them (docs/DESIGN_V158.md):
 `gen_take.py` (docs/DESIGN_V165.md): `take(primes(), 3000)` with `primes` a `while True:`
 generator and `take` a function that walks its parameter with `for` and `break`.
 
-## Classes that take operators
+## Objects made by their own methods
 
-`ops_beside.py` (docs/DESIGN_V169.md): a class with `__add__` beside a loop of a million
-sums of plain numbers. `vec_ops.py`: 200 bodies moved 500 times by vectors with `__add__`
-and `__mul__`.
+`made_objects.py` (docs/DESIGN_V168.md): a `plus` method that returns a new object, and a
+method that sets a field to a new object, each run 200,000 times.
