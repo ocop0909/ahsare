@@ -2117,8 +2117,12 @@ impl<'p> Emitter<'p> {
             let over = find_par_loop(body).and_then(|(n, _)| self.par_over.get(n).cloned());
             let ahead = match over {
                 Some(seq) => {
+                    // As far as the sequence reaches and its elements are fit for threads
+                    // at each refill: the body may change a list it walks the places of
+                    // (docs/DESIGN_V156.md).
                     let sv = self.emit_tv(&Expr::Var(seq, 0))?.av();
-                    self.par_loop_setup(body, ParElems::List(&sv), &format!("(size_t)({e} - {s})"), &k)?
+                    let n = format!("ahs_par_upto((size_t)({e} - {s}), {sv}, (size_t)({k} - {s}))");
+                    self.par_loop_setup(body, ParElems::List(&sv), &n, &k)?
                 }
                 None => self.par_loop_setup(body, ParElems::Range(&s), &format!("(size_t)({e} - {s})"), &k)?,
             };
