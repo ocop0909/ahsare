@@ -1154,6 +1154,67 @@ fn python_quote(s: &str, out: &mut String) {
     out.push(quote);
 }
 
+/// Python's choice between two shortest spellings that read back the same: when `x` lies
+/// exactly halfway between them, the one whose last digit is even. Rust's `{:e}` takes the
+/// upper one (`1013309916158341.25` is `…341.3` there, `…341.2` in Python). Only an odd last
+/// digit can be the wrong one, and only when the exact value of `x` has one digit more,
+/// a 5 (`halfway_digits`).
+fn to_even(a: f64, digits: &mut String, exp: i32) {
+    let n = digits.len();
+    let last = digits.as_bytes()[n - 1];
+    if (last - b'0') % 2 == 0 || halfway_digits(a) != Some(n + 1) {
+        return;
+    }
+    let mut lower = digits.clone().into_bytes();
+    lower[n - 1] -= 1;
+    let lower = String::from_utf8(lower).unwrap_or_default();
+    let text = format!("{}.{}e{}", &lower[..1], &lower[1..], exp);
+    if text.parse::<f64>().ok() == Some(a) {
+        *digits = lower;
+    }
+}
+
+/// How many significant digits the exact value of `a` (finite, positive) has, when it has at
+/// most 19 and the last of them is a 5; `None` otherwise. `a = m × 2^e` with `m` odd: below
+/// one its exact value is `m × 5^-e` over a power of ten, a whole number gets its digits
+/// without the trailing zeros. Values past 2^127 are not looked at (none of them is halfway
+/// between two numbers of 18 digits or fewer that a double can tell apart).
+fn halfway_digits(a: f64) -> Option<usize> {
+    const LIMIT: u128 = 10_000_000_000_000_000_000;
+    let bits = a.to_bits();
+    let exp_bits = ((bits >> 52) & 0x7ff) as i32;
+    let frac = bits & ((1u64 << 52) - 1);
+    let (mut m, mut e) = if exp_bits == 0 {
+        (frac, -1074)
+    } else {
+        (frac | (1u64 << 52), exp_bits - 1075)
+    };
+    if m == 0 {
+        return None;
+    }
+    let tz = m.trailing_zeros();
+    m >>= tz;
+    e += tz as i32;
+    let mut v = u128::from(m);
+    if e >= 0 {
+        if 64 - m.leading_zeros() as i32 + e > 127 {
+            return None;
+        }
+        v <<= e;
+        while v % 10 == 0 {
+            v /= 10;
+        }
+    } else {
+        for _ in 0..-e {
+            v = v.checked_mul(5).filter(|v| *v < LIMIT)?;
+        }
+    }
+    if v >= LIMIT || v % 10 != 5 {
+        return None;
+    }
+    Some(v.to_string().len())
+}
+
 /// A `Float` as Python's `repr` writes it: the shortest digits that read back the same, with
 /// `.0` on a whole number, and powers of ten from `1e+16` and below `1e-04`.
 pub(crate) fn python_float(x: f64) -> String {
@@ -1175,7 +1236,8 @@ pub(crate) fn python_float(x: f64) -> String {
     let (mantissa, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
     let exp: i32 = exp.parse().unwrap_or(0);
     let negative = mantissa.starts_with('-');
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let mut digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    to_even(x.abs(), &mut digits, exp);
     let mut out = String::new();
     if negative {
         out.push('-');
