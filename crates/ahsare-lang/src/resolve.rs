@@ -667,6 +667,7 @@ pub(crate) fn is_interp_builtin(name: &str) -> bool {
             | crate::lookahead::AFTER_FN
             | crate::par::PAR_MAP
             | crate::par::PAR_PRE
+            | crate::par::PAR_OK
     )
 }
 

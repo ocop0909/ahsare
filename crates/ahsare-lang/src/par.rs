@@ -23,6 +23,9 @@ pub(crate) const PAR_MAP: &str = "__par_map";
 /// `__par_pre(items, "item function", "", [captured values], plain only, from)`: the items of a call a `for`
 /// loop makes for every element, worked out before the loop, up to the first that fails.
 pub(crate) const PAR_PRE: &str = "__par_pre";
+/// `__par_ok(elements, i, element)`: whether the value at `i` of a part `__par_pre` made in
+/// checked mode was worked out from this same element (docs/DESIGN_V129.md).
+pub(crate) const PAR_OK: &str = "__par_ok";
 
 /// Methods that change the value they are called on.
 fn changes_target(method: &str) -> bool {
@@ -612,7 +615,7 @@ impl<'a> Effects<'a> {
     }
 
     fn call_safe(&self, name: &str, args: &[Expr]) -> bool {
-        if name == PAR_MAP || name == PAR_PRE || aot_made(name) {
+        if name == PAR_MAP || name == PAR_PRE || name == PAR_OK || aot_made(name) {
             return true;
         }
         if self.fns.contains_key(name) {
@@ -1269,18 +1272,41 @@ fn rewrite_loops(
             continue;
         };
         let line = *line;
+        // A loop that makes only a few passes (`for y in range(2)`, often inside a long loop)
+        // gains nothing from work ahead and would pay for asking on every pass of the outer
+        // one.
+        if few_passes(iter) {
+            k += 1;
+            continue;
+        }
         let Some(LoopFit {
             elem,
             call,
             captured,
             guard,
             in_place,
-            ..
-        }) = loop_fit(var, iter, inner, effects, true, false)
+            values,
+        }) = loop_fit(var, iter, inner, effects, true, true)
         else {
             k += 1;
             continue;
         };
+        // A loop over a list held in a name whose body changes values in place, or over the
+        // second of each pair (`for k, v in d.items()`): each value worked out ahead comes
+        // with its element, and is taken only while the loop's element is that same one
+        // (docs/DESIGN_V129.md). A map walked by its keys is left to built programs.
+        let mode = match values {
+            Some(ValuesFrom::PairSecond) => 2,
+            Some(ValuesFrom::Map) => {
+                k += 1;
+                continue;
+            }
+            None if in_place && !fresh_list(iter) => 1,
+            None => 0,
+        };
+        let check = mode != 0;
+        // Values that are pairs' seconds are plain only after the check `__par_pre` makes.
+        let in_place = in_place || mode == 2;
         *count += 1;
         let n = *count;
         let item_name = format!("__par_item_{n}");
@@ -1314,11 +1340,14 @@ fn rewrite_loops(
             }
             None => String::new(),
         };
-        let (it, pre, at, base) = (
+        let (it, pre, at, base, on, vals, elems) = (
             format!("__par_it_{n}"),
             format!("__par_pre_{n}"),
             format!("__par_k_{n}"),
             format!("__par_b_{n}"),
+            format!("__par_on_{n}"),
+            format!("__par_v_{n}"),
+            format!("__par_e_{n}"),
         );
         let v = |s: &str| Expr::Var(s.to_string(), line);
         let let_ = |name: &str, value: Expr| Stmt::Let {
@@ -1338,25 +1367,49 @@ fn rewrite_loops(
         let mut new_body = inner.clone();
         // Position in the part worked out ahead.
         let at_part = bin(crate::ast::BinOp::Sub, v(&at), v(&base));
+        // Checked, the part is `[values, elements]`, held apart after each refill.
+        let values = if check { v(&vals) } else { v(&pre) };
         let part_len = Expr::Call {
             name: "len".into(),
-            args: vec![v(&pre)],
+            args: vec![values.clone()],
             line,
         };
         // The value of the call on this pass: from the part while it reaches, else the call.
-        let read = Expr::Cond {
-            cond: Box::new(bin(
-                crate::ast::BinOp::Lt,
-                at_part.clone(),
-                part_len.clone(),
-            )),
-            then_expr: Box::new(Expr::Index {
-                target: Box::new(v(&pre)),
-                index: Box::new(at_part.clone()),
+        let read = if check {
+            Expr::Cond {
+                // The length first: a loop that got no part makes no call to `__par_ok`.
+                cond: Box::new(bin(
+                    crate::ast::BinOp::And,
+                    bin(crate::ast::BinOp::Lt, at_part.clone(), part_len.clone()),
+                    Expr::Call {
+                        name: PAR_OK.to_string(),
+                        args: vec![v(&elems), at_part.clone(), v(&elem)],
+                        line,
+                    },
+                )),
+                then_expr: Box::new(Expr::Index {
+                    target: Box::new(values.clone()),
+                    index: Box::new(at_part.clone()),
+                    line,
+                }),
+                else_expr: Box::new(call.clone()),
                 line,
-            }),
-            else_expr: Box::new(call.clone()),
-            line,
+            }
+        } else {
+            Expr::Cond {
+                cond: Box::new(bin(
+                    crate::ast::BinOp::Lt,
+                    at_part.clone(),
+                    part_len.clone(),
+                )),
+                then_expr: Box::new(Expr::Index {
+                    target: Box::new(v(&pre)),
+                    index: Box::new(at_part.clone()),
+                    line,
+                }),
+                else_expr: Box::new(call.clone()),
+                line,
+            }
         };
         replace_call(&mut new_body, &call, &read);
         // The position goes up at the start of every pass, so `continue` cannot skip it.
@@ -1370,8 +1423,16 @@ fn rewrite_loops(
                 value: Expr::IntLit(1, line),
                 line,
             },
+            // A part that comes back empty (threads would not pay, or the elements or
+            // captured values are not plain) ends the asking for the rest of the loop: else
+            // every pass would ask again, and a long loop would make a long list of
+            // elements on every pass only to hear no.
             Stmt::If {
-                cond: bin(crate::ast::BinOp::Ge, at_part, part_len),
+                cond: bin(
+                    crate::ast::BinOp::And,
+                    v(&on),
+                    bin(crate::ast::BinOp::Ge, at_part, part_len.clone()),
+                ),
                 then_body: vec![
                     Stmt::Assign {
                         name: base.clone(),
@@ -1390,12 +1451,31 @@ fn rewrite_loops(
                                 // Plain values only: the body changes values in place.
                                 Expr::BoolLit(in_place, line),
                                 v(&at),
+                                Expr::IntLit(mode, line),
                             ],
                             line,
                         },
                         line,
                     },
-                ],
+                ]
+                .into_iter()
+                .chain(check.then(|| {
+                    let half = |i: i64| Expr::Index {
+                        target: Box::new(v(&pre)),
+                        index: Box::new(Expr::IntLit(i, line)),
+                        line,
+                    };
+                    [
+                        Stmt::Assign { name: vals.clone(), value: half(0), line },
+                        Stmt::Assign { name: elems.clone(), value: half(1), line },
+                    ]
+                }).into_iter().flatten())
+                .chain(std::iter::once(Stmt::Assign {
+                    name: on.clone(),
+                    value: bin(crate::ast::BinOp::Gt, part_len, Expr::IntLit(0, line)),
+                    line,
+                }))
+                .collect(),
                 else_body: Vec::new(),
                 line,
             },
@@ -1404,8 +1484,11 @@ fn rewrite_loops(
         let stmts = vec![
             let_(&it, iter),
             let_(&pre, Expr::ListLit(Vec::new(), line)),
+            let_(&vals, Expr::ListLit(Vec::new(), line)),
+            let_(&elems, Expr::ListLit(Vec::new(), line)),
             let_(&base, Expr::IntLit(0, line)),
             let_(&at, Expr::IntLit(-1, line)),
+            let_(&on, Expr::BoolLit(true, line)),
             Stmt::For {
                 var,
                 iter: v(&it),
@@ -1419,6 +1502,29 @@ fn rewrite_loops(
         changed = true;
     }
     changed
+}
+
+/// Whether `iter` is written out with fewer elements than `__par_pre` works out at once.
+fn few_passes(iter: &Expr) -> bool {
+    const FEW: i64 = 8;
+    let lit = |e: &Expr| match e {
+        Expr::IntLit(n, _) => Some(*n),
+        _ => None,
+    };
+    match iter {
+        Expr::Range { start, end, .. } => {
+            matches!((lit(start), lit(end)), (Some(a), Some(b)) if b.saturating_sub(a) < FEW)
+        }
+        Expr::Call { name, args, .. } if name == "range" || name == "__py_range" => {
+            match args.as_slice() {
+                [n] => lit(n).is_some_and(|n| n < FEW),
+                [a, b] => matches!((lit(a), lit(b)), (Some(a), Some(b)) if b.saturating_sub(a) < FEW),
+                _ => false,
+            }
+        }
+        Expr::ListLit(items, _) => (items.len() as i64) < FEW,
+        _ => false,
+    }
 }
 
 /// Every place in `body` where `call` is written, as `with`.

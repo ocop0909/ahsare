@@ -1646,6 +1646,9 @@ impl AhsareInterpreter {
             if &*c.name == crate::par::PAR_PRE {
                 return self.par_pre(args, (act.depth, n1));
             }
+            if &*c.name == crate::par::PAR_OK {
+                return Ok(crate::interpreter::par_ok(args));
+            }
             if let Some(res) = self.try_eval_builtin(&c.name, args, act.info)? {
                 return Ok(res);
             }
