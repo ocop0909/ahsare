@@ -1930,7 +1930,7 @@ impl AhsareInterpreter {
                     )?;
                     break;
                 }
-                if spent.as_micros() >= 200 {
+                if spent.as_micros() >= 50 {
                     if partial
                         && spent.as_nanos() / (i as u128) < CHECKED_MIN_NS
                         && PRE_CHECKED.with(std::cell::Cell::get)
@@ -1938,7 +1938,7 @@ impl AhsareInterpreter {
                         return Ok(Value::List(crate::List::new(Vec::new())));
                     }
                     let rest = spent.as_secs_f64() / i as f64 * (n - i) as f64;
-                    if rest >= 0.002 {
+                    if rest >= 0.0005 {
                         self.par_rest(
                             &code,
                             (item, cond),
@@ -2039,37 +2039,33 @@ impl AhsareInterpreter {
                 }
             }
         };
-        let workers: Vec<AhsareInterpreter> = (1..threads).map(|_| self.par_worker()).collect();
+        let workers: Vec<std::sync::Mutex<Option<AhsareInterpreter>>> = (1..threads)
+            .map(|_| std::sync::Mutex::new(Some(self.par_worker())))
+            .collect();
+        let made = std::sync::atomic::AtomicUsize::new(0);
+        // Each kept thread takes one worker, as a new thread took it before
+        // (docs/DESIGN_V155.md).
+        let job = |i: usize| {
+            let Some(mut w) = workers
+                .get(i)
+                .and_then(|m| m.lock().ok().and_then(|mut g| g.take()))
+            else {
+                return;
+            };
+            crate::dict::set_insertion_order(python);
+            crate::value::set_kinds(classes.clone());
+            IN_PARALLEL.with(|c| c.set(true));
+            let before = par_made();
+            let mut stack = ParStack::take();
+            work(&mut w, &mut stack.0);
+            drop(stack);
+            IN_PARALLEL.with(|c| c.set(false));
+            made.fetch_add(par_made() - before, Ordering::Relaxed);
+        };
         IN_PARALLEL.with(|c| c.set(true));
-        std::thread::scope(|scope| {
-            let mut started = Vec::new();
-            for mut w in workers {
-                let work = &work;
-                let classes = classes.clone();
-                let spawned = std::thread::Builder::new()
-                    .name("ahsare-par".into())
-                    .stack_size(crate::stack::PROFILE_STACK_BYTES)
-                    .spawn_scoped(scope, move || {
-                        crate::stack::declare_stack(crate::stack::PROFILE_STACK_BYTES);
-                        crate::dict::set_insertion_order(python);
-                        crate::value::set_kinds(classes);
-                        IN_PARALLEL.with(|c| c.set(true));
-                        let mut stack = vec![Value::Unit; STACK_SLOTS];
-                        work(&mut w, &mut stack);
-                        par_made()
-                    });
-                // A thread that cannot start leaves its blocks to the others.
-                started.extend(spawned.ok());
-            }
-            work(self, stack);
-            for t in started {
-                match t.join() {
-                    Ok(made) => par_made_add(made),
-                    // As the scope would at its end.
-                    Err(panic) => std::panic::resume_unwind(panic),
-                }
-            }
-        });
+        // A thread that cannot start leaves its blocks to the others.
+        keep::run(threads - 1, &job, || work(self, stack));
+        par_made_add(made.load(Ordering::Relaxed));
         IN_PARALLEL.with(|c| c.set(false));
         let results = results.into_inner().unwrap_or_default();
         for (b, done) in results.into_iter().enumerate() {
@@ -2097,6 +2093,116 @@ impl AhsareInterpreter {
             }
         }
         Ok(())
+    }
+}
+
+/// Worker threads kept between parallel jobs (docs/DESIGN_V155.md): a job hands its calls to
+/// threads already there instead of starting new ones, which cost a program that spreads
+/// many small jobs (a row of a table at a time) more than the work.
+mod keep {
+    use std::any::Any;
+    use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+    use std::sync::{mpsc, Arc, Condvar, Mutex};
+
+    /// The calls of one job still running, and the first panic among them.
+    struct Latch {
+        left: Mutex<(usize, Option<Box<dyn Any + Send>>)>,
+        done: Condvar,
+    }
+
+    impl Latch {
+        fn finish(&self, panic: Option<Box<dyn Any + Send>>) {
+            let mut g = self.left.lock().unwrap_or_else(|e| e.into_inner());
+            g.0 -= 1;
+            if g.1.is_none() {
+                g.1 = panic;
+            }
+            if g.0 == 0 {
+                self.done.notify_all();
+            }
+        }
+    }
+
+    /// One call of a job: the job's function, erased to an address that stays valid until
+    /// `run` returns, since `run` waits for every call it handed out.
+    struct Task {
+        call: unsafe fn(usize, usize),
+        data: usize,
+        at: usize,
+        latch: Arc<Latch>,
+    }
+
+    /// # Safety
+    /// `data` is the address of an `F` that lives until the call returns.
+    unsafe fn call<F: Fn(usize) + Sync>(data: usize, at: usize) {
+        // SAFETY: as the function's contract says.
+        let f = unsafe { &*(data as *const F) };
+        f(at);
+    }
+
+    static WORKERS: Mutex<Vec<mpsc::Sender<Task>>> = Mutex::new(Vec::new());
+
+    fn start() -> Option<mpsc::Sender<Task>> {
+        let (tx, rx) = mpsc::channel::<Task>();
+        std::thread::Builder::new()
+            .name("ahsare-par".into())
+            .stack_size(crate::stack::PROFILE_STACK_BYTES)
+            .spawn(move || {
+                crate::stack::declare_stack(crate::stack::PROFILE_STACK_BYTES);
+                while let Ok(task) = rx.recv() {
+                    // SAFETY: `run` keeps the job's function alive until this call ends.
+                    let r = catch_unwind(AssertUnwindSafe(|| unsafe { (task.call)(task.data, task.at) }));
+                    task.latch.finish(r.err());
+                }
+            })
+            .ok()
+            .map(|_| tx)
+    }
+
+    /// Calls `f(0)` to `f(k - 1)` on kept threads and `here` on this one, and returns once
+    /// every call has returned; a panic in any of them goes on here afterwards.
+    pub(super) fn run<F: Fn(usize) + Sync>(k: usize, f: &F, here: impl FnOnce()) {
+        let latch = Arc::new(Latch {
+            left: Mutex::new((k, None)),
+            done: Condvar::new(),
+        });
+        let mut sent = 0;
+        {
+            let mut ws = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+            while ws.len() < k {
+                match start() {
+                    Some(tx) => ws.push(tx),
+                    None => break,
+                }
+            }
+            for (at, tx) in ws.iter().take(k).enumerate() {
+                let task = Task {
+                    call: call::<F>,
+                    data: f as *const F as usize,
+                    at,
+                    latch: latch.clone(),
+                };
+                if tx.send(task).is_ok() {
+                    sent += 1;
+                }
+            }
+        }
+        for _ in sent..k {
+            latch.finish(None);
+        }
+        let mine = catch_unwind(AssertUnwindSafe(here));
+        let mut g = latch.left.lock().unwrap_or_else(|e| e.into_inner());
+        while g.0 > 0 {
+            g = latch.done.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+        let theirs = g.1.take();
+        drop(g);
+        if let Err(p) = mine {
+            resume_unwind(p);
+        }
+        if let Some(p) = theirs {
+            resume_unwind(p);
+        }
     }
 }
 
