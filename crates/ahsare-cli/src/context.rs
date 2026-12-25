@@ -4,6 +4,15 @@ use ahsare_lang::{context, disk};
 use std::path::Path;
 
 pub fn command(args: &[String]) -> Result<()> {
+    if let [cmd, target, rest @ ..] = args {
+        if cmd == "context" && target.starts_with('@') && !target.ends_with(".ahs") {
+            let name = &target[1..];
+            let path = crate::project_memory::resolve(name)?;
+            let mut expanded = vec![cmd.clone(), path.to_string_lossy().into_owned(), name.into()];
+            expanded.extend_from_slice(rest);
+            return command(&expanded);
+        }
+    }
     let usage = || {
         CliError::InvalidArgs(
             "context FILE.ahs FN [BYTES] | delta FILE.ahs FN 'amount>=500' 300 [--apply REV]"

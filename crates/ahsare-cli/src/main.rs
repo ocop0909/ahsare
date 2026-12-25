@@ -6,6 +6,7 @@ mod edit;
 mod hand_over;
 mod look;
 mod pkg;
+mod project_memory;
 mod publish;
 mod repl;
 mod rule;
@@ -384,6 +385,7 @@ fn cli_main() {
         "slim" => slim::cmd_slim(&args[2..]),
         "look" => look::cmd_look(&args[2..]),
         "context" | "delta" => context::command(&args[1..]),
+        "memory" => project_memory::command(&args[2..]),
         "cost" => cost::command(&args[2..]),
         "edit" => edit::cmd_edit(&args[2..]),
         "do" => way_back::cmd_do(&args[2..]),

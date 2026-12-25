@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 #[path = "look_source.rs"]
 mod source;
-pub(crate) use source::{callers, other_heads, place};
+pub(crate) use source::{callers, other_heads, place, symbols};
 
 /// A file up to this size is printed as it is: a summary would be no shorter.
 const WHOLE: usize = 2_000;
@@ -1088,6 +1088,16 @@ fn secret(p: &Path) -> bool {
         || name.starts_with("id_ed25519")
         || name.contains("credentials")
         || matches!(extension(p).as_str(), "pem" | "key" | "p12" | "pfx")
+}
+
+pub(crate) fn indexable(path: &Path) -> bool {
+    source::is_source(path) && !secret(path)
+}
+
+pub(crate) fn skip_directory(path: &Path) -> bool {
+    let name = name_of(path);
+    name.starts_with('.') || SKIPPED.contains(&name.as_str())
+        || matches!(name.as_str(), "build" | "dist" | "vendor" | "venv")
 }
 
 struct Content {

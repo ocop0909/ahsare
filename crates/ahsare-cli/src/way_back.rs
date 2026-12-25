@@ -388,7 +388,7 @@ pub fn cmd_history(args: &[String]) -> Result<()> {
 
 /// The folder `ahsare do` holds: the project (the nearest folder with `.git`), or the current
 /// folder where there is none.
-fn project(here: &std::path::Path) -> Result<PathBuf> {
+pub(crate) fn project(here: &std::path::Path) -> Result<PathBuf> {
     let here = here.canonicalize()?;
     let root = here
         .ancestors()

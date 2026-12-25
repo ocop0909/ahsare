@@ -40,6 +40,7 @@ pub fn print_short_help() {
         "ahsare {}   Run programs and inspect or change code
 
   ahsare look [--bytes N] PATH [NAME]   data summaries, definitions and uses
+  ahsare memory [save|find NAME]  save a source index, see changes or locate names
   ahsare cost report FILE         compare token use, spend and passed tasks
   ahsare context FILE FN [BYTES]   .ahs signature, contracts, rules and calls
   ahsare delta FILE FN TEST NEW    preview a threshold change, --apply REV writes
@@ -80,6 +81,8 @@ pub fn print_help() {
     println!("  ahsare slim [FILE] [--write]              Move the long notes of CLAUDE.md or AGENTS.md to files the agent opens when it needs them, one line of each left behind");
     println!("  ahsare look [FILE | DIR | -]..            Say in few lines what a folder, a table, a JSON file or a log holds: every column or key\n                                           with its kinds, ranges and counts, the odd rows with their places; short files whole");
     println!("  ahsare look [DIR].. NAME.. | \"some words\"   The definitions of these names whole and every line that uses them; the functions nearest to the words");
+    println!("  ahsare memory [save|find NAME] [--json] [--bytes N]   Project baseline, changes or current locations");
+    println!("  ahsare context @FN [BYTES]                Locate a unique .ahs function in the project and show its checked context");
     println!("  ahsare cost report FILE|- [--json]        Compare paired editing trials, including failed attempts");
     println!("  ahsare look --bytes N [--from LINE] ...   Limit output to N bytes and resume at the indicated report line");
     println!("  ahsare context FILE FN [BYTES]            Checked signature, contracts and direct neighbours (default 1024 bytes)");

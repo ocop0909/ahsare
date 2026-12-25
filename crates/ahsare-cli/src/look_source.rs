@@ -377,6 +377,20 @@ fn source(p: &Path, text: &str) -> Source {
     }
 }
 
+/// Index the same definition spans that look shows, without storing their text.
+/// Keep duplicate names separate and leave line numbers out of the digest.
+pub(crate) fn symbols(path: &Path, text: &str) -> Vec<(String, usize, String)> {
+    let s = source(path, text);
+    s.defs.iter().filter(|d| !d.name.is_empty() && d.name.chars().all(is_word)).map(|d| {
+        let mut digest = blake3::Hasher::new();
+        for line in &s.lines[d.doc..=d.to] {
+            digest.update(line.as_bytes());
+            digest.update(b"\n");
+        }
+        (d.name.clone(), d.from + 1, digest.finalize().to_hex().to_string())
+    }).collect()
+}
+
 /// What a file defines. `inside`: what classes hold too, not only what stands at the margin.
 /// `false` when nothing was found.
 pub(super) fn outline(label: &str, p: &Path, text: &str, inside: bool, out: &mut String) -> bool {
