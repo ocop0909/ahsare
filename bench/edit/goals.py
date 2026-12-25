@@ -57,7 +57,7 @@ def trial(binary, encoding):
         packed = call("native", "pack", *ids)
         plain = [call("native", "pack", target) for target in ids]
         groups = json.loads(packed)
-        assert [x[0] for x in groups] == [ids[:-1], ids[-1]]
+        assert [x[0] for x in groups] == [ids[:-1], ids[-1:]]
         separate = sum(cost(x + "\n") for x in plain)
         shared = cost(packed + "\n")
         assert shared < separate
@@ -82,9 +82,9 @@ def trial(binary, encoding):
         call("outcome", "small", best, "fail", "500", "90")
         assert estimate("small")["best"] != best and estimate("other")["best"] == best
         for method in ["plain", "regions"]:
-            call("outcome", "small", method, "fail", "200", "30")
-        call("outcome", "small", "keys", "pass", "45", "1")
-        picked = json.loads(call("choose", "small", ids[0], *specs))
+            call("outcome", "keys-demo", method, "fail", "200", "30")
+        call("outcome", "keys-demo", "keys", "pass", "45", "1")
+        picked = json.loads(call("choose", "keys-demo", ids[0], *specs))
         assert picked["method"] == "keys"
         assert call("select", picked["ref"], "A") == call("preview", ids[0], specs[0])
         print(encoding, separate, shared, cost(specs[0]), cost("~vip"), data)

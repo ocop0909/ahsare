@@ -18,6 +18,8 @@ ahsare change --forget REV
 
 Replace `REV` with the first field of the preview. This example replaces 500 with 300. For premium customers the return must change from false to true for **every** integer from 300 through 499 inclusive. For every other input the return must stay the same. Asking for 300 through 500 fails at 500 because the old decision was already true. Use `--json` for the revision, edit locations, selected methods and proof counts, or an error code and diagnostic on stderr. A failed proof includes a concrete counterexample when available.
 
+[Decision goals](GOALS.md) add `goal`, `repair`, `inherit` and `formula` rows, boundary examples and version comparison.
+
 ## Request format
 
 The short form takes one quoted region. For several decisions use `ahsare change task.txt` or `ahsare change -` with standard input. Each statement occupies one line. Blank lines and lines beginning with `#` after trimming are ignored. The following request assumes that VIP calls SHIP with premium true and REG calls it with premium false.

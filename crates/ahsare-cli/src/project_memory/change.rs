@@ -206,7 +206,9 @@ pub fn mcp(args: &[String]) -> Result<()> {
     let project = root()?;
     load(&cache(&project, rev)?)?;
     ahsare_mcp::enable_saved_apply(rev, project, |rev| {
-        let dir = std::env::current_dir().and_then(|d| d.canonicalize()).map_err(|_| "E_MCP_PERMIT")?;
+        let dir = std::env::current_dir()
+            .and_then(|d| d.canonicalize())
+            .map_err(|_| "E_MCP_PERMIT")?;
         if root().map_err(|_| "E_MCP_PERMIT")? != dir {
             return Err("E_MCP_PERMIT".into());
         }
@@ -377,31 +379,50 @@ mod tests {
     #[test]
     fn rollback_rechecks_all_files() {
         // Keep the process-wide journal, current folder and undo directory isolated.
-        if std::env::var_os("AHSARE_TEST_TRANSACTION_CHILD").is_none(){
-            let tmp=std::env::temp_dir().join(format!("ahs-transaction-{}",std::process::id()));
+        if std::env::var_os("AHSARE_TEST_TRANSACTION_CHILD").is_none() {
+            let tmp = std::env::temp_dir().join(format!("ahs-transaction-{}", std::process::id()));
             fs::create_dir(&tmp).unwrap();
-            let status=std::process::Command::new(std::env::current_exe().unwrap())
-                .arg("rollback_rechecks_all_files").current_dir(&tmp)
-                .env("AHSARE_TEST_TRANSACTION_CHILD","yes")
-                .env("AHSARE_UNDO_DIR",tmp.join("undo"))
-                .env("AHSARE_UNDO","1").status().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("rollback_rechecks_all_files")
+                .current_dir(&tmp)
+                .env("AHSARE_TEST_TRANSACTION_CHILD", "yes")
+                .env("AHSARE_UNDO_DIR", tmp.join("undo"))
+                .env("AHSARE_UNDO", "1")
+                .status()
+                .unwrap();
             fs::remove_dir_all(tmp).unwrap();
             assert!(status.success());
             return;
         }
-        let root=std::env::current_dir().unwrap().canonicalize().unwrap();
-        let mut files=Sources::new();
-        let mut writes=Sources::new();
-        for path in ["a.ahs","b.ahs"]{
-            fs::OpenOptions::new().create_new(true).write(true).open(path).unwrap().write_all(b"old").unwrap();
-            files.insert(path.into(),"old".into());
-            writes.insert(path.into(),"new".into());
+        let root = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let mut files = Sources::new();
+        let mut writes = Sources::new();
+        for path in ["a.ahs", "b.ahs"] {
+            fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(path)
+                .unwrap()
+                .write_all(b"old")
+                .unwrap();
+            files.insert(path.into(), "old".into());
+            writes.insert(path.into(), "new".into());
         }
-        let result=transact(&root,&files,&writes,||{
-            for path in writes.keys(){assert_eq!(fs::read_to_string(path)?,"new");}
-            Err(error("E_POSTCHECK"))
-        },None);
+        let result = transact(
+            &root,
+            &files,
+            &writes,
+            || {
+                for path in writes.keys() {
+                    assert_eq!(fs::read_to_string(path)?, "new");
+                }
+                Err(error("E_POSTCHECK"))
+            },
+            None,
+        );
         assert!(result.unwrap_err().to_string().contains("E_POSTCHECK"));
-        for path in files.keys(){assert_eq!(fs::read_to_string(path).unwrap(),"old");}
+        for path in files.keys() {
+            assert_eq!(fs::read_to_string(path).unwrap(), "old");
+        }
     }
 }

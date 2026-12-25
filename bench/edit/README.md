@@ -72,3 +72,22 @@ python3 bench/edit/agent_replay.py "$A" "$work/paired.jsonl" "$work/keys.jsonl" 
 ```
 
 The trial records raw model outputs under the selected work directory. Keep them out of source control. Replay revalidates the options and all answer classifications against the supplied CLI. It sums the original token measurements without calling the model again.
+
+### Decision goals and held-out selection
+
+Use a GitHub-built binary. These checks use temporary isolated projects. The cost fixture needs tiktoken with cl100k_base and o200k_base available.
+
+```sh
+python3 bench/edit/goal_matrix.py "$AHSARE"
+python3 bench/edit/goals.py "$AHSARE"
+```
+
+[Held-out results and limitations](../../docs/GOAL_CHECKS.md) cover the script frozen at `eace1bf`. Start an isolated llama.cpp b6500 completion server with one of the specified Q4_K_M models, one CPU thread, no GPU layers, context 2048 and a single slot. Bind only to 127.0.0.1 on port 19473. Repeat with the second model and a different private log path. The inference script refuses to overwrite a log. The scorer requires the complete paired set. Replay checks candidate validity without a running model.
+
+```sh
+python3 bench/edit/heldout.py "$AHSARE" "$PRIVATE_LOG"
+python3 bench/edit/heldout.py score "$SMALL_LOG" "$LARGE_LOG"
+python3 bench/edit/heldout_replay.py "$AHSARE" "$SMALL_LOG" "$LARGE_LOG"
+```
+
+The score columns are file, arm, correct at first try, correct after retry, unlisted attempts, calls, prompt tokens, generated tokens and total. Keep raw completions and model files outside the source tree.

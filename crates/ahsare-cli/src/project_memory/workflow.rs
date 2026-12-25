@@ -258,21 +258,30 @@ pub(super) fn native(args: &[String]) -> Result<()> {
     Ok(())
 }
 /// Share a table only after comparing both partitions, including redundant cuts.
-fn pack(files:&Sources,targets:&[String])->Result<()> {
-    if targets.len()>16 {return Err(err("E_LIMIT pack"));}
-    let mut groups:Vec<(Vec<&str>,intent::Table)>=Vec::new();
-    let mut remaining=1usize<<20;
+fn pack(files: &Sources, targets: &[String]) -> Result<()> {
+    if targets.len() > 16 {
+        return Err(err("E_LIMIT pack"));
+    }
+    let mut groups: Vec<(Vec<&str>, intent::Table)> = Vec::new();
+    let mut remaining = 1usize << 20;
     'target: for target in targets {
-        let table=intent::snapshot(files,id(target)?).map_err(CliError::Diagnostic)?;
-        for (aliases,representative) in &mut groups {
-            if representative.compare(&table,false).is_ok_and(|diff|diff.is_empty()){
-                if !aliases.contains(&target.as_str()) {aliases.push(target);}
+        let table = intent::snapshot(files, id(target)?).map_err(CliError::Diagnostic)?;
+        for (aliases, representative) in &mut groups {
+            if representative
+                .compare(&table, false)
+                .is_ok_and(|diff| diff.is_empty())
+            {
+                if !aliases.contains(&target.as_str()) {
+                    aliases.push(target);
+                }
                 continue 'target;
             }
         }
-        remaining=remaining.checked_sub(json!(table).to_string().len()).ok_or_else(||err("E_LIMIT pack"))?;
-        groups.push((vec![target],table));
+        remaining = remaining
+            .checked_sub(json!(table).to_string().len())
+            .ok_or_else(|| err("E_LIMIT pack"))?;
+        groups.push((vec![target], table));
     }
-    println!("{}",json!(groups));
+    println!("{}", json!(groups));
     Ok(())
 }
