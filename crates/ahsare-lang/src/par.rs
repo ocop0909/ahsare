@@ -446,7 +446,7 @@ impl<'a> Effects<'a> {
     }
 
     /// [`Self::changes_in_place`], but for changes made straight to one of `own`: a list
-    /// method on it, or a place in it set (docs/DESIGN_V160.md).
+    /// method on it, or a place in it set (docs/DESIGN_V163.md).
     fn changes_in_place_but(&self, body: &[Stmt], own: &HashSet<String>) -> bool {
         let mine = |e: &Expr| matches!(e, Expr::Var(n, _) if own.contains(n));
         let mut found = false;
@@ -1679,7 +1679,7 @@ fn has_place_change_but(body: &[Stmt], mine: &dyn Fn(&Expr) -> bool) -> bool {
 /// Lists and maps the block made just before a loop that nothing else holds: the last
 /// statement that names one, before the loop, sets it to a list or map made there
 /// (`out = []`, `d = {}`, a comprehension). A change the loop makes straight to one of them
-/// (`out.append(v)`, `d[k] = v`) changes no value the calls could read (docs/DESIGN_V160.md).
+/// (`out.append(v)`, `d[k] = v`) changes no value the calls could read (docs/DESIGN_V163.md).
 fn own_lists(before: &[Stmt]) -> HashSet<String> {
     let mut own = HashSet::new();
     let mut seen: HashSet<String> = HashSet::new();

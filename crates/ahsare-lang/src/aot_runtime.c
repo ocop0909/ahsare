@@ -12123,7 +12123,7 @@ AHS_FN int ahs_par_ready_deep(AV v, int depth) {
     size_t k;
     if (ahs_par_ready(v)) return 1;
     if (depth <= 0) return 0;
-    /* Lists too (DESIGN_V160): reading one writes nothing. */
+    /* Lists too (DESIGN_V163): reading one writes nothing. */
     if (v.tag == AT_LIST) {
         for (k = 0; k < v.u.l->len; k++)
             if (!ahs_par_ready_deep(v.u.l->items[k], depth - 1)) return 0;
