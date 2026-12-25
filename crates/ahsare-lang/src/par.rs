@@ -2022,6 +2022,78 @@ pub(crate) enum ValuesFrom {
     Pair,
 }
 
+/// The first call `fit` takes that the loop makes on every pass where a chain of `if`s
+/// before it holds, each condition as steady: an `if` inside an `if`, or the `else` side
+/// (`elif`), up to `depth` deep. The guard is the conditions joined with `and` (an `else`
+/// side as `not cond`), which a worker works out with the same short cuts the loop takes
+/// (docs/DESIGN_V137.md).
+fn guarded_call<'a>(
+    body: &'a [Stmt],
+    steady: &dyn Fn(&Expr) -> bool,
+    fit_call: &dyn Fn(&&'a Expr) -> bool,
+    depth: usize,
+) -> Option<(Expr, &'a Expr)> {
+    if depth == 0 {
+        return None;
+    }
+    for st in body {
+        if let Stmt::If {
+            cond,
+            then_body,
+            else_body,
+            line,
+        } = st
+        {
+            if steady(cond) {
+                let mut inner_calls = Vec::new();
+                for t in then_body {
+                    always_called(t, &mut inner_calls);
+                    if skips_rest(t) {
+                        break;
+                    }
+                }
+                if let Some(c) = inner_calls.into_iter().find(fit_call) {
+                    return Some((cond.clone(), c));
+                }
+                let both = |side: Expr, (g, c): (Expr, &'a Expr)| {
+                    let g = Expr::Binary {
+                        op: crate::ast::BinOp::And,
+                        left: Box::new(side),
+                        right: Box::new(g),
+                        line: *line,
+                    };
+                    (g, c)
+                };
+                if let Some(found) = guarded_call(then_body, steady, fit_call, depth - 1) {
+                    return Some(both(cond.clone(), found));
+                }
+                let not = Expr::Unary {
+                    op: crate::ast::UnaryOp::Not,
+                    expr: Box::new(cond.clone()),
+                    line: *line,
+                };
+                let mut else_calls = Vec::new();
+                for t in else_body {
+                    always_called(t, &mut else_calls);
+                    if skips_rest(t) {
+                        break;
+                    }
+                }
+                if let Some(c) = else_calls.into_iter().find(fit_call) {
+                    return Some((not, c));
+                }
+                if let Some(found) = guarded_call(else_body, steady, fit_call, depth - 1) {
+                    return Some(both(not, found));
+                }
+            }
+        }
+        if skips_rest(st) {
+            break;
+        }
+    }
+    None
+}
+
 /// [`loop_fit`] with `elem` the name holding the element and `rest` the body after the lines
 /// that set it; `scan` is where the calls are looked for, `varying` names that change on
 /// every pass besides those `rest` sets.
@@ -2090,29 +2162,9 @@ fn fit_with(
     // ahead too, and the call only where it holds, so no call is made the loop would
     // not make.
     if fit.is_none() && guarded {
-        for st in rest {
-            if let Stmt::If {
-                cond, then_body, ..
-            } = st
-            {
-                if steady(cond) {
-                    let mut inner_calls = Vec::new();
-                    for t in then_body {
-                        always_called(t, &mut inner_calls);
-                        if skips_rest(t) {
-                            break;
-                        }
-                    }
-                    if let Some(c) = inner_calls.into_iter().find(fit_call) {
-                        guard = Some(cond.clone());
-                        fit = Some(c);
-                        break;
-                    }
-                }
-            }
-            if skips_rest(st) {
-                break;
-            }
+        if let Some((g, c)) = guarded_call(rest, &steady, &fit_call, 3) {
+            guard = Some(g);
+            fit = Some(c);
         }
     }
     let call = fit.cloned()?;
