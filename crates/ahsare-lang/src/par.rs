@@ -23,6 +23,15 @@ pub(crate) const PAR_MAP: &str = "__par_map";
 /// `__par_pre(items, "item function", "", [captured values], plain only, from)`: the items of a call a `for`
 /// loop makes for every element, worked out before the loop, up to the first that fails.
 pub(crate) const PAR_PRE: &str = "__par_pre";
+
+/// `__par_fork(name, captured)`: the two values of the function `name` made for two calls of
+/// a recursive function (`f(a) + f(b)`), worked out on two threads when the calls take long
+/// enough, else one after the other (docs/DESIGN_V172.md). Gives `[true, first, second]`,
+/// or `[false]` when a call failed: the statement then runs as written.
+pub(crate) const PAR_FORK: &str = "__par_fork";
+
+/// `__par_fork_try()`: whether [`PAR_FORK`] may make its two calls side by side here.
+pub(crate) const PAR_FORK_TRY: &str = "__par_fork_try";
 /// `__par_ok(elements, i, element)`: whether the value at `i` of a part `__par_pre` made in
 /// checked mode was worked out from this same element (docs/DESIGN_V129.md).
 pub(crate) const PAR_OK: &str = "__par_ok";
@@ -640,7 +649,7 @@ impl<'a> Effects<'a> {
     }
 
     fn call_safe(&self, name: &str, args: &[Expr]) -> bool {
-        if name == PAR_MAP || name == PAR_PRE || name == PAR_OK || aot_made(name) {
+        if name == PAR_MAP || name == PAR_PRE || name == PAR_OK || name == PAR_FORK || name == PAR_FORK_TRY || aot_made(name) {
             return true;
         }
         if self.fns.contains_key(name) {
@@ -850,6 +859,19 @@ pub(crate) fn parallelize(program: &mut Program) {
                 plan.push((k, body));
             }
         }
+        // Two calls in one statement of a function that calls itself (`f(a) + f(b)`,
+        // `merge(sort(l), sort(r))`): worked out on two threads (docs/DESIGN_V172.md).
+        for (k, f) in program.functions.iter().enumerate() {
+            // A function of plain numbers is compiled to machine code as it runs, which the
+            // statements `fork_stmts` writes would keep from it: as written.
+            if !recursive.contains(f.name.as_str()) || numbers_only(&f.body) {
+                continue;
+            }
+            let mut body = f.body.clone();
+            if fork_stmts(&mut body, &effects, &mut made, &mut count) {
+                plan.push((k, body));
+            }
+        }
         let mut top = program.top_stmts.clone();
         let top_changed = rewrite_stmts(&mut top, &effects, &mut made, &mut count);
         // Script names declared with a value (`let ps = [..]` at the top of a file).
@@ -885,6 +907,219 @@ pub(crate) fn parallelize(program: &mut Program) {
         }
     }
     program.functions.extend(made);
+}
+
+/// In a function that calls itself: a `return` whose value is two calls of the program's
+/// own functions that change nothing (`return f(a) + f(b)`, `return merge(sort(l),
+/// sort(r))`) gets them from one `__par_fork` just before it (see [`PAR_FORK`]).
+fn fork_stmts(
+    body: &mut Vec<Stmt>,
+    effects: &Effects<'_>,
+    made: &mut Vec<FnDecl>,
+    count: &mut usize,
+) -> bool {
+    let mut changed = false;
+    let mut k = 0;
+    while k < body.len() {
+        match &mut body[k] {
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                changed |= fork_stmts(then_body, effects, made, count);
+                changed |= fork_stmts(else_body, effects, made, count);
+            }
+            Stmt::While { body: inner, .. } | Stmt::For { body: inner, .. } => {
+                changed |= fork_stmts(inner, effects, made, count);
+            }
+            Stmt::Try {
+                body: inner,
+                handler,
+                ..
+            } => {
+                changed |= fork_stmts(inner, effects, made, count);
+                changed |= fork_stmts(handler, effects, made, count);
+            }
+            _ => {}
+        }
+        let original = body[k].clone();
+        let value = match &mut body[k] {
+            Stmt::Return { value: Some(v), .. } => v,
+            _ => {
+                k += 1;
+                continue;
+            }
+        };
+        let Some((a, b)) = fork_pair(value, effects) else {
+            k += 1;
+            continue;
+        };
+        let line = expr_line(&a);
+        *count += 1;
+        let n = *count;
+        let name = format!("__par_fork_{n}");
+        let pick = format!("__par_fk_{n}");
+        let mut free = BTreeSet::new();
+        free_names(&a, &BTreeSet::new(), &mut free);
+        free_names(&b, &BTreeSet::new(), &mut free);
+        let captured: Vec<String> = free.into_iter().collect();
+        let which = Expr::Cond {
+            cond: Box::new(Expr::Binary {
+                op: crate::ast::BinOp::Eq,
+                left: Box::new(Expr::Var(FORK_SIDE.to_string(), line)),
+                right: Box::new(Expr::IntLit(0, line)),
+                line,
+            }),
+            then_expr: Box::new(a.clone()),
+            else_expr: Box::new(b.clone()),
+            line,
+        };
+        made.push(element_function(
+            name.clone(),
+            &[FORK_SIDE.to_string()],
+            &captured,
+            &which,
+            effects.reach(&which),
+            line,
+        ));
+        let side = |i: i64| Expr::Index {
+            target: Box::new(Expr::Var(pick.clone(), line)),
+            index: Box::new(Expr::IntLit(i, line)),
+            line,
+        };
+        // `[worked, first, second]`: when a call fails the statement runs as written, so
+        // the error is the one it gives.
+        let (worked, first, second) = (side(0), side(1), side(2));
+        crate::desugar::walk_expr(value, &mut |x| {
+            if *x == a {
+                *x = first.clone();
+            } else if *x == b {
+                *x = second.clone();
+            }
+        });
+        let fork = Stmt::Let {
+            name: pick,
+            ty: None,
+            value: Expr::Call {
+                name: PAR_FORK.to_string(),
+                args: vec![
+                    Expr::StrLit(name, line),
+                    Expr::ListLit(captured.iter().map(|c| Expr::Var(c.clone(), line)).collect(), line),
+                ],
+                line,
+            },
+            line,
+        };
+        if std::env::var_os("AHSARE_PAR_DEBUG").is_some() {
+            eprintln!("par: two calls on line {line} worked out side by side");
+        }
+        // Only near the top of the recursion, where a thread is idle: deeper down the
+        // statement runs as written (`__par_fork_try`).
+        let forked = std::mem::replace(&mut body[k], original.clone());
+        body[k] = Stmt::If {
+            cond: Expr::Call {
+                name: PAR_FORK_TRY.to_string(),
+                args: Vec::new(),
+                line,
+            },
+            then_body: vec![
+                fork,
+                Stmt::If {
+                    cond: worked,
+                    then_body: vec![forked],
+                    else_body: vec![original.clone()],
+                    line,
+                },
+            ],
+            else_body: vec![original],
+            line,
+        };
+        k += 1;
+        changed = true;
+    }
+    changed
+}
+
+/// Whether a body works on plain numbers only: no list, map, text, record or method.
+fn numbers_only(body: &[Stmt]) -> bool {
+    let mut plain = true;
+    stmt_exprs(body, &mut |e| {
+        visit(e, &mut |x| {
+            if matches!(
+                x,
+                Expr::ListLit(..)
+                    | Expr::ListComp { .. }
+                    | Expr::MapLit(..)
+                    | Expr::Index { .. }
+                    | Expr::FieldAccess { .. }
+                    | Expr::MethodCall { .. }
+                    | Expr::StrLit(..)
+                    | Expr::StrInterp(..)
+            ) {
+                plain = false;
+            }
+        })
+    });
+    plain && !has_place_change(body)
+}
+
+/// The name a function made by [`fork_stmts`] is given: which of the two calls to make.
+const FORK_SIDE: &str = "__par_side";
+
+/// The two calls of `value` that [`fork_stmts`] makes side by side: two calls of the
+/// program's own functions that change nothing among the operands of `a + b + ..`, or among
+/// the arguments of a call, the rest changing nothing either. Made before the rest, they
+/// come out the same; when one fails the statement runs as written, so its error is too.
+fn fork_pair(value: &Expr, effects: &Effects<'_>) -> Option<(Expr, Expr)> {
+    let own = |e: &Expr| {
+        matches!(e, Expr::Call { name, .. }
+            if effects.fns.contains_key(name.as_str()) && !name.starts_with("__"))
+            && effects.expr_safe(e)
+    };
+    // A plain name or value, or a list of them: made after the calls instead of between
+    // them, it can neither fail nor change.
+    fn simple(e: &Expr) -> bool {
+        match e {
+            Expr::Var(..) | Expr::IntLit(..) | Expr::FloatLit(..) | Expr::StrLit(..) | Expr::BoolLit(..) => true,
+            Expr::ListLit(items, _) => items.iter().all(simple),
+            _ => false,
+        }
+    }
+    // The operands of `a + b + c` (no `and`/`or`), left to right.
+    fn operands<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+        match e {
+            Expr::Binary {
+                op, left, right, ..
+            } if !matches!(op, crate::ast::BinOp::And | crate::ast::BinOp::Or) => {
+                operands(left, out);
+                operands(right, out);
+            }
+            _ => out.push(e),
+        }
+    }
+    match value {
+        Expr::Binary { .. } => {
+            let mut parts = Vec::new();
+            operands(value, &mut parts);
+            let calls: Vec<&Expr> = parts.iter().copied().filter(|p| own(p)).collect();
+            match calls.as_slice() {
+                [a, b] if a != b && parts.iter().all(|p| own(p) || simple(p) || effects.expr_safe(p)) => {
+                    Some(((*a).clone(), (*b).clone()))
+                }
+                _ => None,
+            }
+        }
+        Expr::Call { args, .. } => {
+            let calls: Vec<&Expr> = args.iter().filter(|a| own(a)).collect();
+            let rest_plain = args.iter().all(|a| own(a) || simple(a) || effects.expr_safe(a));
+            match calls.as_slice() {
+                [a, b] if rest_plain && a != b => Some(((*a).clone(), (*b).clone())),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 fn rewrite_stmts(
