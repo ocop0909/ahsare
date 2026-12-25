@@ -109,7 +109,7 @@ pub(crate) fn int_key(k: &str) -> Option<i64> {
         return hex_int(&k[2..]);
     }
     // `True`, `False` or a `Float` such as `2.0`, kept as the number with a letter after it.
-    if b.len() == 19 && b[0] == MARK as u8 && b[1] == b'i' && matches!(b[18], b't' | b'g') {
+    if b.len() == 19 && b[0] == MARK as u8 && b[1] == b'i' && matches!(b[18], b't' | b'g' | b'm') {
         return hex_int(&k[2..18]);
     }
     None
@@ -138,19 +138,22 @@ fn encode(v: &Value, out: &mut String, depth: usize) -> Result<(), LangError> {
         Value::Int(n) => int(*n, out),
         // Python keeps the key as it was first written: `True` and `2.0` print as such, and
         // are the same key as 1 and 2 (docs/DESIGN_V144.md).
-        // Inside a tuple the number stands for it, so `(True, 1)` and `(1, 1)` stay one key.
-        Value::Bool(b) if depth == 0 && crate::dict::python_rules_running() => {
+        // Inside a tuple too: `(True, 1)` and `(1, 1)` are one key all the same, as
+        // [`canonical`] shows (docs/DESIGN_V145.md).
+        Value::Bool(b) if crate::dict::python_rules_running() => {
             int(i64::from(*b), out);
             out.push('t');
         }
         Value::Float(f)
-            if depth == 0
-                && f.fract() == 0.0
-                && f.abs() < 9.0e18
-                && crate::dict::python_rules_running() =>
+            if f.fract() == 0.0 && f.abs() < 9.0e18 && crate::dict::python_rules_running() =>
         {
             int(*f as i64, out);
-            out.push('g');
+            // `-0.0` keeps its sign, as Python keeps the key it was first written as.
+            out.push(if *f == 0.0 && f.is_sign_negative() {
+                'm'
+            } else {
+                'g'
+            });
         }
         Value::Bool(b) => int(i64::from(*b), out),
         Value::Float(f) if f.fract() == 0.0 && f.abs() < 9.0e18 => int(*f as i64, out),
@@ -313,6 +316,42 @@ fn int(n: i64, out: &mut String) {
     unsafe { out.as_mut_vec().extend_from_slice(&digits) };
 }
 
+/// A tuple key with every `True`, `False` or whole `Float` in it written as the whole number
+/// it equals: two tuple keys are one key when these are the same (docs/DESIGN_V145.md). The
+/// key itself when it holds none.
+pub(crate) fn canonical(k: &str) -> Cow<'_, str> {
+    let b = k.as_bytes();
+    if b.len() < 2 || b[0] != MARK as u8 || b[1] != b'l' {
+        return Cow::Borrowed(k);
+    }
+    let form = |i: usize| {
+        i + 18 < b.len()
+            && b[i] == MARK as u8
+            && b[i + 1] == b'i'
+            && matches!(b[i + 18], b't' | b'g' | b'm')
+            && b[i + 2..i + 18]
+                .iter()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
+    };
+    let Some(first) = (2..b.len()).find(|&i| form(i)) else {
+        return Cow::Borrowed(k);
+    };
+    let mut out = String::with_capacity(k.len());
+    let mut from = 0;
+    let mut i = first;
+    while i < b.len() {
+        if form(i) {
+            out.push_str(&k[from..i + 18]);
+            from = i + 19;
+            i += 19;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&k[from..]);
+    Cow::Owned(out)
+}
+
 /// The value a map key stands for.
 pub(crate) fn value_of(k: &str) -> Value {
     if !k.starts_with(MARK) {
@@ -331,6 +370,7 @@ fn decode(k: &str) -> Option<Value> {
         'i' if body.len() == 17 && body.ends_with('g') => {
             Value::Float(hex_int(&body[..16])? as f64)
         }
+        'i' if body.len() == 17 && body.ends_with('m') => Value::Float(-0.0),
         'i' => Value::Int(match hex_int(body) {
             Some(n) => n,
             None => (u64::from_str_radix(body, 16).ok()? ^ (1 << 63)) as i64,
