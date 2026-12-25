@@ -372,7 +372,9 @@ impl Table {
                     })
                     .collect::<Vec<_>>()
                     .join(",");
-                remaining=remaining.checked_sub(args.len()+a.len()+b.len()+64).ok_or(LIMIT)?;
+                remaining = remaining
+                    .checked_sub(args.len() + a.len() + b.len() + 64)
+                    .ok_or(LIMIT)?;
                 rows.push(serde_json::json!({"input":args,"before":a,"after":b}));
             }
         }

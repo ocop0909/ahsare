@@ -521,3 +521,6 @@ mod change;
 
 #[path = "agent_rules/decisions.rs"]
 mod decisions;
+
+#[path="agent_rules/goals.rs"]
+mod goals;

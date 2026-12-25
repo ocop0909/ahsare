@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 /// MCP protocol version supported by this server.
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
-/// Every tool this server offers, in `tools/list` order.
+/// Default tools with no host-approved write permit, in `tools/list` order.
 pub const TOOL_NAMES: [&str; 7] = [
     "ahsare_capabilities",
     "ahsare_check_program",
@@ -41,39 +41,63 @@ pub const TOOL_NAMES: [&str; 7] = [
 static BUILD_COMMIT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
 struct Permit {
-    revision:String,
-    root:PathBuf,
-    apply:fn(&str)->Result<(),String>,
-    used:std::sync::atomic::AtomicBool,
+    revision: String,
+    root: PathBuf,
+    apply: fn(&str) -> Result<(), String>,
+    used: std::sync::atomic::AtomicBool,
 }
 
-static PERMIT:std::sync::OnceLock<Permit>=std::sync::OnceLock::new();
+static PERMIT: std::sync::OnceLock<Permit> = std::sync::OnceLock::new();
 
-fn explicit_project(root:&Path)->bool {
-    std::env::var("AHSARE_MCP_ROOT").is_ok_and(|s|!s.trim().is_empty())
-    && resolve_allowed_root().is_ok_and(|p|p==root)
-    && std::env::current_dir().and_then(|p|p.canonicalize()).is_ok_and(|p|p==root)
+fn explicit_project(root: &Path) -> bool {
+    std::env::var("AHSARE_MCP_ROOT").is_ok_and(|s| !s.trim().is_empty())
+        && resolve_allowed_root().is_ok_and(|p| p == root)
+        && std::env::current_dir()
+            .and_then(|p| p.canonicalize())
+            .is_ok_and(|p| p == root)
 }
 
 /// The host approves one saved request at process startup. A matching
 /// attempt consumes the permit even if validation fails.
-pub fn enable_saved_apply(revision:&str,root:PathBuf,apply:fn(&str)->Result<(),String>)->Result<(),String>{
-    if revision.len()!=16 || !revision.bytes().all(|c|c.is_ascii_hexdigit()) || !explicit_project(&root) {
+pub fn enable_saved_apply(
+    revision: &str,
+    root: PathBuf,
+    apply: fn(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    if revision.len() != 16
+        || !revision.bytes().all(|c| c.is_ascii_hexdigit())
+        || !explicit_project(&root)
+    {
         return Err("E_MCP_PERMIT".into());
     }
-    PERMIT.set(Permit{revision:revision.into(),root,apply,used:false.into()}).map_err(|_|"E_MCP_PERMIT".into())
+    PERMIT
+        .set(Permit {
+            revision: revision.into(),
+            root,
+            apply,
+            used: false.into(),
+        })
+        .map_err(|_| "E_MCP_PERMIT".into())
 }
 
-fn saved_apply(permit:&Permit,args:&Value)->Value {
-    if args.as_object().map(|m|m.len())!=Some(1) ||
-        args.get("revision").and_then(Value::as_str)!=Some(&permit.revision) ||
-        !explicit_project(&permit.root) ||
-        permit.used.swap(true,std::sync::atomic::Ordering::SeqCst) {
-        return mcp_tool_result("E_MCP_PERMIT".into(),true);
+fn saved_apply(permit: &Permit, args: &Value) -> Value {
+    if args.as_object().map(|m| m.len()) != Some(1)
+        || args.get("revision").and_then(Value::as_str) != Some(&permit.revision)
+        || !explicit_project(&permit.root)
+        || permit.used.swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        return mcp_tool_result("E_MCP_PERMIT".into(), true);
     }
     match (permit.apply)(&permit.revision) {
-        Ok(())=>mcp_tool_result(format!("applied {}",permit.revision),false),
-        Err(e)=>mcp_tool_result(e.split_whitespace().next().filter(|s|s.starts_with("E_")).unwrap_or("E_APPLY").into(),true),
+        Ok(()) => mcp_tool_result(format!("applied {}", permit.revision), false),
+        Err(e) => mcp_tool_result(
+            e.split_whitespace()
+                .next()
+                .filter(|s| s.starts_with("E_"))
+                .unwrap_or("E_APPLY")
+                .into(),
+            true,
+        ),
     }
 }
 
@@ -413,7 +437,10 @@ fn context_properties() -> Value {
         "strict": {"type":"boolean","description":"Require unchanged unlisted direct and transitive callers"},
         "diff": {"type":"boolean","description":"Include edited return lines in the preview"}
     });
-    fields.as_object_mut().unwrap().extend(changes.as_object().unwrap().clone());
+    fields
+        .as_object_mut()
+        .unwrap()
+        .extend(changes.as_object().unwrap().clone());
     fields
 }
 
@@ -560,8 +587,8 @@ fn handle_tools_call(id: Value, params: Option<&Value>) -> String {
         None => &empty_args,
     };
 
-    if let ("ahsare_apply",Some(permit))=(tool_name,PERMIT.get()){
-        return jsonrpc_ok(id,saved_apply(permit,args));
+    if let ("ahsare_apply", Some(permit)) = (tool_name, PERMIT.get()) {
+        return jsonrpc_ok(id, saved_apply(permit, args));
     }
     let tool_res = match tool_name {
         "ahsare_capabilities" => tool_capabilities(),
@@ -586,7 +613,12 @@ fn tool_capabilities() -> Value {
     let mut caps = ahsare_lang::capabilities(build_commit());
     caps["mcp_protocol_version"] = json!(MCP_PROTOCOL_VERSION);
     caps["mcp_tools"] = json!(TOOL_NAMES);
-    if PERMIT.get().is_some(){caps["mcp_tools"].as_array_mut().unwrap().push(json!("ahsare_apply"));}
+    if PERMIT.get().is_some() {
+        caps["mcp_tools"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("ahsare_apply"));
+    }
     caps["runs_programs"] = json!(false);
     let summary = format!(
         "ahsare {} (commit {}), check report v{}",
@@ -755,26 +787,44 @@ fn context_sources(root: &Path) -> Result<std::collections::BTreeMap<String, Str
                 continue;
             }
             if kind.is_dir() {
-                if !matches!(name.as_str(), "node_modules" | "target" | "__pycache__" | "build" | "dist" | "vendor" | "venv")
-                    && !path.join(".git").try_exists().map_err(|_| "E_READ")? {
+                if !matches!(
+                    name.as_str(),
+                    "node_modules"
+                        | "target"
+                        | "__pycache__"
+                        | "build"
+                        | "dist"
+                        | "vendor"
+                        | "venv"
+                ) && !path.join(".git").try_exists().map_err(|_| "E_READ")?
+                {
                     dirs.push(path);
                 }
                 continue;
             }
             let lower = name.to_lowercase();
-            if !kind.is_file() || !name.ends_with(".ahs") || lower.contains("credentials")
-                || lower.starts_with("id_rsa") || lower.starts_with("id_ed25519") {
+            if !kind.is_file()
+                || !name.ends_with(".ahs")
+                || lower.contains("credentials")
+                || lower.starts_with("id_rsa")
+                || lower.starts_with("id_ed25519")
+            {
                 continue;
             }
-            let key = path.strip_prefix(root).map_err(|_| "E_PATH")?
-                .to_str().filter(|s| !s.chars().any(char::is_control)).ok_or("E_PATH")?;
+            let key = path
+                .strip_prefix(root)
+                .map_err(|_| "E_PATH")?
+                .to_str()
+                .filter(|s| !s.chars().any(char::is_control))
+                .ok_or("E_PATH")?;
             #[cfg(windows)]
             let key = &key.replace('\\', "/")[..];
             let canon = program_path(root, key)?;
             let file = open_verified_inside_root(root, &path, &canon).map_err(|_| "E_PATH")?;
             let mut text = String::new();
             file.take(McpLimits::MAX_SOURCE_BYTES as u64 + 1)
-                .read_to_string(&mut text).map_err(|_| "E_READ")?;
+                .read_to_string(&mut text)
+                .map_err(|_| "E_READ")?;
             check_source_size(&text)?;
             left = left.checked_sub(text.len()).ok_or(LIMIT)?;
             files.insert(key.to_owned(), text);
@@ -817,7 +867,9 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
                     | "never"
                     | "from"
                     | "compare"
-                    | "change" | "diff" | "strict"
+                    | "change"
+                    | "diff"
+                    | "strict"
                     | "point"
                     | "table"
                     | "infer"
@@ -843,17 +895,27 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
             .ok_or("E_BYTES")? as usize,
     };
     if let Some(change) = args.get("change") {
-        if args.as_object().ok_or("E_ARGS")?.keys()
+        if args
+            .as_object()
+            .ok_or("E_ARGS")?
+            .keys()
             .any(|k| !matches!(k.as_str(), "change" | "strict" | "diff" | "bytes"))
         {
             return Err("E_ARGS".into());
         }
-        let flag = |name| args.get(name).map_or(Ok(false), |v| v.as_bool().ok_or("E_ARGS"));
+        let flag = |name| {
+            args.get(name)
+                .map_or(Ok(false), |v| v.as_bool().ok_or("E_ARGS"))
+        };
         let strict = flag("strict")?;
         let diff = flag("diff")?;
         let request = change.as_str().ok_or("E_ARGS")?;
         let plan = ahsare_lang::context::intent::plan(
-            &context_sources(root)?, never_policy(root)?.as_deref(), request, strict)?;
+            &context_sources(root)?,
+            never_policy(root)?.as_deref(),
+            request,
+            strict,
+        )?;
         for key in plan.writes.keys() {
             let path = root.join(key);
             for dir in path.ancestors().skip(1).take_while(|d| *d != root) {

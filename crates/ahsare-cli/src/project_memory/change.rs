@@ -99,41 +99,60 @@ pub(super) fn check_file(root: &Path, file: &str, old: &str) -> Result<()> {
 }
 
 fn write(root: &Path, files: &Sources, writes: &Sources, policy: &Option<String>) -> Result<()> {
-    transact(root,files,writes,||{
-        let actual=draft_sources()?;
-        let mut expected=files.clone();
-        expected.extend(writes.clone());
-        if actual!=expected || &exclusions::load(root)?!=policy {return Err(error("E_STALE"));}
-        cases::check_files(&actual)?;
-        if let Some(text)=policy {
-            ahsare_lang::context::never::inspect(&actual, Some(text),"check",None,None).map_err(CliError::Diagnostic)?;
-        }
-        Ok(())
-    }, Some(policy))
+    transact(
+        root,
+        files,
+        writes,
+        || {
+            let actual = draft_sources()?;
+            let mut expected = files.clone();
+            expected.extend(writes.clone());
+            if actual != expected || &exclusions::load(root)? != policy {
+                return Err(error("E_STALE"));
+            }
+            cases::check_files(&actual)?;
+            if let Some(text) = policy {
+                ahsare_lang::context::never::inspect(&actual, Some(text), "check", None, None)
+                    .map_err(CliError::Diagnostic)?;
+            }
+            Ok(())
+        },
+        Some(policy),
+    )
 }
 
-pub(super) fn transact(root:&Path, files:&Sources,writes:&Sources,verify:impl FnOnce()->Result<()>, policy:Option<&Option<String>>)->Result<()> {
+pub(super) fn transact(
+    root: &Path,
+    files: &Sources,
+    writes: &Sources,
+    verify: impl FnOnce() -> Result<()>,
+    policy: Option<&Option<String>>,
+) -> Result<()> {
     if way_back::active() || std::env::var("AHSARE_UNDO").is_ok_and(|s| s == "0") {
         return Err(error("E_UNDO run change directly with undo enabled"));
     }
     way_back::need_home()?;
-    if let Some(policy)=policy { if &draft_sources()? != files || &exclusions::load(root)? != policy {
-        return Err(error("E_STALE"));
-    }
+    if let Some(policy) = policy {
+        if &draft_sources()? != files || &exclusions::load(root)? != policy {
+            return Err(error("E_STALE"));
+        }
     }
     for file in writes.keys() {
         check_file(root, file, &files[file])?;
     }
     way_back::begin("change");
-    let result = writes.iter().try_for_each(|(file, text)| -> Result<()> {
-        check_file(root, file, &files[file])?;
-        disk::write(&root.join(file), text.as_bytes())
-            .map_err(|e| CliError::Diagnostic(format!("E_WRITE {e}")))?;
-        if fs::read(root.join(file))? != text.as_bytes() {
-            return Err(error("E_WRITE verify"));
-        }
-        Ok(())
-    }).and_then(|_|verify());
+    let result = writes
+        .iter()
+        .try_for_each(|(file, text)| -> Result<()> {
+            check_file(root, file, &files[file])?;
+            disk::write(&root.join(file), text.as_bytes())
+                .map_err(|e| CliError::Diagnostic(format!("E_WRITE {e}")))?;
+            if fs::read(root.join(file))? != text.as_bytes() {
+                return Err(error("E_WRITE verify"));
+            }
+            Ok(())
+        })
+        .and_then(|_| verify());
     let report = disk::finish(result.is_err(), true);
     if result.is_err()
         && writes
@@ -160,35 +179,47 @@ fn budget(text: &str, limit: usize) -> Result<()> {
 }
 
 pub fn command(args: &[String]) -> Result<()> {
-    execute(args).map(|s|println!("{s}")).map_err(|e| {
+    execute(args).map(|s| println!("{s}")).map_err(|e| {
         if !args.iter().any(|arg| arg == "--json") {
             return e;
         }
         let message = e.to_string();
-        let code = message.split_whitespace().next()
-            .filter(|s| s.starts_with("E_")).unwrap_or("E_IO");
+        let code = message
+            .split_whitespace()
+            .next()
+            .filter(|s| s.starts_with("E_"))
+            .unwrap_or("E_IO");
         CliError::Diagnostic(serde_json::json!({"error":code,"message":message}).to_string())
     })
 }
 
-pub fn goal(args:&[String])->Result<()> {
-    let mut options=vec!["--goal".to_owned()];
+pub fn goal(args: &[String]) -> Result<()> {
+    let mut options = vec!["--goal".to_owned()];
     options.extend_from_slice(args);
     command(&options)
 }
 
-pub fn mcp(args:&[String])->Result<()> {
-    let [rev]=args else {return Err(error("E_REV"));};
-    let project=root()?;
-    load(&cache(&project,rev)?)?;
-    ahsare_mcp::enable_saved_apply(rev,project,|rev|{
-        execute(&["--apply".into(),rev.into()]).map(|_|()).map_err(|e|e.to_string())
-    }).map_err(CliError::Diagnostic)?;
+pub fn mcp(args: &[String]) -> Result<()> {
+    let [rev] = args else {
+        return Err(error("E_REV"));
+    };
+    let project = root()?;
+    load(&cache(&project, rev)?)?;
+    ahsare_mcp::enable_saved_apply(rev, project, |rev| {
+        let dir = std::env::current_dir().and_then(|d| d.canonicalize()).map_err(|_| "E_MCP_PERMIT")?;
+        if root().map_err(|_| "E_MCP_PERMIT")? != dir {
+            return Err("E_MCP_PERMIT".into());
+        }
+        execute(&["--apply".into(), rev.into()])
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
+    .map_err(CliError::Diagnostic)?;
     crate::commands::cmd_mcp()
 }
 
 fn execute(args: &[String]) -> Result<String> {
-    let (mut goal,mut repair,mut tests)=(false,false,false);
+    let (mut goal, mut repair, mut tests) = (false, false, false);
     let usage = || {
         error("E_ARGS change @id:ID REGION=>BOOL | FILE | - [--strict] [--diff] [--save | --apply REV]")
     };
@@ -199,9 +230,9 @@ fn execute(args: &[String]) -> Result<String> {
     let mut positional = Vec::new();
     while let Some(word) = words.next() {
         match word {
-            "--goal" if !goal=>goal=true,
-            "--repair" if !repair=>repair=true,
-            "--tests" if !tests=>tests=true,
+            "--goal" if !goal => goal = true,
+            "--repair" if !repair => repair = true,
+            "--tests" if !tests => tests = true,
             "--strict" if !strict => strict = true,
             "--save" if !retain => retain = true,
             "--diff" if !diff => diff = true,
@@ -222,9 +253,17 @@ fn execute(args: &[String]) -> Result<String> {
             _ => return Err(usage()),
         }
     }
-    if (repair && !goal) || (goal && positional.len()!=2) || (tests && operation.is_some()) {return Err(usage());}
+    if (repair && !goal) || (goal && positional.len() != 2) || (tests && operation.is_some()) {
+        return Err(usage());
+    }
     strict |= repair;
-    let verb=if repair {"repair"} else if goal {"goal"} else {"change"};
+    let verb = if repair {
+        "repair"
+    } else if goal {
+        "goal"
+    } else {
+        "change"
+    };
     let root = root()?;
     let limit = limit.unwrap_or(4096);
     if let Some((action, rev)) = operation {
@@ -279,7 +318,11 @@ fn execute(args: &[String]) -> Result<String> {
         }
         _ => return Err(usage()),
     };
-    let _writer=if operation.is_some(){Some(super::workflow::lock()?)} else {None};
+    let _writer = if operation.is_some() {
+        Some(super::workflow::lock()?)
+    } else {
+        None
+    };
     let files = draft_sources()?;
     let policy = exclusions::load(&root)?;
     let revision = intent::revision(&files, policy.as_deref(), &request.text, request.strict);
@@ -304,13 +347,17 @@ fn execute(args: &[String]) -> Result<String> {
         plan.render(diff, json, Some(n))
     };
     if tests {
-        let rows=intent::tests(&files,&plan).map_err(CliError::Diagnostic)?;
+        let rows = intent::tests(&files, &plan).map_err(CliError::Diagnostic)?;
         if json {
-            let mut view:serde_json::Value=serde_json::from_str(&text).map_err(|_|error("E_JSON"))?;
-            view["tests"]=serde_json::Value::Array(rows);
-            text=view.to_string();
+            let mut view: serde_json::Value =
+                serde_json::from_str(&text).map_err(|_| error("E_JSON"))?;
+            view["tests"] = serde_json::Value::Array(rows);
+            text = view.to_string();
         } else {
-            for row in rows {text.push('\n');text.push_str(&row.to_string());}
+            for row in rows {
+                text.push('\n');
+                text.push_str(&row.to_string());
+            }
         }
     }
     budget(&text, limit)?;
@@ -318,8 +365,43 @@ fn execute(args: &[String]) -> Result<String> {
         save(&cache(&root, &revision)?, &request)?;
     }
     if operation.is_some() {
-        super::workflow::authorize(&files,&plan)?;
+        super::workflow::authorize(&files, &plan)?;
         write(&root, &files, &plan.writes, &policy)?;
     }
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rollback_rechecks_all_files() {
+        // Keep the process-wide journal, current folder and undo directory isolated.
+        if std::env::var_os("AHSARE_TEST_TRANSACTION_CHILD").is_none(){
+            let tmp=std::env::temp_dir().join(format!("ahs-transaction-{}",std::process::id()));
+            fs::create_dir(&tmp).unwrap();
+            let status=std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("rollback_rechecks_all_files").current_dir(&tmp)
+                .env("AHSARE_TEST_TRANSACTION_CHILD","yes")
+                .env("AHSARE_UNDO_DIR",tmp.join("undo"))
+                .env("AHSARE_UNDO","1").status().unwrap();
+            fs::remove_dir_all(tmp).unwrap();
+            assert!(status.success());
+            return;
+        }
+        let root=std::env::current_dir().unwrap().canonicalize().unwrap();
+        let mut files=Sources::new();
+        let mut writes=Sources::new();
+        for path in ["a.ahs","b.ahs"]{
+            fs::OpenOptions::new().create_new(true).write(true).open(path).unwrap().write_all(b"old").unwrap();
+            files.insert(path.into(),"old".into());
+            writes.insert(path.into(),"new".into());
+        }
+        let result=transact(&root,&files,&writes,||{
+            for path in writes.keys(){assert_eq!(fs::read_to_string(path)?,"new");}
+            Err(error("E_POSTCHECK"))
+        },None);
+        assert!(result.unwrap_err().to_string().contains("E_POSTCHECK"));
+        for path in files.keys(){assert_eq!(fs::read_to_string(path).unwrap(),"old");}
+    }
 }

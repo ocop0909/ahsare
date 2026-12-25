@@ -43,6 +43,7 @@ pub fn print_short_help() {
   ahsare memory [save|find NAME|dna]   index and changes
   ahsare cost report FILE         paired token costs
   ahsare agent context @id:ID
+  ahsare goal @id:ID FIELD>=N     preview a threshold
   ahsare change @id:ID REGION=>VALUE   check a return change
   ahsare never check              verify exclusions
   ahsare fill @id:ID              preview a checked draft completion
@@ -91,6 +92,14 @@ pub fn print_help() {
     println!("  ahsare memory impact @FN                  Show transitive callers across local imports");
     println!("  ahsare agent dna|context|note|failed|history|forget|handoff|resume|cost   Agent context and session memory");
     println!("  ahsare agent meter|preview|ask|repair|grammar|select|merge   Review checked change requests");
+    println!("  ahsare goal @id:ID 'FIELD>=N' [--repair | --strict] [--tests] [--diff] [--save | --apply REV]");
+    println!("  ahsare behavior tests|versions|record|replay|compare|origin @id:ID [NAME ...]");
+    println!("  ahsare team list | assign OWNER @id:ID ... | release OWNER @id:ID ...");
+    println!("  ahsare migrate PLAN.json DATA.json [--apply REV]");
+    println!("  ahsare mcp --allow-apply REV    allow one saved revision with AHSARE_MCP_ROOT set");
+    println!("  ahsare agent native context|preview|grammar|pack @id:ID ...");
+    println!("  ahsare agent define KEY SPEC | encode SPEC | expand ~KEY");
+    println!("  ahsare agent estimate|choose MODEL @id:ID SPEC ... | outcome MODEL METHOD pass|fail IN OUT");
     println!("  ahsare change @id:ID REGION=>VALUE | FILE | -  [--strict] [--diff] [--json] [--bytes N] [--save | --apply REV]");
     println!("  ahsare change --show REV | --apply REV | --forget REV   Reuse a saved change request");
     println!("  ahsare never check|list|redundant [@id:ID] [--json] [--bytes N]   Inspect ahsare.never");

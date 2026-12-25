@@ -29,6 +29,12 @@ MODES = (
     "grammar",
     "select",
     "merge",
+    "define",
+    "expand",
+    "encode",
+    "estimate",
+    "choose",
+    "outcome",
 )
 parser = argparse.ArgumentParser(prog="ahsare agent", allow_abbrev=False)
 parser.add_argument("mode", choices=MODES)
@@ -100,6 +106,9 @@ def storage():
     require(not path.is_symlink(), "E_MEMORY path")
     db = sqlite3.connect(path, timeout=5)
     db.executescript("""
+      CREATE TABLE IF NOT EXISTS dictionary(alias TEXT PRIMARY KEY, body TEXT UNIQUE);
+      CREATE TABLE IF NOT EXISTS results(model TEXT, encoding TEXT, method TEXT,
+        calls INTEGER, passes INTEGER, tokens INTEGER, PRIMARY KEY(model,encoding,method));
       CREATE TABLE IF NOT EXISTS notes(
         seq INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT, kind TEXT, content TEXT,
         revision TEXT, UNIQUE(target,kind,content,revision));
@@ -343,6 +352,124 @@ def repairs(target, spec, error):
     return dump({"rejected": error, "review": valid})
 
 
+def dictionary():
+    require(len(items) == (2 if mode == "define" else 1))
+    value = items[0]
+    if mode == "encode":
+        require(0 < len(value) <= 1024 and not value.startswith("~"))
+        row = db.execute("SELECT alias FROM dictionary WHERE body=?", (value,)).fetchone()
+        return "~" + row[0] if row and size("~" + row[0]) < size(value) else value
+    if mode == "expand":
+        return expand(value)
+    require(re.fullmatch(r"[a-z][a-z0-9_]{0,15}", value))
+    spec = items[1]
+    require(0 < len(spec) <= 1024 and not spec.startswith("~") and not re.search(r"\s", spec))
+    count = db.execute("SELECT COUNT(*) FROM dictionary").fetchone()[0]
+    require(count < 256, "E_LIMIT dictionary")
+    saved = db.execute("INSERT OR IGNORE INTO dictionary VALUES(?,?)", (value, spec))
+    require(saved.rowcount, "E_DUPLICATE")
+    return "~" + value
+
+
+def expand(spec):
+    if not spec.startswith("~"):
+        return spec
+    row = db.execute("SELECT body FROM dictionary WHERE alias=?", (spec[1:],)).fetchone()
+    require(row, "E_ALIAS")
+    return row[0]
+
+
+METHODS = ("plain", "regions", "keys")
+
+
+def optimize():
+    require(encoder, "E_TOKENIZER")
+    require(items and re.fullmatch(r"[\w./:-]{1,96}", items[0]))
+    model = items[0]
+    if mode == "outcome":
+        require(len(items) == 5)
+        _, method, result, a, b = items
+        require(
+            method in METHODS
+            and result in ("pass", "fail")
+            and all(v.isdecimal() and len(v) <= 8 for v in (a, b))
+        )
+        tokens = int(a) + int(b)
+        require(tokens > 0)
+        db.execute(
+            """INSERT INTO results VALUES(?,?,?,1,?,?)
+               ON CONFLICT(model,encoding,method) DO UPDATE SET
+               calls=calls+1, passes=passes+excluded.passes, tokens=tokens+excluded.tokens""",
+            (model, encoder.name, method, int(result == "pass"), tokens),
+        )
+        return "recorded"
+    require(3 <= len(items) <= 34)
+    target = items[1]
+    address(target)
+    options = validated(target, items[2:])
+    regions = [s.split(" ", 2)[2] for s in options]
+    letters = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ012345", regions))
+    requests = {
+        "plain": ("Copy one line.\n" + "\n".join(options), options),
+        "regions": (f"Target {target}. Copy one line.\n" + "\n".join(regions), regions),
+        "keys": (
+            f"Target {target}. Reply with one key.\n"
+            + "\n".join(k + " " + v for k, v in letters.items()),
+            list(letters),
+        ),
+    }
+    estimates = {}
+    for method, (prompt, answers) in requests.items():
+        sent = size(prompt)
+        reply = max(map(size, answers))
+        calls, passes, tokens = db.execute(
+            "SELECT calls,passes,tokens FROM results WHERE model=? AND encoding=? AND method=?",
+            (model, encoder.name, method),
+        ).fetchone() or (0, 0, 0)
+        # One simulated success at today's upper bound as a cold-start prior.
+        score = (tokens + sent + reply) / (passes + 1)
+        estimates[method] = {
+            "input": sent,
+            "max_reply": reply,
+            "calls": calls,
+            "passed": passes,
+            "per_pass": round(score, 3),
+        }
+    best = min(METHODS, key=lambda m: estimates[m]["per_pass"])
+    if mode == "estimate":
+        return dump({"model": model, "unit": encoder.name, "methods": estimates, "best": best})
+    prompt, answers = requests[best]
+    view = {"method": best, "prompt": prompt}
+    if best == "keys":
+        view["ref"] = store_menu(target, letters)
+    return dump(view)
+
+
+def store_menu(target, options):
+    payload = dump(
+        {"options": options, "target": target, "strict": opt.strict, "at": dna["revision"]}
+    )
+    ref = key(payload)
+    db.execute("INSERT OR REPLACE INTO menus VALUES(?,?)", (ref, payload))
+    db.execute(
+        "DELETE FROM menus WHERE rowid NOT IN (SELECT rowid FROM menus ORDER BY rowid DESC LIMIT 32)"
+    )
+    return ref
+
+
+def validated(target, specs):
+    require(1 <= len(specs) <= 32 and all(len(s) <= 1024 for s in specs))
+    accepted = []
+    for spec in dict.fromkeys(map(expand, specs)):
+        try:
+            accepted.append(candidate(target, spec)["request"])
+        except Refused as exc:
+            if len(specs) == 1:
+                raise Refused(short_failure(exc)) from exc
+    require(accepted, "E_NO_CANDIDATE")
+    return accepted
+
+
 def plans():
     require(len(items) >= 2)
     target, *specs = items
@@ -350,6 +477,7 @@ def plans():
     require(all(len(s) <= 1024 for s in specs))
     if mode in ("preview", "repair"):
         require(len(specs) == 1)
+        specs[0] = expand(specs[0])
         try:
             return dump(candidate(target, specs[0]))
         except Refused as exc:
@@ -362,27 +490,12 @@ def plans():
                     err = " ".join((fields[0], fields[-1], fields[1]))
                 raise Refused(err) from exc
             return repairs(target, specs[0], err)
-    require(1 <= len(specs) <= 32)
-    accepted = []
-    for spec in dict.fromkeys(specs):
-        try:
-            accepted.append(candidate(target, spec)["request"])
-        except Refused as exc:
-            if len(specs) == 1:
-                raise Refused(short_failure(exc)) from exc
-    require(accepted, "E_NO_CANDIDATE")
+    accepted = validated(target, specs)
     if opt.keys:
         require(not opt.gbnf)
         letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"
         options = {letters[i]: cmd.split(" ", 2)[2] for i, cmd in enumerate(accepted)}
-        payload = dump(
-            {"options": options, "target": target, "strict": opt.strict, "at": dna["revision"]}
-        )
-        ref = key(payload)
-        db.execute("INSERT OR REPLACE INTO menus VALUES(?,?)", (ref, payload))
-        db.execute(
-            "DELETE FROM menus WHERE rowid NOT IN (SELECT rowid FROM menus ORDER BY rowid DESC LIMIT 32)"
-        )
+        ref = store_menu(target, options)
         return dump(
             {
                 "options": options,
@@ -511,7 +624,14 @@ def execute():
         return tool(*forward)
     require(not opt.gbnf or mode == "grammar")
     require(opt.known is None or mode == "context")
-    require(not opt.strict or mode in ("preview", "repair", "grammar", "ask", "merge"))
+    require(
+        not opt.strict
+        or mode in ("preview", "repair", "grammar", "ask", "merge", "estimate", "choose")
+    )
+    if mode in ("define", "expand", "encode"):
+        return dictionary()
+    if mode == "outcome":
+        return optimize()
     if mode == "cost":
         return accounting()
     if mode == "forget":
@@ -526,6 +646,8 @@ def execute():
     for loc, node in nodes.items():
         for dest in node["calls"]:
             incoming.setdefault(tuple(dest), []).append(loc)
+    if mode in ("choose", "estimate"):
+        return optimize()
     if mode == "dna":
         require(not items)
         return dump(dna)

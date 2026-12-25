@@ -1100,7 +1100,9 @@ fn cli_main() {
         "mcp" if args.get(2).is_some_and(|a| a == "--tools") => {
             toolrun::cmd_gateway(args.get(3).map(String::as_str))
         }
-        "mcp" if args.get(2).is_some_and(|a|a=="--allow-apply")=>project_memory::change::mcp(&args[3..]),
+        "mcp" if args.get(2).is_some_and(|a| a == "--allow-apply") => {
+            project_memory::change::mcp(&args[3..])
+        }
         "mcp" => commands::cmd_mcp(),
         "tools" => toolrun::cmd_tools(&args[2..]),
         "pkg" => pkg::cmd_pkg(&args[2..]).map(|out| print!("{out}")),
