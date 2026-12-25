@@ -35,4 +35,6 @@ Run `python3 bench/edit/identity.py /path/to/ahsare` from the repository root wi
 
 Run `python3 bench/edit/preserve.py /path/to/ahsare` from the repository root with `tiktoken` to count [return policy](../../docs/PRESERVE.md) requests and responses including rejections.
 
+Run `python3 bench/edit/callers.py /path/to/ahsare` with `tiktoken` to reproduce [caller policy and regression case measurements](../../docs/CALLER_CHECKS.md) in a temporary project.
+
 [Results and limitations](../../docs/AGENT_EDITING.md) · [Standalone Ahsare function measurements](../../docs/FUNCTION_CONTEXT.md)

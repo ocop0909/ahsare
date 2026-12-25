@@ -56,6 +56,7 @@ Ahsare is also a language of its own, with static checks Python does not have, p
 **In development for [0.4.0-alpha.14](docs/releases/0.4.0-alpha.14.md)**
 
 - Leave a [project baseline](docs/PROJECT_MEMORY.md) with `ahsare memory save`. In the next session, `ahsare memory` shows changes and Ahsare callers across local imports. Mark a function with `# @id F82` and use `ahsare memory impact @id:F82` even after a rename.
+- [Check selected callers](docs/CALLER_CHECKS.md) with `--caller @id:REG same`. Add `--remember` to a rejected ID preview to save a counterexample. Replay it in a later session with `ahsare memory test`.
 - Require an [exact return change](docs/PRESERVE.md) with `delta --preserve`. On supported Boolean rules it checks every input region and shows a counterexample when the proposed change violates the request.
 - Ask for a [checked function summary](docs/FUNCTION_CONTEXT.md) with `ahsare context`. Preview a guarded threshold change with `ahsare delta`. On 16 independent queries, summary responses used 65.6–66.2% fewer tokens than `look`. They omit implementation details.
 - Three [agent editing trials](docs/AGENT_EDITING.md) measured cost changes of +6.8%, −7.4% and −3.3%. In a repeat on the same six tasks with shorter instructions, both arms passed 18/18. Estimated cost fell 5.7% while total tokens rose 1.8%. Savings on unseen tasks remain unproven.

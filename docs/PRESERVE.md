@@ -32,6 +32,8 @@ ahsare delta @id:F82 'amount>=500' 300 --preserve 'premium=true,amount=300..499=
 
 The check is opt-in per invocation. A revision identifies source content. It does not record an earlier policy or prevent a separate edit without the flag. Existing [revision checks](FUNCTION_CONTEXT.md) still apply.
 
+To check direct or transitive callers too, add [caller policies](CALLER_CHECKS.md). With `--caller`, use the revision from that exact preview. With `--remember`, an ID preview can save a concrete failure as a regression case.
+
 ## A counterexample instead of a write
 
 If the user intended to include only 300 through 498, the proposed edit wrongly includes 499. Ahsare returns an input where the rule fails.

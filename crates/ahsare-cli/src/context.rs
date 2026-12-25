@@ -62,8 +62,11 @@ pub fn command(args: &[String]) -> Result<()> {
         match flag {
             "--preserve" if policy.is_none() => policy = Some(flags.next().ok_or_else(usage)?),
             "--caller" if query.is_some() => {
-                let id = flags.next().and_then(|v| v.strip_prefix("@id:"))
-                    .filter(|id| context::valid_id(id)).ok_or_else(usage)?;
+                let id = flags
+                    .next()
+                    .and_then(|v| v.strip_prefix("@id:"))
+                    .filter(|id| context::valid_id(id))
+                    .ok_or_else(usage)?;
                 callers.push((id.to_owned(), flags.next().ok_or_else(usage)?.to_owned()));
             }
             "--remember" if !remember => remember = true,
@@ -72,7 +75,9 @@ pub fn command(args: &[String]) -> Result<()> {
         }
     }
     let target_id = query.and_then(|v| v.strip_prefix("id:"));
-    if remember && (target_id.is_none() || apply.is_some() || (policy.is_none() && callers.is_empty())) {
+    if remember
+        && (target_id.is_none() || apply.is_some() || (policy.is_none() && callers.is_empty()))
+    {
         return Err(usage());
     }
     let new = value.parse().map_err(|_| usage())?;
@@ -81,7 +86,9 @@ pub fn command(args: &[String]) -> Result<()> {
             Ok(change) => change,
             Err(mut failure) => {
                 if remember {
-                    if let (Some(id), Some(case)) = (failure.caller.as_deref().or(target_id), failure.witness) {
+                    if let (Some(id), Some(case)) =
+                        (failure.caller.as_deref().or(target_id), failure.witness)
+                    {
                         let token = cases::remember(id, case)?;
                         failure.message.push_str(&format!(" saved={token}"));
                     }
@@ -92,15 +99,18 @@ pub fn command(args: &[String]) -> Result<()> {
         None => context::delta_with_policy(&source, name, key, new, policy)
             .map_err(CliError::Diagnostic)?,
     };
-    if let Some(addr) = &address {
-        let n = cases::check_candidate(addr, &change.source)?;
-        if n != 0 {
-            change.report.push_str(&format!(" cases={n}"));
-        }
-    }
     match apply {
-        None => println!("{}", change.report),
+        None => {
+            if let Some(addr) = &address {
+                let n = cases::check_candidate(addr, &change.source)?;
+                if n != 0 {
+                    change.report.push_str(&format!(" cases={n}"));
+                }
+            }
+            println!("{}", change.report);
+        }
         Some(rev) => {
+            let mut cases_passed = 0;
             if rev != change.revision || read()? != source {
                 return Err(CliError::Diagnostic("E_STALE".into()));
             }
@@ -114,12 +124,13 @@ pub fn command(args: &[String]) -> Result<()> {
                     m.revision()
                 } else {
                     m.reviewed_delta(name, key, new, policy, &callers)
-                        .map_err(|e| CliError::Diagnostic(e.message))?.revision
+                        .map_err(|e| CliError::Diagnostic(e.message))?
+                        .revision
                 };
                 if revision != rev {
                     return Err(CliError::Diagnostic("E_STALE".into()));
                 }
-                cases::check_candidate(&fresh, &change.source)?;
+                cases_passed = cases::check_candidate(&fresh, &change.source)?;
             }
             if way_back::active() || std::env::var("AHSARE_UNDO").is_ok_and(|s| s == "0") {
                 return Err(CliError::Diagnostic(
@@ -133,7 +144,15 @@ pub fn command(args: &[String]) -> Result<()> {
                 eprintln!("{note}")
             }
             result.map_err(|e| CliError::Diagnostic(format!("E_WRITE {e}")))?;
-            println!("applied {}", change.report);
+            if callers.is_empty() {
+                if cases_passed != 0 {
+                    change.report.push_str(&format!(" cases={cases_passed}"));
+                }
+                println!("applied {}", change.report);
+            } else {
+                // A caller write requires the exact preview. Avoid transmitting it again.
+                println!("applied {rev} callers=proved:{} cases={cases_passed}", callers.len());
+            }
         }
     }
     Ok(())

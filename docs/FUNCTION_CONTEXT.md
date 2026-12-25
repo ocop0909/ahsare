@@ -37,6 +37,8 @@ ahsare undo
 
 Use [`--preserve`](PRESERVE.md) before `--apply` to require an exact return change or unchanged behavior. For example, `--preserve 'premium=true,amount=300..499=>true'` also rejects missing changes inside the interval. Keep the flag on every write that needs the check.
 
+Use [caller policies](CALLER_CHECKS.md) for additional return checks across imports. With `--caller`, apply the first word of the exact preview as the revision, including the same policies in order.
+
 ## MCP
 
 For a project rule marked `# @id F82`, call `ahsare_context` with `{"id":"F82"}` to read its checked context or `{"id":"F82","impact":true}` for transitive callers. The ID form reads eligible local modules under the MCP root. It never writes a baseline. Each file is limited to 64 KiB, the total to 8 MiB, and the walk to 100,000 entries. Impact analysis counts repeated imports towards a 64 MiB analysis budget. Check `unchecked` for incomplete coverage.

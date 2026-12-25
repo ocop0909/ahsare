@@ -1,6 +1,9 @@
 //! Regression cases are data, never project code or a cached path to open.
 //! They live independently of the source baseline, so saving it cannot clear them.
-use super::{digest, directory, error, project_key, read, root, scan, write_report_atomically, Address, CliError, Result, Sources};
+use super::{
+    digest, directory, error, project_key, read, root, scan, write_report_atomically, Address,
+    CliError, Result, Sources,
+};
 use ahsare_lang::context::{resolve_id, valid_id, ProjectModule, Witness};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -35,10 +38,14 @@ fn load() -> Result<Registry> {
     let project = project_key(&root()?);
     let path = directory()?.join(format!("{project}.cases.json"));
     if !path.try_exists()? {
-        return Ok(Registry { schema: SCHEMA.into(), project, cases: BTreeMap::new() });
+        return Ok(Registry {
+            schema: SCHEMA.into(),
+            project,
+            cases: BTreeMap::new(),
+        });
     }
-    let reg: Registry = serde_json::from_slice(&read(&path, MAX_BYTES)?)
-        .map_err(|_| error("invalid cases"))?;
+    let reg: Registry =
+        serde_json::from_slice(&read(&path, MAX_BYTES)?).map_err(|_| error("invalid cases"))?;
     if reg.schema != SCHEMA || reg.project != project || reg.cases.len() > MAX_CASES {
         return Err(error("wrong case schema, project or count"));
     }
@@ -57,25 +64,40 @@ fn update(f: impl FnOnce(&mut Registry) -> Result<()>) -> Result<()> {
     let dir = directory()?;
     fs::create_dir_all(&dir)?;
     let project = project_key(&root()?);
-    let lock = fs::OpenOptions::new().create(true).truncate(false).write(true)
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
         .open(dir.join(format!("{project}.cases.lock")))?;
-    lock.try_lock().map_err(|_| error("another case update is running"))?;
+    lock.try_lock()
+        .map_err(|_| error("another case update is running"))?;
     let mut reg = load()?;
     f(&mut reg)?;
     let text = serde_json::to_string(&reg).map_err(|_| error("case serialization"))?;
     if reg.cases.len() > MAX_CASES || text.len() as u64 > MAX_BYTES {
         return Err(error("case limit"));
     }
-    write_report_atomically(&dir.join(format!("{project}.cases.json")), &text, None, None)?;
+    write_report_atomically(
+        &dir.join(format!("{project}.cases.json")),
+        &text,
+        None,
+        None,
+    )?;
     Ok(())
 }
 
 pub(crate) fn remember(id: &str, check: Witness) -> Result<String> {
-    let case = Case { id: id.into(), check };
+    let case = Case {
+        id: id.into(),
+        check,
+    };
     let token = key(&case)?;
     update(|reg| {
-        if reg.cases.values().any(|c| c.id == id && c.check.inputs == case.check.inputs
-            && c.check.expected != case.check.expected) {
+        if reg.cases.values().any(|c| {
+            c.id == id
+                && c.check.inputs == case.check.inputs
+                && c.check.expected != case.check.expected
+        }) {
             return Err(error("conflicting case"));
         }
         reg.cases.insert(token.clone(), case);
@@ -89,14 +111,19 @@ fn run(reg: &Registry, files: &Sources) -> Result<()> {
     // Load each function once even if it has several remembered inputs.
     let mut groups = BTreeMap::new();
     for (token, case) in &reg.cases {
-        groups.entry(&case.id).or_insert_with(Vec::new).push((token, &case.check));
+        groups
+            .entry(&case.id)
+            .or_insert_with(Vec::new)
+            .push((token, &case.check));
     }
     for (id, checks) in groups {
         let diagnostic = |msg: String| CliError::Diagnostic(format!("{msg} @id:{id}"));
         let (path, name) = resolve_id(files, id).map_err(diagnostic)?;
         let module = ProjectModule::load(&path, files, &mut remaining).map_err(diagnostic)?;
         for (token, check) in checks {
-            module.replay(&name, check).map_err(|msg| diagnostic(format!("{msg} case={token}")))?;
+            module
+                .replay(&name, check)
+                .map_err(|msg| diagnostic(format!("{msg} case={token}")))?;
         }
     }
     Ok(())
@@ -121,20 +148,32 @@ pub(super) fn command(mode: &str, query: &str, machine: bool, budget: usize) -> 
                 run(&reg, &files)?;
             }
             let n = reg.cases.len();
-            if machine { format!("{}\n", json!({"passed":n})) } else { format!("passed={n}\n") }
+            if machine {
+                format!("{}\n", json!({"passed":n}))
+            } else {
+                format!("passed={n}\n")
+            }
         }
         "forget" => {
             if !reg.cases.contains_key(query) {
                 return Err(error("unknown case"));
             }
-            if machine { format!("{}\n", json!({"forgot":query})) } else { format!("forgot={query}\n") }
+            if machine {
+                format!("{}\n", json!({"forgot":query}))
+            } else {
+                format!("forgot={query}\n")
+            }
         }
         _ if machine => format!("{}\n", json!(reg.cases)),
         _ => {
             let mut out = format!("cases={}\n", reg.cases.len());
             for (token, case) in &reg.cases {
-                out.push_str(&format!("{token} @id:{} {} => {}\n",
-                    case.id, json!(case.check.inputs), case.check.expected));
+                out.push_str(&format!(
+                    "{token} @id:{} {} => {}\n",
+                    case.id,
+                    json!(case.check.inputs),
+                    case.check.expected
+                ));
             }
             out
         }
@@ -144,7 +183,10 @@ pub(super) fn command(mode: &str, query: &str, machine: bool, budget: usize) -> 
     }
     if mode == "forget" {
         update(|latest| {
-            latest.cases.remove(query).ok_or_else(|| error("unknown case"))?;
+            latest
+                .cases
+                .remove(query)
+                .ok_or_else(|| error("unknown case"))?;
             Ok(())
         })?;
     }

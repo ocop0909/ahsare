@@ -498,9 +498,20 @@ fn shipping(name: &str) -> Project {
 #[test]
 fn caller_write_requires_current_proof_and_matches_real_program_results() {
     let p = shipping("linked");
-    let args = ["delta", "@id:S1", "amount>=500", "300", "--preserve",
-        "premium=true,amount=300..499=>true", "--caller", "@id:REG", "same",
-        "--caller", "@id:VIP", "total=300..499=>true"];
+    let args = [
+        "delta",
+        "@id:S1",
+        "amount>=500",
+        "300",
+        "--preserve",
+        "premium=true,amount=300..499=>true",
+        "--caller",
+        "@id:REG",
+        "same",
+        "--caller",
+        "@id:VIP",
+        "total=300..499=>true",
+    ];
     let preview = p.ok(&args);
     assert!(preview.contains("callers=proved:2"));
     let mut write = args.to_vec();
@@ -509,20 +520,38 @@ fn caller_write_requires_current_proof_and_matches_real_program_results() {
     let stale = p.run("a", &write);
     assert!(!stale.status.success());
     assert!(String::from_utf8_lossy(&stale.stderr).contains("E_STALE"));
-    assert_eq!(std::fs::read_to_string(p.0.join("a/rules.ahs")).unwrap(), SHIPPING);
+    assert_eq!(
+        std::fs::read_to_string(p.0.join("a/rules.ahs")).unwrap(),
+        SHIPPING
+    );
     p.put("a/cart.ahs", QUOTE);
     let mut app = format!("{CLIENTS}fn main():\n");
     for n in [299, 300, 499, 500] {
-        app.push_str(&format!("    print(regular({n}))\n    print(special({n}))\n"));
+        app.push_str(&format!(
+            "    print(regular({n}))\n    print(special({n}))\n"
+        ));
     }
     p.put("a/app.ahs", &app);
-    let run = || p.ok(&["run", "--interp", "--no-return-value", "app.ahs"]).to_lowercase();
+    let run = || {
+        p.ok(&["run", "--interp", "--no-return-value", "app.ahs"])
+            .to_lowercase()
+    };
     let before = run();
-    assert_eq!(before.trim(), "false\nfalse\nfalse\nfalse\nfalse\nfalse\nfalse\ntrue");
+    assert_eq!(
+        before.trim(),
+        "false\nfalse\nfalse\nfalse\nfalse\nfalse\nfalse\ntrue"
+    );
     let preview = p.ok(&args);
     *write.last_mut().unwrap() = preview.split_whitespace().next().unwrap();
-    p.ok(&write);
-    assert_eq!(run().trim(), "false\nfalse\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue");
+    let revision = preview.split_whitespace().next().unwrap();
+    assert_eq!(
+        p.ok(&write),
+        format!("applied {revision} callers=proved:2 cases=0\n")
+    );
+    assert_eq!(
+        run().trim(),
+        "false\nfalse\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue"
+    );
     p.ok(&["undo"]);
     assert_eq!(run(), before);
 }
@@ -530,7 +559,15 @@ fn caller_write_requires_current_proof_and_matches_real_program_results() {
 #[test]
 fn remembered_caller_is_replayed_after_rename_and_across_processes() {
     let p = shipping("cases");
-    let reject = ["delta", "@id:S1", "amount>=500", "300", "--caller", "@id:VIP", "same"];
+    let reject = [
+        "delta",
+        "@id:S1",
+        "amount>=500",
+        "300",
+        "--caller",
+        "@id:VIP",
+        "same",
+    ];
     assert!(!p.run("a", &reject).status.success());
     assert_eq!(p.ok(&["memory", "cases"]), "cases=0\n");
     let mut save = reject.to_vec();
@@ -538,7 +575,10 @@ fn remembered_caller_is_replayed_after_rename_and_across_processes() {
     for _ in 0..2 {
         let out = p.run("a", &save);
         assert!(!out.status.success());
-        assert!(String::from_utf8_lossy(&out.stderr).contains("caller=@id:VIP saved="), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("caller=@id:VIP saved="),
+            "{out:?}"
+        );
     }
     p.ok(&["memory", "save"]);
     let list: Value = serde_json::from_str(&p.ok(&["memory", "cases", "--json"])).unwrap();
@@ -551,11 +591,24 @@ fn remembered_caller_is_replayed_after_rename_and_across_processes() {
     p.put("a/app.ahs", &CLIENTS.replace("special", "discount"));
     assert_eq!(p.ok(&["memory", "test"]), "passed=1\n");
     let summary = p.ok(&["context", "@id:S1"]);
-    let apply = ["delta", "@id:S1", "amount>=500", "300", "--apply", summary.split_whitespace().next().unwrap()];
+    let apply = [
+        "delta",
+        "@id:S1",
+        "amount>=500",
+        "300",
+        "--apply",
+        summary.split_whitespace().next().unwrap(),
+    ];
     let rejected = p.run("a", &apply);
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("E_REGRESSION"));
-    assert_eq!(std::fs::read_to_string(p.0.join("a/rules.ahs")).unwrap(), SHIPPING);
-    assert!(!p.run("a", &["memory", "forget", token, "--bytes", "1"]).status.success());
+    assert_eq!(
+        std::fs::read_to_string(p.0.join("a/rules.ahs")).unwrap(),
+        SHIPPING
+    );
+    assert!(!p
+        .run("a", &["memory", "forget", token, "--bytes", "1"])
+        .status
+        .success());
     assert_eq!(p.ok(&["memory", "test"]), "passed=1\n");
     p.ok(&["memory", "forget", token]);
     p.ok(&apply);
@@ -566,18 +619,62 @@ fn remembered_caller_is_replayed_after_rename_and_across_processes() {
 #[test]
 fn missing_required_change_records_the_desired_value_and_blocks_unproved_replay() {
     let p = shipping("required");
-    let args = ["delta", "@id:S1", "amount>=500", "301", "--preserve",
-        "premium=true,amount=300..499=>true", "--remember"];
+    let args = [
+        "delta",
+        "@id:S1",
+        "amount>=500",
+        "301",
+        "--preserve",
+        "premium=true,amount=300..499=>true",
+        "--remember",
+    ];
     let out = p.run("a", &args);
     assert!(String::from_utf8_lossy(&out.stderr).contains("saved="));
     let out = p.run("a", &["memory", "test"]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("expected=true got=false"));
     let ctx = p.ok(&["context", "@id:S1"]);
-    let good = p.ok(&["delta", "@id:S1", "amount>=500", "300", "--apply", ctx.split_whitespace().next().unwrap()]);
+    let good = p.ok(&[
+        "delta",
+        "@id:S1",
+        "amount>=500",
+        "300",
+        "--apply",
+        ctx.split_whitespace().next().unwrap(),
+    ]);
     assert!(good.contains("cases=1"));
     assert_eq!(p.ok(&["memory", "test"]), "passed=1\n");
-    p.put("a/rules.ahs", &SHIPPING.replace("return", "print(amount)\n    return"));
+    p.put(
+        "a/rules.ahs",
+        &SHIPPING.replace("return", "print(amount)\n    return"),
+    );
     let test = p.run("a", &["memory", "test"]);
     assert!(!test.status.success());
     assert!(String::from_utf8_lossy(&test.stderr).contains("E_UNPROVEN"));
+}
+
+#[test]
+fn no_case_for_unproven_previews_and_bad_case_data_stops_project_edits() {
+    let p = shipping("case-data");
+    p.put("a/rules.ahs", &SHIPPING.replace("return", "print(amount)\n    return"));
+    let request = ["delta", "@id:S1", "amount>=500", "300", "--preserve", "same", "--remember"];
+    let result = p.run("a", &request);
+    assert!(String::from_utf8_lossy(&result.stderr).contains("E_UNPROVEN"));
+    assert_eq!(p.ok(&["memory", "cases"]), "cases=0\n");
+    p.put("a/rules.ahs", SHIPPING);
+    assert!(!p.run("a", &request).status.success());
+    let state = std::fs::read_dir(p.0.join("state"))
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .find(|f| f.to_string_lossy().ends_with(".cases.json"))
+        .unwrap();
+    let data = std::fs::read_to_string(&state).unwrap();
+    assert!(!data.contains("return premium"));
+    std::fs::write(&state, "{").unwrap();
+    assert!(!p.run("a", &["memory", "test"]).status.success());
+    let ctx = p.ok(&["context", "@id:S1"]);
+    let rev = ctx.split_whitespace().next().unwrap();
+    let result = p.run("a", &["delta", "@id:S1", "amount>=500", "400", "--apply", rev]);
+    assert!(String::from_utf8_lossy(&result.stderr).contains("invalid cases"));
+    assert_eq!(std::fs::read_to_string(p.0.join("a/rules.ahs")).unwrap(), SHIPPING);
+    assert_eq!(std::fs::read_to_string(&state).unwrap(), "{");
 }

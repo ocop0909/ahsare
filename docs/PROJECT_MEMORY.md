@@ -65,6 +65,10 @@ The impact query lists `review=cart.ahs:checkout,orders.ahs:order`. The last com
 
 Each source is checked as an entry with its own imports. `unchecked` counts sources without that graph. This includes files needing declarations supplied by a parent, external packages, skipped imports, invalid programs, separate kernel syntax and sources exceeding the analysis budget. Dynamic calls, top-level code, contracts and shared data can have additional effects. An empty review list gives no guarantee of unchanged behavior. Run the relevant tests.
 
+## Saved regression cases
+
+[Caller checks](CALLER_CHECKS.md) can save a failing input with `--remember`. Inspect the saved expectations with `ahsare memory cases` and replay them with `ahsare memory test`. They survive `memory save` and follow unambiguous source IDs.
+
 ## Storage and scope
 
 Each query walks the nearest Git project or, outside Git, the current directory. It reads and hashes eligible files locally, reusing baseline entries with matching hashes. Short addresses scan only `.ahs` sources. Only the answer goes to the caller. Files changing during the walk can give an inconsistent view.

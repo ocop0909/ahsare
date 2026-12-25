@@ -240,21 +240,50 @@ fn caller_checks_share_the_cli_preview_and_mcp_cannot_record_cases() {
     std::fs::write(dir.join("lib/geo.ahs"), source).unwrap();
     std::fs::write(dir.join("main.ahs"), "import \"lib/geo\" as rates\n# @id VIP\nfn order(n: Int) -> Bool:\n    return rates.free(true, n)\n").unwrap();
     let request = |args: Value| json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ahsare_context","arguments":args}});
-    let answers = mcp(&dir, &[
-        request(json!({"id":"S1","test":"amount>=500","new":300,"callers":[{"id":"VIP","preserve":"n=300..499=>true"}]})),
-        request(json!({"id":"S1","test":"amount>=500","new":300,"callers":[{"id":"VIP","preserve":"same"}]})),
-        request(json!({"id":"S1","test":"amount>=500","new":300,"callers":[] })),
-        request(json!({"id":"S1","test":"amount>=500","new":300,"preserve":"same","remember":true})),
-        request(json!({"id":"S1","callers":[{"id":"VIP","preserve":"same"}]})),
-    ]);
-    let local = ahsare(&dir, &["delta", "@id:S1", "amount>=500", "300", "--caller", "@id:VIP", "n=300..499=>true"]);
+    let answers = mcp(
+        &dir,
+        &[
+            request(
+                json!({"id":"S1","test":"amount>=500","new":300,"callers":[{"id":"VIP","preserve":"n=300..499=>true"}]}),
+            ),
+            request(
+                json!({"id":"S1","test":"amount>=500","new":300,"callers":[{"id":"VIP","preserve":"same"}]}),
+            ),
+            request(json!({"id":"S1","test":"amount>=500","new":300,"callers":[] })),
+            request(
+                json!({"id":"S1","test":"amount>=500","new":300,"preserve":"same","remember":true}),
+            ),
+            request(json!({"id":"S1","callers":[{"id":"VIP","preserve":"same"}]})),
+        ],
+    );
+    let local = ahsare(
+        &dir,
+        &[
+            "delta",
+            "@id:S1",
+            "amount>=500",
+            "300",
+            "--caller",
+            "@id:VIP",
+            "n=300..499=>true",
+        ],
+    );
     assert!(local.status.success(), "{local:?}");
     assert_eq!(answers.len(), 5);
-    assert_eq!(answers[0]["result"]["content"][0]["text"], String::from_utf8(local.stdout).unwrap().trim());
-    assert!(answers[1]["result"]["content"][0]["text"].as_str().unwrap().contains("caller=@id:VIP"));
+    assert_eq!(
+        answers[0]["result"]["content"][0]["text"],
+        String::from_utf8(local.stdout).unwrap().trim()
+    );
+    assert!(answers[1]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("caller=@id:VIP"));
     for r in &answers[1..] {
         assert_eq!(r["result"]["isError"], true, "{r}");
     }
-    assert_eq!(std::fs::read_to_string(dir.join("lib/geo.ahs")).unwrap(), source);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("lib/geo.ahs")).unwrap(),
+        source
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }

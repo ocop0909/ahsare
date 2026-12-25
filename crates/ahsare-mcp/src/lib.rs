@@ -714,9 +714,21 @@ fn context_sources(root: &Path) -> Result<std::collections::BTreeMap<String, Str
 }
 
 fn context_in(root: &Path, args: &Value) -> Result<String, String> {
-    if args.as_object().is_some_and(|obj| obj.keys().any(|key| {
-        !matches!(key.as_str(), "id" | "impact" | "path" | "function" | "test" | "new" | "bytes" | "preserve" | "callers")
-    })) {
+    if args.as_object().is_some_and(|obj| {
+        obj.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "id" | "impact"
+                    | "path"
+                    | "function"
+                    | "test"
+                    | "new"
+                    | "bytes"
+                    | "preserve"
+                    | "callers"
+            )
+        })
+    }) {
         return Err("E_ARGS".into());
     }
     let budget = match args.get("bytes") {
@@ -726,7 +738,10 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
             .filter(|n| (1..=65536).contains(n))
             .ok_or("E_BYTES")? as usize,
     };
-    let policy = args.get("preserve").map(|v| v.as_str().ok_or("E_POLICY")).transpose()?;
+    let policy = args
+        .get("preserve")
+        .map(|v| v.as_str().ok_or("E_POLICY"))
+        .transpose()?;
     if policy.is_some() && (args.get("test").is_none() || args.get("new").is_none()) {
         return Err("E_PAIR preserve requires test new".into());
     }
@@ -735,11 +750,20 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
         if args.get("id").is_none() || args.get("test").is_none() || args.get("new").is_none() {
             return Err("E_PAIR callers requires id test new".into());
         }
-        let items = request.as_array().filter(|v| (1..=8).contains(&v.len())).ok_or("E_CALLER")?;
+        let items = request
+            .as_array()
+            .filter(|v| (1..=8).contains(&v.len()))
+            .ok_or("E_CALLER")?;
         for item in items {
-            let item = item.as_object().filter(|v| v.len() == 2).ok_or("E_CALLER")?;
+            let item = item
+                .as_object()
+                .filter(|v| v.len() == 2)
+                .ok_or("E_CALLER")?;
             let id = item.get("id").and_then(Value::as_str).ok_or("E_CALLER")?;
-            let rule = item.get("preserve").and_then(Value::as_str).ok_or("E_POLICY")?;
+            let rule = item
+                .get("preserve")
+                .and_then(Value::as_str)
+                .ok_or("E_POLICY")?;
             callers.push((id.to_owned(), rule.to_owned()));
         }
     }
@@ -764,13 +788,18 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
             let module = ProjectModule::load(&path, &files, &mut (8 << 20))?;
             match (args.get("test"), args.get("new")) {
                 (None, None) => module.describe(&name, budget)?,
-                (Some(t), Some(n)) => module.reviewed_delta(
-                    &name,
-                    t.as_str().ok_or("E_TEST")?,
-                    n.as_i64().ok_or("E_RANGE")?,
-                    policy,
-                    &callers,
-                ).map_err(|e| e.message)?.report,
+                (Some(t), Some(n)) => {
+                    module
+                        .reviewed_delta(
+                            &name,
+                            t.as_str().ok_or("E_TEST")?,
+                            n.as_i64().ok_or("E_RANGE")?,
+                            policy,
+                            &callers,
+                        )
+                        .map_err(|e| e.message)?
+                        .report
+                }
                 _ => return Err("E_PAIR test new".into()),
             }
         };

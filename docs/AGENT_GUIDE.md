@@ -286,6 +286,8 @@ All engines print the same output and stop at the same limits with the same mess
 
 Check the JSON-RPC `error` first, then `result.isError` (the call itself failed), then the report's `ok`. A report with errors is a successful call. The capabilities and program check tools also return their JSON as `structuredContent`, so you never need to parse the text.
 
+For a [caller policy](CALLER_CHECKS.md), preview with `--caller @id:REG same` and use the revision from that preview on apply. Use `memory test` to replay saved counterexamples.
+
 When changing an Ahsare threshold, [state the intended change](PRESERVE.md) with `--preserve` on both preview and apply. A counterexample or an unsupported proof stops the write.
 
 ## 6. A first task
