@@ -12,11 +12,22 @@ const CASE: &str = "E_CASE expected complete inputs=>true|false";
 
 /// Standalone draft. Imports cannot resolve outside this input.
 pub fn choices(source: &str, cases: &[&str], schema: bool) -> Result<String, String> {
-    solve(Sources::from([("draft.ahs".into(), source.into())]), "draft.ahs", None, cases, schema)
+    solve(
+        Sources::from([("draft.ahs".into(), source.into())]),
+        "draft.ahs",
+        None,
+        cases,
+        schema,
+    )
 }
 
 /// Resolve the marker before checking the draft, which still contains a hole.
-pub fn project_choices(files: Sources, id: &str, cases: &[&str], schema: bool) -> Result<String, String> {
+pub fn project_choices(
+    files: Sources,
+    id: &str,
+    cases: &[&str],
+    schema: bool,
+) -> Result<String, String> {
     let (path, line) = id_location(&files, id)?;
     let path = path.clone();
     solve(files, &path, Some(line), cases, schema)
@@ -48,7 +59,10 @@ fn examples(f: &FnDecl, cases: &[&str]) -> Result<Vec<Witness>, String> {
         if inputs.len() != f.params.len() {
             return Err(CASE.into());
         }
-        if out.iter().any(|w| w.inputs == inputs && w.expected != expected) {
+        if out
+            .iter()
+            .any(|w| w.inputs == inputs && w.expected != expected)
+        {
             return Err("E_CASE conflicting answers".into());
         }
         out.push(Witness { inputs, expected });
@@ -68,8 +82,11 @@ fn templates(m: &ProjectModule<'_>, at: usize) -> Result<BTreeSet<String>, Strin
     }
     let mut fuel: usize = 4096;
     for (i, g) in m.program.functions.iter().enumerate() {
-        if i == at || g.return_type != Some(TypeAnn::Bool) || g.params.len() > 8
-            || desugar::hidden_fn(&g.name) || desugar::generated_fn(&g.name)
+        if i == at
+            || g.return_type != Some(TypeAnn::Bool)
+            || g.params.len() > 8
+            || desugar::hidden_fn(&g.name)
+            || desugar::generated_fn(&g.name)
         {
             continue;
         }
@@ -79,9 +96,12 @@ fn templates(m: &ProjectModule<'_>, at: usize) -> Result<BTreeSet<String>, Strin
         }
         let mut args = vec![Vec::<&str>::new()];
         for p in &g.params {
-            let mut matching: Vec<_> = f.params.iter()
+            let mut matching: Vec<_> = f
+                .params
+                .iter()
                 .filter(|a| a.ty == p.ty)
-                .map(|a| a.name.as_str()).collect();
+                .map(|a| a.name.as_str())
+                .collect();
             if p.ty == Some(TypeAnn::Bool) && matching.is_empty() {
                 matching.extend(["false", "true"]);
             }
@@ -112,13 +132,23 @@ fn templates(m: &ProjectModule<'_>, at: usize) -> Result<BTreeSet<String>, Strin
     Ok(names)
 }
 
-fn solve(mut files: Sources, path: &str, target: Option<usize>, cases: &[&str], schema: bool) -> Result<String, String> {
+fn solve(
+    mut files: Sources,
+    path: &str,
+    target: Option<usize>,
+    cases: &[&str],
+    schema: bool,
+) -> Result<String, String> {
     let draft = files.remove(path).ok_or(HOLE)?;
-    let mut holes = draft.split_inclusive('\n').scan(0usize, |offset, line| {
-        let start = *offset;
-        *offset += line.len();
-        Some((start, line))
-    }).enumerate().filter(|(_, (_, line))| line.trim() == "return ?");
+    let mut holes = draft
+        .split_inclusive('\n')
+        .scan(0usize, |offset, line| {
+            let start = *offset;
+            *offset += line.len();
+            Some((start, line))
+        })
+        .enumerate()
+        .filter(|(_, (_, line))| line.trim() == "return ?");
     let (index, (start, line)) = holes.next().ok_or(HOLE)?;
     if holes.next().is_some() {
         return Err(HOLE.into());
@@ -151,9 +181,13 @@ fn solve(mut files: Sources, path: &str, target: Option<usize>, cases: &[&str], 
             Err(_) => continue,
         };
         let Ok(at) = m.own(&name) else { continue };
-        let Ok(candidate) = preserve::expand(&m.program, at, None) else { continue };
+        let Ok(candidate) = preserve::expand(&m.program, at, None) else {
+            continue;
+        };
         if preserve::prove(&candidate, &candidate, "same").is_err()
-            || tests.iter().any(|t| preserve::replay(&candidate, t).is_err())
+            || tests
+                .iter()
+                .any(|t| preserve::replay(&candidate, t).is_err())
         {
             continue;
         }
@@ -161,10 +195,18 @@ fn solve(mut files: Sources, path: &str, target: Option<usize>, cases: &[&str], 
             if ask.is_none() && !schema {
                 if let Err(failure) = preserve::prove(old, &candidate, "same") {
                     if let Some(w) = failure.witness {
-                        let args = w.inputs.iter().map(|(key, value)| {
-                            format!("{key}={}", serde_json::json!(value))
-                        }).collect::<Vec<_>>().join(",");
-                        ask = Some(format!("ask {args} 1={} {}={}", w.expected, answers.len()+1, !w.expected));
+                        let args = w
+                            .inputs
+                            .iter()
+                            .map(|(key, value)| format!("{key}={}", serde_json::json!(value)))
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        ask = Some(format!(
+                            "ask {args} 1={} {}={}",
+                            w.expected,
+                            answers.len() + 1,
+                            !w.expected
+                        ));
                     } else {
                         return Err(failure.message);
                     }
@@ -195,15 +237,31 @@ mod tests {
 
     #[test]
     fn distinguishing_input_and_exact_enum() {
-        assert_eq!(choices(SHOP, &[], false).unwrap(),
-            "high(total)\nlow(total)\nask total=300 1=false 2=true");
-        assert_eq!(choices(SHOP, &["total=300=>true"], false).unwrap(), "low(total)");
+        assert_eq!(
+            choices(SHOP, &[], false).unwrap(),
+            "high(total)\nlow(total)\nask total=300 1=false 2=true"
+        );
+        assert_eq!(
+            choices(SHOP, &["total=300=>true"], false).unwrap(),
+            "low(total)"
+        );
         let schema = choices(SHOP, &["total=300=>false"], true).unwrap();
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&schema).unwrap(),
-            serde_json::json!({"type":"string","enum":["high(total)"]}));
-        assert_eq!(choices(SHOP, &["total=10=>true"], true).unwrap_err(), "E_NO_CHOICE");
-        for bad in ["missing=1=>true", "total=false=>false", "total=1,total=1=>true"] {
-            assert!(choices(SHOP, &[bad], false).unwrap_err().starts_with("E_CASE"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&schema).unwrap(),
+            serde_json::json!({"type":"string","enum":["high(total)"]})
+        );
+        assert_eq!(
+            choices(SHOP, &["total=10=>true"], true).unwrap_err(),
+            "E_NO_CHOICE"
+        );
+        for bad in [
+            "missing=1=>true",
+            "total=false=>false",
+            "total=1,total=1=>true",
+        ] {
+            assert!(choices(SHOP, &[bad], false)
+                .unwrap_err()
+                .starts_with("E_CASE"));
         }
     }
 
@@ -213,9 +271,43 @@ mod tests {
             ("rules.ahs".into(), "fn free(premium: Bool, n: Int) -> Bool:\n    return premium and n >= 300\n".into()),
             ("main.ahs".into(), "import \"rules\" as r\nfn noise(n: Int) -> Bool:\n    print(n)\n    return true\nfn cycle(n: Int) -> Bool:\n    return ship(n)\nfn wrong(s: Str) -> Bool:\n    return false\n# @id P\nfn ship(total: Int) -> Bool:\n    return ?\n".into()),
         ]);
-        assert_eq!(project_choices(files, "P", &["total=300=>true"], false).unwrap(), "r.free(true,total)");
-        for draft in ["fn ship(x: Bool) -> Bool:\n    return x\n", "fn ship(x: Bool) -> Bool:\n    return ?\n    return ?\n"] {
-            assert!(choices(draft, &[], false).unwrap_err().starts_with("E_HOLE"));
+        assert_eq!(
+            project_choices(files, "P", &["total=300=>true"], false).unwrap(),
+            "r.free(true,total)"
+        );
+        for draft in [
+            "fn ship(x: Bool) -> Bool:\n    return x\n",
+            "fn ship(x: Bool) -> Bool:\n    return ?\n    return ?\n",
+        ] {
+            assert!(choices(draft, &[], false)
+                .unwrap_err()
+                .starts_with("E_HOLE"));
         }
+    }
+
+    #[test]
+    fn reordered_arguments_example_conflicts_and_search_limits() {
+        let src = "fn active(amount: Int, premium: Bool) -> Bool:\n    return premium and amount >= 300\nfn ship(member: Bool, total: Int) -> Bool:\n    return ?\n";
+        // With one example the Boolean parameter itself is also plausible.
+        let yes = "total=300,member=true=>true";
+        let no = "member=true,total=299=>false";
+        assert_eq!(choices(src, &[yes, no], false).unwrap(), "active(total,member)");
+        let conflict = "member=true,total=300=>false";
+        assert_eq!(choices(src, &[yes, conflict], false).unwrap_err(), "E_CASE conflicting answers");
+        assert_eq!(choices(src, &[yes; 33], false).unwrap_err(), LIMIT);
+
+        let many = (0..65)
+            .map(|i| format!("fn test{i}(n: Int) -> Bool:\n    return n >= {i}\n"))
+            .collect::<String>() + "fn ship(total: Int) -> Bool:\n    return ?\n";
+        assert_eq!(choices(&many, &[], true).unwrap_err(), LIMIT);
+    }
+
+    #[test]
+    fn id_must_own_the_hole_and_equivalent_answers_need_no_question() {
+        let src = "# @id OTHER\nfn first(n: Int) -> Bool:\n    return n > 299\nfn second(n: Int) -> Bool:\n    return n >= 300\n# @id SHIP\nfn ship(t: Int) -> Bool:\n    return ?\n";
+        let files = Sources::from([("app.ahs".into(), src.into())]);
+        assert_eq!(project_choices(files.clone(), "OTHER", &[], false).unwrap_err(), HOLE);
+        assert_eq!(project_choices(files, "SHIP", &[], false).unwrap(), "first(t)\nsecond(t)");
+        assert_eq!(choices(&src.replace('\n', "\r\n"), &[], false).unwrap(), "first(t)\nsecond(t)");
     }
 }

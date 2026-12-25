@@ -687,19 +687,40 @@ fn choices_are_bounded_by_bytes_and_reflect_current_imports_without_writes() {
     p.put("a/main.ahs", draft);
     p.put("a/rules.ahs", rules);
     let list = p.ok(&["choices", "@id:SHIP"]);
-    assert_eq!(list, "r.high(total)\nr.low(total)\nask total=300 1=false 2=true\n");
+    assert_eq!(
+        list,
+        "r.high(total)\nr.low(total)\nask total=300 1=false 2=true\n"
+    );
     let n = list.len();
-    let out = p.run("a", &["choices", "@id:SHIP", "--bytes", &(n-1).to_string()]);
+    let out = p.run(
+        "a",
+        &["choices", "@id:SHIP", "--bytes", &(n - 1).to_string()],
+    );
     assert!(!out.status.success() && out.stdout.is_empty());
     assert!(String::from_utf8_lossy(&out.stderr).contains(&format!("E_BUDGET need={n}")));
-    assert_eq!(p.ok(&["choices", "@id:SHIP", "--bytes", &n.to_string()]), list);
-    let pick = ["choices", "@id:SHIP", "--case", "total=300=>true", "--schema"];
+    assert_eq!(
+        p.ok(&["choices", "@id:SHIP", "--bytes", &n.to_string()]),
+        list
+    );
+    let pick = [
+        "choices",
+        "@id:SHIP",
+        "--case",
+        "total=300=>true",
+        "--schema",
+    ];
     let result: Value = serde_json::from_str(&p.ok(&pick)).unwrap();
-    assert_eq!(result, serde_json::json!({"type":"string","enum":["r.low(total)"]}));
+    assert_eq!(
+        result,
+        serde_json::json!({"type":"string","enum":["r.low(total)"]})
+    );
     p.put("a/rules.ahs", &rules.replace("300", "301"));
     let out = p.run("a", &pick);
     assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("E_NO_CHOICE"));
-    assert_eq!(std::fs::read_to_string(p.0.join("a/main.ahs")).unwrap(), draft);
+    assert_eq!(
+        std::fs::read_to_string(p.0.join("a/main.ahs")).unwrap(),
+        draft
+    );
     p.put("a/duplicate.ahs", draft);
     assert!(!p.run("a", &pick).status.success());
 }

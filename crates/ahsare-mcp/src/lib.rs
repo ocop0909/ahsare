@@ -721,7 +721,10 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
         obj.keys().any(|key| {
             !matches!(
                 key.as_str(),
-                "id" | "impact" | "choices" | "source" | "cases"
+                "id" | "impact"
+                    | "choices"
+                    | "source"
+                    | "cases"
                     | "path"
                     | "function"
                     | "test"
@@ -747,8 +750,11 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
             Some("list") => false,
             _ => return Err("E_ARGS".into()),
         };
-        if ["path", "function", "test", "new", "impact", "callers", "preserve"]
-            .iter().any(|key| args.get(*key).is_some())
+        if [
+            "path", "function", "test", "new", "impact", "callers", "preserve",
+        ]
+        .iter()
+        .any(|key| args.get(*key).is_some())
         {
             return Err("E_ARGS".into());
         }
@@ -760,7 +766,10 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
         }
         let text = match (args.get("id"), args.get("source")) {
             (Some(id), None) => ahsare_lang::context::project_choices(
-                context_sources(root)?, id.as_str().ok_or("E_ID")?, &cases, schema,
+                context_sources(root)?,
+                id.as_str().ok_or("E_ID")?,
+                &cases,
+                schema,
             )?,
             (None, Some(source)) => {
                 let source = source.as_str().ok_or("E_ARGS")?;

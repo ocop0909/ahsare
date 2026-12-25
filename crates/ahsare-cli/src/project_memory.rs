@@ -168,14 +168,14 @@ fn moves(before: &Snapshot, now: &Snapshot) -> Vec<Value> {
     rows
 }
 
-fn scan(
+// Draft queries need the current source map but no symbol index. Keep a
+// single walk so exclusions, symlink handling and size limits stay identical.
+fn walk_sources(
     root: &Path,
-    project: String,
-    previous: Option<&Snapshot>,
     ahs_only: bool,
-) -> Result<(Snapshot, Sources)> {
+    mut visit: impl FnMut(&Path, &str, &str),
+) -> Result<Sources> {
     let mut sources = Sources::new();
-    let mut files = BTreeMap::new();
     let mut folders = vec![root.to_path_buf()];
     let mut total = 0;
     let mut visited = 0;
@@ -215,19 +215,31 @@ fn scan(
             if total > 256 << 20 {
                 return Err(error("more than 256 MiB of source"));
             }
-            let hash = digest(&bytes);
-            let old = previous.and_then(|s| s.files.get(&key));
             let text = String::from_utf8(bytes).map_err(|_| error(&format!("not UTF-8: {key}")))?;
-            let value = match old {
-                Some(e) if e.hash == hash => e.clone(),
-                _ => entry(&path, &text, hash),
-            };
+            visit(&path, &key, &text);
             if key.ends_with(".ahs") {
-                sources.insert(key.clone(), text);
+                sources.insert(key, text);
             }
-            files.insert(key, value);
         }
     }
+    Ok(sources)
+}
+
+fn scan(
+    root: &Path,
+    project: String,
+    previous: Option<&Snapshot>,
+    ahs_only: bool,
+) -> Result<(Snapshot, Sources)> {
+    let mut files = BTreeMap::new();
+    let sources = walk_sources(root, ahs_only, |path, key, text| {
+        let hash = digest(text.as_bytes());
+        let value = match previous.and_then(|s| s.files.get(key)) {
+            Some(e) if e.hash == hash => e.clone(),
+            _ => entry(path, text, hash),
+        };
+        files.insert(key.to_owned(), value);
+    })?;
     // A changed dependency can invalidate a caller whose own bytes are unchanged.
     let reuse = previous.is_some_and(|s| {
         s.graph_version == 2
@@ -443,9 +455,7 @@ impl Address {
 }
 
 pub(crate) fn draft_sources() -> Result<BTreeMap<String, String>> {
-    let root = root()?;
-    let (_, sources) = scan(&root, project_key(&root), None, true)?;
-    Ok(sources)
+    walk_sources(&root()?, true, |_, _, _| {})
 }
 
 pub fn resolve(query: &str) -> Result<Address> {

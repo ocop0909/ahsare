@@ -151,4 +151,6 @@ For a standalone .ahs function, start with `ahsare context FILE FN 512` (bytes).
 
 When the requested result is exact, use `ahsare delta @id:F82 'amount>=500' 300 --preserve 'premium=true,amount=300..499=>true' --apply REV`. This requires exactly those inputs to change to true. Use `--preserve same` for no return changes. Keep the flag when applying. Stop on E_PRESERVE or E_UNPROVEN and review the requirement or code.
 
+One draft `return ?` in a typed Boolean function: `ahsare choices @id:SHIP` lists checked expressions. Resolve any distinguishing input against the requirements. Filter with `--case 'total=300=>true'`. Use `--schema` for a string enum. Replace the hole and check again.
+
 Use `--caller @id:REG same` or `--caller @id:VIP 'total=300..499=>true'` for specific caller results. Apply with the exact preview revision and identical policies. Add `--remember` to an ID preview to keep a counterexample. `ahsare memory test` replays saved cases.

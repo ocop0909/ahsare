@@ -294,26 +294,33 @@ fn draft_choices_are_read_only_and_match_cli() {
     let source = "fn free(n: Int) -> Bool:\n    return n >= 300\n# @id S1\nfn ship(total: Int) -> Bool:\n    return ?\n";
     std::fs::write(dir.join("shop.ahs"), source).unwrap();
     let request = |args: Value| json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ahsare_context","arguments":args}});
-    let answers = mcp(&dir, &[
-        request(json!({"id":"S1","choices":"list"})),
-        request(json!({"source":source,"choices":"schema","cases":["total=300=>true"]})),
-        request(json!({"id":"S1","choices":"list","bytes":2})),
-        request(json!({"id":"S1","source":source,"choices":"list"})),
-        request(json!({"id":"S1","choices":"list","cases":[1]})),
-        request(json!({"id":"S1","choices":"list","impact":true})),
-        request(json!({"id":"S1","choices":"list","test":"n>=300","new":301})),
-        request(json!({"source":source,"cases":[]})),
-    ]);
+    let answers = mcp(
+        &dir,
+        &[
+            request(json!({"id":"S1","choices":"list"})),
+            request(json!({"source":source,"choices":"schema","cases":["total=300=>true"]})),
+            request(json!({"id":"S1","choices":"list","bytes":2})),
+            request(json!({"id":"S1","source":source,"choices":"list"})),
+            request(json!({"id":"S1","choices":"list","cases":[1]})),
+            request(json!({"id":"S1","choices":"list","impact":true})),
+            request(json!({"id":"S1","choices":"list","test":"n>=300","new":301})),
+            request(json!({"source":source,"cases":[]})),
+        ],
+    );
     assert_eq!(answers.len(), 8);
     let local = ahsare(&dir, &["choices", "shop.ahs"]);
     assert!(local.status.success(), "{local:?}");
     assert_eq!(String::from_utf8(local.stdout).unwrap(), "free(total)\n");
     assert_eq!(answers[0]["result"]["content"][0]["text"], "free(total)");
-    let schema: Value = serde_json::from_str(answers[1]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let schema: Value =
+        serde_json::from_str(answers[1]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(schema, json!({"type":"string","enum":["free(total)"]}));
     for r in &answers[2..] {
         assert_eq!(r["result"]["isError"], true, "{r}");
     }
-    assert_eq!(std::fs::read_to_string(dir.join("shop.ahs")).unwrap(), source);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("shop.ahs")).unwrap(),
+        source
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -38,3 +38,5 @@ Run `python3 bench/edit/preserve.py /path/to/ahsare` from the repository root wi
 Run `python3 bench/edit/callers.py /path/to/ahsare` with `tiktoken` to reproduce [caller policy and regression case measurements](../../docs/CALLER_CHECKS.md) in a temporary project.
 
 [Results and limitations](../../docs/AGENT_EDITING.md) · [Standalone Ahsare function measurements](../../docs/FUNCTION_CONTEXT.md)
+
+Run `python3 bench/edit/choices.py /path/to/ahsare` with `tiktoken` to measure [Boolean draft choices](../../docs/CHOICES.md), including the distinguishing input, example filters, schema and rejected requests.

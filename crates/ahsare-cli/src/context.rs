@@ -151,7 +151,10 @@ pub fn command(args: &[String]) -> Result<()> {
                 println!("applied {}", change.report);
             } else {
                 // A caller write requires the exact preview. Avoid transmitting it again.
-                println!("applied {rev} callers=proved:{} cases={cases_passed}", callers.len());
+                println!(
+                    "applied {rev} callers=proved:{} cases={cases_passed}",
+                    callers.len()
+                );
             }
         }
     }
@@ -177,8 +180,11 @@ pub fn choices(args: &[String]) -> Result<()> {
             "--case" => cases.push(args.next().ok_or_else(usage)?),
             "--schema" if !schema => schema = true,
             "--bytes" if limit.is_none() => {
-                let n = args.next().and_then(|v| v.parse::<usize>().ok())
-                    .filter(|n| (1..=65536).contains(n)).ok_or_else(usage)?;
+                let n = args
+                    .next()
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .filter(|n| (1..=65536).contains(n))
+                    .ok_or_else(usage)?;
                 limit = Some(n);
             }
             _ => return Err(usage()),
@@ -201,7 +207,8 @@ pub fn choices(args: &[String]) -> Result<()> {
             return Err(CliError::Diagnostic("E_LIMIT draft".into()));
         }
         context::choices(&source, &cases, schema)
-    }.map_err(CliError::Diagnostic)?;
+    }
+    .map_err(CliError::Diagnostic)?;
     let need = text.len() + 1;
     if need > limit.unwrap_or(1024) {
         return Err(CliError::Diagnostic(format!("E_BUDGET need={need}")));
