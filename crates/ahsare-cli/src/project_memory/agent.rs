@@ -63,8 +63,12 @@ pub fn command(args: &[String]) -> Result<()> {
         .args(args)
         .spawn()
         .map_err(|e| CliError::Diagnostic(format!("E_AGENT Python 3.11+ {e}")))?;
-    let sent=child.stdin.take().unwrap().write_all(include_bytes!("agent.py"));
-    let status=child.wait()?;
+    let sent = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(include_bytes!("agent.py"));
+    let status = child.wait()?;
     sent?;
     if !status.success() {
         std::process::exit(status.code().unwrap_or(1));
@@ -73,17 +77,26 @@ pub fn command(args: &[String]) -> Result<()> {
 }
 
 /// Exact ordinary BPE with embedded ranks. Users can run this without a project.
-pub fn tokens(args:&[String])->Result<()> {
+pub fn tokens(args: &[String]) -> Result<()> {
     use std::io::Read;
-    let [name]=args else {return Err(CliError::Diagnostic("E_ARGS tokens cl100k_base|o200k_base < text".into()));};
-    let mut text=String::new();
-    std::io::stdin().lock().take(1_048_577).read_to_string(&mut text)?;
-    if text.len()>1_048_576 {return Err(CliError::Diagnostic("E_LIMIT tokens".into()));}
-    let bpe=match name.as_str(){
-        "cl100k_base"=>tiktoken_rs::cl100k_base_singleton(),
-        "o200k_base"=>tiktoken_rs::o200k_base_singleton(),
-        _=>return Err(CliError::Diagnostic("E_TOKENIZER".into())),
+    let [name] = args else {
+        return Err(CliError::Diagnostic(
+            "E_ARGS tokens cl100k_base|o200k_base < text".into(),
+        ));
     };
-    println!("{}",bpe.encode_ordinary(&text).len());
+    let mut text = String::new();
+    std::io::stdin()
+        .lock()
+        .take(1_048_577)
+        .read_to_string(&mut text)?;
+    if text.len() > 1_048_576 {
+        return Err(CliError::Diagnostic("E_LIMIT tokens".into()));
+    }
+    let bpe = match name.as_str() {
+        "cl100k_base" => tiktoken_rs::cl100k_base_singleton(),
+        "o200k_base" => tiktoken_rs::o200k_base_singleton(),
+        _ => return Err(CliError::Diagnostic("E_TOKENIZER".into())),
+    };
+    println!("{}", bpe.encode_ordinary(&text).len());
     Ok(())
 }

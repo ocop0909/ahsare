@@ -92,6 +92,13 @@ pub fn print_help() {
     println!("  ahsare memory impact @FN                  Show transitive callers across local imports");
     println!("  ahsare agent dna|context|note|failed|history|forget|handoff|resume|cost   Agent context and session memory");
     println!("  ahsare agent meter|preview|ask|repair|grammar|select|merge   Review checked change requests");
+    println!("  ahsare tokens cl100k_base|o200k_base < text     Native BPE counts");
+    println!("  ahsare intent find QUERY | manual [QUERY...] | solve QUERY GOAL [--save] [--strict]");
+    println!("  ahsare intent suggest QUERY FIELD A..B VALUE | contrast LEFT RIGHT | run TARGET INPUT");
+    println!("  ahsare intent shadow FILE TARGET INPUT... | risk FILE | shrink FILE | join FILE FILE... [--save]");
+    println!("  ahsare intent library TARGET LABEL | complete FILE [--apply REV]");
+    println!("  ahsare agent sync LABEL TARGET [--known REF] | budget TASK [CAP] | choose MODEL ID SPEC... --learn");
+    println!("  ahsare agent judge TRIAL ANSWER EXPECTED | add --task TASK to budget agent operations");
     println!("  ahsare goal @id:ID 'FIELD>=N' [--repair | --strict] [--tests] [--diff] [--save | --apply REV]");
     println!("  ahsare behavior tests|versions|record|replay|compare|origin @id:ID [NAME ...]");
     println!("  ahsare team list | assign OWNER @id:ID ... | release OWNER @id:ID ...");

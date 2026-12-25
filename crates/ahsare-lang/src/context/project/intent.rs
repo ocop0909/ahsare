@@ -2,11 +2,11 @@
 //! No request text is spliced into the source.
 mod goal;
 mod inspect;
-pub use inspect::{description,pure,risk,shadow};
 use super::{choices, preserve, resolve_id, Node, ProjectModule, Reverse, Sources};
 use crate::ast::{FnDecl, Stmt, TypeAnn};
 use crate::context::{never, Decision};
 pub use goal::origin;
+pub use inspect::{description, pure, risk, shadow};
 use preserve::regions;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -296,7 +296,7 @@ pub fn plan(
     let mut proofs = BTreeMap::new();
     let mut examples = Vec::new();
     let mut count = 0;
-    let mut gates=BTreeSet::new();
+    let mut gates = BTreeSet::new();
     let mut repair = false;
     let mut inherited = BTreeMap::new();
     for (i, row) in request.lines().enumerate() {
@@ -336,9 +336,11 @@ pub fn plan(
         let node = resolve_id(files, id).map_err(|e| format!("{e} L{}", i + 1))?;
         let (file, name) = &node;
         let module = ProjectModule::load(file, files, &mut remaining)?;
-        if action=="pure" {
-            if spec!="required"{return Err(invalid());}
-            pure(files,id)?;
+        if action == "pure" {
+            if spec != "required" {
+                return Err(invalid());
+            }
+            pure(files, id)?;
             gates.insert(id);
             continue;
         }
@@ -395,7 +397,7 @@ pub fn plan(
                 }
                 Vec::new()
             } else {
-                let spec=expand_points(spec)?;
+                let spec = expand_points(spec)?;
                 if spec.split('|').count() > 8 {
                     return Err(LIMIT.into());
                 }
@@ -475,7 +477,9 @@ pub fn plan(
             out.edits.push(edit);
         }
     }
-    for id in gates { pure(&updated,id)?; }
+    for id in gates {
+        pure(&updated, id)?;
+    }
     for (node, parent) in &inherited {
         let m = ProjectModule::load(&node.0, &updated, &mut remaining)?;
         let from = decision(&m, &parent.1)?;
@@ -583,20 +587,30 @@ pub fn tests(files: &Sources, plan: &Plan) -> Result<Vec<serde_json::Value>, Str
 
 /// A finite set covers its listed points only. Lower to existing disjoint boxes
 /// so exclusions, overlap checks and counterexamples retain the same meaning.
-pub fn expand_points(spec:&str)->Result<String,String>{
-    if !spec.contains("={"){return Ok(spec.into());}
-    let mut result=Vec::new();
-    for term in spec.split('|'){
-        if let Some((head,tail))=term.split_once("={"){
-            let (values,value)=tail.split_once("}=>").ok_or("E_POINTS")?;
-            let mut numbers=BTreeSet::new();
-            for s in values.split(','){
-                if !numbers.insert(s.parse::<i64>().map_err(|_|"E_POINTS")?){return Err("E_POINTS duplicate".into());}
-                if numbers.len()>8{return Err(LIMIT.into());}
+pub fn expand_points(spec: &str) -> Result<String, String> {
+    if !spec.contains("={") {
+        return Ok(spec.into());
+    }
+    let mut result = Vec::new();
+    for term in spec.split('|') {
+        if let Some((head, tail)) = term.split_once("={") {
+            let (values, value) = tail.split_once("}=>").ok_or("E_POINTS")?;
+            let mut numbers = BTreeSet::new();
+            for s in values.split(',') {
+                if !numbers.insert(s.parse::<i64>().map_err(|_| "E_POINTS")?) {
+                    return Err("E_POINTS duplicate".into());
+                }
+                if numbers.len() > 8 {
+                    return Err(LIMIT.into());
+                }
             }
-            result.extend(numbers.into_iter().map(|n|format!("{head}={n}=>{value}")));
-        }else{result.push(term.to_owned());}
-        if result.len()>8{return Err(LIMIT.into());}
+            result.extend(numbers.into_iter().map(|n| format!("{head}={n}=>{value}")));
+        } else {
+            result.push(term.to_owned());
+        }
+        if result.len() > 8 {
+            return Err(LIMIT.into());
+        }
     }
     Ok(result.join("|"))
 }

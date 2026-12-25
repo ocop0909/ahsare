@@ -202,7 +202,7 @@ def sync():
     label = items.pop(0)
     # Rebuild from current mandatory and ranked records. A changed focus
     # expires unrelated entries, including records that were deleted.
-    full = context().splitlines()
+    full = context().split("\n")
     ref = full[0].split()[0][4:]
     records = full[1:]
     require(len(records) <= 2048 and sum(map(len, records)) <= 1 << 20, "E_LIMIT sync")
@@ -369,7 +369,25 @@ def context():
         owner = dna["ids"].get(rule["id"])
         if owner is None or tuple(owner) in protected:
             mandatory.append(dump({"never": rule}))
-    optional = [dump(n) for n in history(target)] if target else []
+    notes = history(target) if target else []
+    if mode == "sync":
+        notes = [n for n in notes if n["kind"] != "failed" or n["at"] == dna["revision"]]
+        paths = {
+            first[0],
+            *(loc[0] for loc in nodes[first]["calls"]),
+            *(loc[0] for loc in incoming.get(first, [])),
+        }
+        mandatory.extend(
+            dump({"module": path, "stamp": dna["modules"][path]["hash"][:16]})
+            for path in sorted(paths)
+            if path in dna["modules"]
+        )
+        if target:
+            info = json.loads(tool("intent", "manual", target))["functions"][0]
+            mandatory.append(
+                dump({"rule": info["rule"], "affine": info["affine"], "isolated": info["isolated"]})
+            )
+    optional = [dump(n) for n in notes]
 
     # Keep direct dependencies before callers. Nearby keyword hits break ties.
     def priority(loc):
@@ -397,7 +415,7 @@ def context():
         head = f"ref={ref} omitted={len(optional) - count}"
         return "\n".join([head, *mandatory, *optional[:count]])
 
-    if opt.tokens is None:
+    if opt.tokens is None or mode == "sync":
         return render(len(optional))
     # Check the final joined text, since BPE lengths need not be additive.
     best = None
@@ -831,6 +849,13 @@ try:
     try:
         if opt.task or mode in ("sync", "judge"):
             db.execute("BEGIN IMMEDIATE")
+        if opt.task:
+            require(encoder and mode not in ("budget", "cost"), "E_TASK")
+            task = db.execute(
+                "SELECT unit,cap-spent FROM budgets WHERE task=?", (opt.task,)
+            ).fetchone()
+            require(task and task[0] == encoder.name, "E_TASK")
+            require(task[1] > size(shlex.join(["ahsare", "agent", *ARGS])), "E_TASK_BUDGET")
         answer = execute()
         charge(answer, True)
         if opt.tokens is not None:
