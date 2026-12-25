@@ -384,6 +384,12 @@ impl Expansion<'_> {
                 }
                 self.enter(at, &bound)
             }
+            Expr::Unary { op: UnaryOp::Neg, expr, line } => {
+                let Expr::IntLit(n, _) = **expr else {
+                    return Err(UNKNOWN.into());
+                };
+                Ok(Expr::IntLit(n.checked_neg().ok_or(UNKNOWN)?, *line))
+            }
             Expr::Unary {
                 op: UnaryOp::Not,
                 expr,

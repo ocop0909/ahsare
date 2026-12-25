@@ -1,5 +1,7 @@
 //! Enumerate expressions for a single draft return. Reparse and check the
 //! original spelling of every completion, including module alias resolution.
+mod infer;
+
 use super::{id_location, preserve, ProjectModule, Sources, Witness};
 use crate::ast::{Expr, FnDecl, Stmt, TypeAnn};
 use crate::desugar;
@@ -12,12 +14,22 @@ const CASE: &str = "E_CASE expected complete inputs=>true|false";
 
 /// Standalone draft. Imports cannot resolve outside this input.
 pub fn choices(source: &str, cases: &[&str], schema: bool) -> Result<String, String> {
+    draft(source, cases, schema, false)
+}
+
+/// Synthesize a rule from examples without relying on existing helpers.
+pub fn infer_rule(source: &str, cases: &[&str], schema: bool) -> Result<String, String> {
+    draft(source, cases, schema, true)
+}
+
+fn draft(source: &str, cases: &[&str], schema: bool, infer: bool) -> Result<String, String> {
     solve(
         Sources::from([("draft.ahs".into(), source.into())]),
         "draft.ahs",
         None,
         cases,
         schema,
+        infer,
     )
 }
 
@@ -28,9 +40,18 @@ pub fn project_choices(
     cases: &[&str],
     schema: bool,
 ) -> Result<String, String> {
+    project_draft(files, id, cases, schema, false)
+}
+
+/// Infer a rule at a marked hole in the current project.
+pub fn project_infer_rule(files: Sources, id: &str, cases: &[&str], schema: bool) -> Result<String, String> {
+    project_draft(files, id, cases, schema, true)
+}
+
+fn project_draft(files: Sources, id: &str, cases: &[&str], schema: bool, infer: bool) -> Result<String, String> {
     let (path, line) = id_location(&files, id)?;
     let path = path.clone();
-    solve(files, &path, Some(line), cases, schema)
+    solve(files, &path, Some(line), cases, schema, infer)
 }
 
 fn examples(f: &FnDecl, cases: &[&str]) -> Result<Vec<Witness>, String> {
@@ -138,6 +159,7 @@ fn solve(
     target: Option<usize>,
     cases: &[&str],
     schema: bool,
+    infer: bool,
 ) -> Result<String, String> {
     let draft = files.remove(path).ok_or(HOLE)?;
     let mut holes = draft
@@ -169,7 +191,12 @@ fn solve(
     let stub = preserve::expand(&base.program, at, None)?;
     preserve::prove(&stub, &stub, "same").map_err(|e| e.message)?;
     let tests = examples(f, cases)?;
-    let options = templates(&base, at)?;
+    let options = if infer {
+        infer::candidates(f, &tests)?
+    } else {
+        templates(&base, at)?
+    };
+    let proposed = options.len();
     let mut answers = Vec::new();
     let mut first: Option<FnDecl> = None;
     let mut ask = None;
@@ -192,7 +219,7 @@ fn solve(
             continue;
         }
         if let Some(old) = &first {
-            if ask.is_none() && !schema {
+            if ask.is_none() && (!schema || infer) {
                 if let Err(failure) = preserve::prove(old, &candidate, "same") {
                     if let Some(w) = failure.witness {
                         let args = w
@@ -201,12 +228,11 @@ fn solve(
                             .map(|(key, value)| format!("{key}={}", serde_json::json!(value)))
                             .collect::<Vec<_>>()
                             .join(",");
-                        ask = Some(format!(
-                            "ask {args} 1={} {}={}",
-                            w.expected,
-                            answers.len() + 1,
-                            !w.expected
-                        ));
+                        ask = Some(if infer {
+                            format!("ask {args}")
+                        } else {
+                            format!("ask {args} 1={} {}={}", w.expected, answers.len() + 1, !w.expected)
+                        });
                     } else {
                         return Err(failure.message);
                     }
@@ -216,6 +242,21 @@ fn solve(
             first = Some(candidate);
         }
         answers.push(text);
+    }
+    if infer {
+        // A failed check must never turn two hypotheses into a unique rule.
+        if answers.len() != proposed || (proposed > 1 && ask.is_none()) {
+            return Err("E_UNPROVEN inferred rule".into());
+        }
+        if let Some(question) = ask {
+            // Inference returns a question instead of an arbitrary rule. In
+            // schema mode a question cannot be consumed as a valid enum.
+            return if schema {
+                Err(format!("E_AMBIGUOUS {question}"))
+            } else {
+                Ok(question)
+            };
+        }
     }
     if answers.is_empty() {
         return Err("E_NO_CHOICE".into());

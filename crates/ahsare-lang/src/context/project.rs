@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 mod choices;
-pub use choices::{choices, project_choices};
+pub use choices::{choices, infer_rule, project_choices, project_infer_rule};
 
 type Sources = BTreeMap<String, String>;
 
