@@ -263,6 +263,9 @@ struct Emitter<'p> {
     par_reads: HashMap<String, Vec<String>>,
     /// The `__par_loop_N` whose element is a value of the pairs the loop walks.
     par_values: HashMap<String, crate::par::ValuesFrom>,
+    /// The `__par_loop_N` of a loop over the places of a sequence (Python's `enumerate`), and
+    /// the name holding the sequence (docs/DESIGN_V150.md).
+    par_over: HashMap<String, String>,
     /// For each loop function `par::aot_rewrite` made, the call it stands for.
     par_calls: HashMap<String, Expr>,
     /// The C of this pass's parallel comprehensions: a context type and a function each.
@@ -533,6 +536,7 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         reads: par_reads,
         calls: par_calls,
         values: par_values,
+        over: par_over,
     } = crate::par::aot_rewrite(program);
     let program = &rewritten;
     if !program.views.is_empty() || !program.routes.is_empty() {
@@ -589,6 +593,7 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         calm: false,
         par_reads,
         par_values,
+        par_over,
         par_calls,
         par_fns: String::new(),
         par_sites: 0,
@@ -2107,7 +2112,16 @@ impl<'p> Emitter<'p> {
             self.line(&format!("{e} = {};", self.range_bound(&b)));
             self.close();
             let k = self.fresh("k");
-            let ahead = self.par_loop_setup(body, ParElems::Range(&s), &format!("(size_t)({e} - {s})"), &k)?;
+            // Over the places of a sequence from 0 (Python's `enumerate`): the elements are the
+            // sequence's values, checked as a list loop's are (docs/DESIGN_V150.md).
+            let over = find_par_loop(body).and_then(|(n, _)| self.par_over.get(n).cloned());
+            let ahead = match over {
+                Some(seq) => {
+                    let sv = self.emit_tv(&Expr::Var(seq, 0))?.av();
+                    self.par_loop_setup(body, ParElems::List(&sv), &format!("(size_t)({e} - {s})"), &k)?
+                }
+                None => self.par_loop_setup(body, ParElems::Range(&s), &format!("(size_t)({e} - {s})"), &k)?,
+            };
             self.line(&format!("for (int64_t {k} = {s}; {k} < {e}; {k}++) {{"));
             self.indent += 1;
             self.line(&format!(
