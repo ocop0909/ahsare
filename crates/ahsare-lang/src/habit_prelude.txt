@@ -508,6 +508,9 @@ fn __py_extend(xs, ys):
 
 fn __py_ior(a, b):
     if type(a) == "Map" and type(b) == "Map":
+        if __py_what(a) == "set" and (__py_what(b) == "set" or __py_what(b) == "frozenset"):
+            a.__merge(b)
+            return a
         for k, v in b:
             a[k] = v
         return a

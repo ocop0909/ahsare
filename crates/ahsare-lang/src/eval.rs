@@ -143,6 +143,15 @@ fn add_to_general(slot: &mut Value, rhs: Value) -> Result<(), LangError> {
 /// `slot op= rhs` for the other operators.
 #[inline]
 pub(crate) fn op_to(slot: &mut Value, op: BinOp, rhs: Value) -> Result<(), LangError> {
+    // Python's `s -= t` of two sets changes `s` itself (CPython's
+    // `set_difference_update`; docs/DESIGN_V136.md).
+    if let (BinOp::Sub, Value::Map(m), Value::Map(o)) = (op, &mut *slot, &rhs) {
+        if m.is_set() && o.is_set() && crate::dict::python_rules_running() {
+            let same = std::sync::Arc::ptr_eq(m, o);
+            crate::value::to_change(m).difference_update(o, same);
+            return Ok(());
+        }
+    }
     match number_op(op, slot, &rhs) {
         Some(updated) => *slot = updated,
         None => *slot = eval_arith(op.as_str(), slot.clone(), rhs)?,
