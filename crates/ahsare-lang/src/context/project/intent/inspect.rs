@@ -156,3 +156,18 @@ pub fn description(files: &Sources, id: &str) -> Result<Json, String> {
               "rule":guard,"affine":formula,"calls":calls,"isolated":pure(files,id).is_ok()}),
     )
 }
+
+/// A model supplies just a name and a nonnegative cutoff. Preserve both
+/// the checked operator and any Boolean guard from the current decision.
+pub fn cutoff(files: &Sources, id: &str) -> Result<Option<(String, String)>, String> {
+    let (path, name) = resolve_id(files, id)?;
+    let module = ProjectModule::load(&path, files, &mut (128 << 20))?;
+    let Some(test) = super::Decision::read(&module.program, module.own(&name)?) else {
+        return Ok(None);
+    };
+    let prefix = test.comparison.trim_end_matches(|c: char| c.is_ascii_digit());
+    if !matches!(prefix.strip_prefix(&test.field), Some("<" | "<=" | ">" | ">=")) {
+        return Ok(None);
+    }
+    Ok(Some((name, prefix.to_owned())))
+}

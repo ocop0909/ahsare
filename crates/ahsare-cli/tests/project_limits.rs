@@ -10,7 +10,11 @@ fn shared_project_limits_on_github_linux() {
     }
     let status = std::process::Command::new("python3")
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .args(["-B", "bench/edit/maintenance_verify.py", env!("CARGO_BIN_EXE_ahsare")])
+        .args([
+            "-B",
+            "bench/edit/maintenance_verify.py",
+            env!("CARGO_BIN_EXE_ahsare"),
+        ])
         .status()
         .unwrap();
     assert!(status.success());

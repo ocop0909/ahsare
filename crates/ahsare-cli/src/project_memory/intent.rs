@@ -108,6 +108,30 @@ impl Project {
             json!({"request":text,"revision":p.revision,"proofs":p.proofs,"edits":p.edits.len(),"strict":p.strict}),
         )
     }
+    fn mask(&self, answer: Option<&str>, save: bool) -> Result<Value> {
+        let mut targets = BTreeMap::new();
+        for id in ids(&self.files)? {
+            if let Some((name, prefix)) = intent::cutoff(&self.files, &id).map_err(CliError::Diagnostic)? {
+                if targets.insert(name, (id, prefix)).is_some() {
+                    return Err(err("E_AMBIGUOUS function name"));
+                }
+            }
+        }
+        if targets.is_empty() {
+            return Err(err("E_NO_CANDIDATE"));
+        }
+        let Some(answer) = answer else {
+            let names = targets.keys().map(|name| json!(name).to_string()).collect::<Vec<_>>().join(" | ");
+            return Ok(json!({"grammar":format!("root ::= ({names}) \"=\" [0-9]{{1,9}}")}));
+        };
+        let (name, number) = answer.split_once('=').ok_or_else(|| err("E_CHOICE"))?;
+        if number.is_empty() || number.len() > 9 || !number.bytes().all(|c| c.is_ascii_digit()) {
+            return Err(err("E_CHOICE"));
+        }
+        let (id, prefix) = targets.get(name).ok_or_else(|| err("E_CHOICE"))?;
+        self.proposal(&format!("goal @id:{id} {prefix}{number}"), save)
+    }
+
     fn solve(&self, query: &str, want: &str, save: bool) -> Result<Value> {
         if want.contains(char::is_whitespace) || want.len() > 2048 {
             return Err(err("E_GOAL"));
@@ -144,32 +168,49 @@ impl Project {
 
     // Synthesize the common endpoint interpretations and filter them through
     // the same verifier, private cases and never checks as change --apply.
-    fn suggest(&self, query:&str, field:&str, bounds:&str, value:&str) -> Result<Value> {
-        if !valid_id(field) || value.len()>256 || value.contains(char::is_whitespace) || value.contains('|'){
+    fn suggest(&self, query: &str, field: &str, bounds: &str, value: &str) -> Result<Value> {
+        if !valid_id(field)
+            || value.len() > 256
+            || value.contains(char::is_whitespace)
+            || value.contains('|')
+        {
             return Err(err("E_REGION"));
         }
-        let id=find(&self.files,query)?;
-        let (a,b)=bounds.split_once("..").ok_or_else(||err("E_BOUNDS"))?;
-        let a=a.parse::<i64>().map_err(|_|err("E_BOUNDS"))?;
-        let b=b.parse::<i64>().map_err(|_|err("E_BOUNDS"))?;
-        if a>=b{return Err(err("E_BOUNDS"));}
-        let mut spans=BTreeSet::from([format!("{{{a},{b}}}")]);
-        for lo in [a,a+1]{
-            for hi in [b-1,b]{
-                if lo<=hi{spans.insert(format!("{lo}..{hi}"));}
+        let id = find(&self.files, query)?;
+        let (a, b) = bounds.split_once("..").ok_or_else(|| err("E_BOUNDS"))?;
+        let a = a.parse::<i64>().map_err(|_| err("E_BOUNDS"))?;
+        let b = b.parse::<i64>().map_err(|_| err("E_BOUNDS"))?;
+        if a >= b {
+            return Err(err("E_BOUNDS"));
+        }
+        let mut spans = BTreeSet::from([format!("{{{a},{b}}}")]);
+        for lo in [a, a + 1] {
+            for hi in [b - 1, b] {
+                if lo <= hi {
+                    spans.insert(format!("{lo}..{hi}"));
+                }
             }
         }
-        let mut menu=Vec::new();
-        let mut tables=Vec::<intent::Table>::new();
+        let mut menu = Vec::new();
+        let mut tables = Vec::<intent::Table>::new();
         for span in spans {
-            let text=format!("change @id:{id} {field}={span}=>{value}");
-            let Ok((_,next))=self.check(&text) else {continue;};
-            let table=intent::snapshot(&next,&id).map_err(CliError::Diagnostic)?;
-            if tables.iter().any(|t|t.compare(&table,false).is_ok_and(|rows|rows.is_empty())){continue;}
+            let text = format!("change @id:{id} {field}={span}=>{value}");
+            let Ok((_, next)) = self.check(&text) else {
+                continue;
+            };
+            let table = intent::snapshot(&next, &id).map_err(CliError::Diagnostic)?;
+            if tables
+                .iter()
+                .any(|t| t.compare(&table, false).is_ok_and(|rows| rows.is_empty()))
+            {
+                continue;
+            }
             tables.push(table);
             menu.push(text);
         }
-        if menu.is_empty(){return Err(err("E_NO_CANDIDATE"));}
+        if menu.is_empty() {
+            return Err(err("E_NO_CANDIDATE"));
+        }
         Ok(json!({"type":"string","enum":menu}))
     }
 
@@ -308,7 +349,7 @@ pub fn command(args: &[String]) -> Result<()> {
             s => words.push(s),
         }
     }
-    if save && !matches!(words.first(), Some(&"solve" | &"join")) {
+    if save && !matches!(words.first(), Some(&"solve" | &"join" | &"pick")) {
         return Err(err("E_ARGS save"));
     }
     let p = Project {
@@ -318,6 +359,8 @@ pub fn command(args: &[String]) -> Result<()> {
     };
     let files = &p.files;
     let out = match words.as_slice() {
+        ["mask"]=>p.mask(None,false)?,
+        ["pick",answer]=>p.mask(Some(answer),save)?,
         ["find", query] => json!({"target":format!("@id:{}",find(files,query)?)}),
         ["solve", query, want] => p.solve(query, want, save)?,
         ["suggest",query,field,bounds,value]=>p.suggest(query,field,bounds,value)?,
@@ -362,7 +405,7 @@ pub fn command(args: &[String]) -> Result<()> {
         ["complete", path, tail @ ..] if !strict => complete::batch(&p, &read(path)?, tail)?,
         ["library", target, label] if !strict => complete::store(&p, target, label)?,
         _ => return Err(err(
-            "E_ARGS intent find|solve|suggest|join|shrink|risk|contrast|shadow|run|manual|complete|library",
+            "E_ARGS intent find|mask|pick|solve|suggest|join|shrink|risk|contrast|shadow|run|manual|complete|library",
         )),
     };
     println!("{out}");

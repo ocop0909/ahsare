@@ -1,126 +1,226 @@
 use super::*;
 
-fn output(s:&Shop,args:&[&str])->Value{
+fn output(s: &Shop, args: &[&str]) -> Value {
     serde_json::from_str(&s.ok(args)).unwrap()
 }
 
 #[test]
-fn isolated_points_have_a_distinguishing_input(){
-    let s=Shop::new();
+fn isolated_points_have_a_distinguishing_input() {
+    let s = Shop::new();
     s.put("flags.ahs","# @id Build\nfn allow_build(x: Int) -> Bool:\n    return true\n# @id Test\nfn allow_test(x: Int) -> Bool:\n    return x >= 5\n");
-    s.fail(&["intent","find","allow"],"E_AMBIGUOUS");
-    assert_eq!(output(&s,&["intent","find","allow build"])["target"],"@id:Build");
-    let menu=output(&s,&["intent","suggest","allow build","x","3..7","false"]);
-    assert_eq!(menu["enum"].as_array().unwrap().len(),5);
-    let reply=output(&s,&["intent","solve","allow_build","x=3,7=>false"]);
-    assert_eq!(reply["choices"].as_array().unwrap().len(),2);
-    assert_eq!(reply["distinguish"]["input"],"x=4");
-    s.fail(&["intent","solve","allow_build","x=3,7=>false","--save"],"E_AMBIGUOUS");
-    s.fail(&["change","@id:Build","x={3,3}=>false"],"E_POINTS");
-    let choice=output(&s,&["intent","solve","allow_build","x={7,3}=>false","--save"]);
-    s.ok(&["change","--apply",choice["revision"].as_str().unwrap()]);
-    for n in 2..=8{
-        assert_eq!(output(&s,&["intent","run","@id:Build",&format!("x={n}")]),n!=3&&n!=7);
+    s.fail(&["intent", "find", "allow"], "E_AMBIGUOUS");
+    assert_eq!(
+        output(&s, &["intent", "find", "allow build"])["target"],
+        "@id:Build"
+    );
+    let menu = output(
+        &s,
+        &["intent", "suggest", "allow build", "x", "3..7", "false"],
+    );
+    assert_eq!(menu["enum"].as_array().unwrap().len(), 5);
+    let reply = output(&s, &["intent", "solve", "allow_build", "x=3,7=>false"]);
+    assert_eq!(reply["choices"].as_array().unwrap().len(), 2);
+    assert_eq!(reply["distinguish"]["input"], "x=4");
+    s.fail(
+        &["intent", "solve", "allow_build", "x=3,7=>false", "--save"],
+        "E_AMBIGUOUS",
+    );
+    s.fail(&["change", "@id:Build", "x={3,3}=>false"], "E_POINTS");
+    let choice = output(
+        &s,
+        &["intent", "solve", "allow_build", "x={7,3}=>false", "--save"],
+    );
+    s.ok(&["change", "--apply", choice["revision"].as_str().unwrap()]);
+    for n in 2..=8 {
+        assert_eq!(
+            output(&s, &["intent", "run", "@id:Build", &format!("x={n}")]),
+            n != 3 && n != 7
+        );
     }
-    let diff=output(&s,&["intent","contrast","@id:Build","@id:Test"]);
-    assert_eq!(diff["input"],"x=0");
+    let diff = output(&s, &["intent", "contrast", "@id:Build", "@id:Test"]);
+    assert_eq!(diff["input"], "x=0");
     s.ok(&["undo"]);
 }
 
 #[test]
-fn pure_gate_and_isolated_shadow_ignore_top_level_code(){
-    let s=Shop::new();
+fn pure_gate_and_isolated_shadow_ignore_top_level_code() {
+    let s = Shop::new();
     s.put("main.ahs",&(s.read("main.ahs")+"# @id V\nfn vip(n: Int) -> Bool:\n    return ship(true,n)\n# @id W\nfn noisy(n: Int) -> Bool:\n    print(n)\n    return n >= 3\nprint(123456)\n"));
-    s.put("edit","goal @id:S n>=300\npure @id:V required");
-    let shadow=output(&s,&["intent","shadow","edit","@id:V","n=299","n=300","n=500"]);
-    assert_eq!(shadow[1],json!({"input":"n=300","before":false,"after":true,"changed":true}));
-    assert_eq!(shadow[0]["changed"],false);
-    assert_eq!(shadow[2]["changed"],false);
+    s.put("edit", "goal @id:S n>=300\npure @id:V required");
+    let shadow = output(
+        &s,
+        &[
+            "intent", "shadow", "edit", "@id:V", "n=299", "n=300", "n=500",
+        ],
+    );
+    assert_eq!(
+        shadow[1],
+        json!({"input":"n=300","before":false,"after":true,"changed":true})
+    );
+    assert_eq!(shadow[0]["changed"], false);
+    assert_eq!(shadow[2]["changed"], false);
     assert!(s.read("main.ahs").contains(">= 500"));
-    let risk=output(&s,&["intent","risk","edit"]);
-    assert_eq!(risk["changed_callers"],json!(["main.ahs:vip"]));
-    assert_eq!(risk["score"],25);
-    s.fail(&["intent","run","@id:W","n=4"],"E_EFFECT");
-    s.put("edit","goal @id:S n>=300\npure @id:W required");
-    s.fail(&["change","edit"],"E_EFFECT");
-    let manual=output(&s,&["intent","manual","ship"]);
-    assert_eq!(manual["functions"][0]["rule"],"p&n>=500");
-    assert_eq!(manual["never"].as_array().unwrap().len(),2);
+    let risk = output(&s, &["intent", "risk", "edit"]);
+    assert_eq!(risk["changed_callers"], json!(["main.ahs:vip"]));
+    assert_eq!(risk["score"], 25);
+    s.fail(&["intent", "run", "@id:W", "n=4"], "E_EFFECT");
+    s.put("edit", "goal @id:S n>=300\npure @id:W required");
+    s.fail(&["change", "edit"], "E_EFFECT");
+    let manual = output(&s, &["intent", "manual", "ship"]);
+    assert_eq!(manual["functions"][0]["rule"], "p&n>=500");
+    assert_eq!(manual["never"].as_array().unwrap().len(), 2);
 }
 
 #[test]
-fn bounded_formula_and_failure_reduction(){
-    let s=Shop::new();
-    s.put("fee.ahs","# @id F\nfn fee(x: Int) -> Int:\n    return x * 2\n");
-    s.put("edit","formula @id:F 3,2@-10..10\ngoal @id:S n>=300");
-    let p=output(&s,&["change","edit","--json"]);
-    assert_eq!(p["edits"][0]["kind"],"bounded_formula");
-    assert_eq!(output(&s,&["intent","risk","edit"])["unverified"],json!(["fee.ahs:fee"]));
-    s.put("edit","goal @id:S n>=300\nformula @id:F 3,2@0..9223372036854775807");
-    s.fail(&["change","edit"],"E_OVERFLOW");
-    assert_eq!(output(&s,&["intent","shrink","edit"])["request"],"formula @id:F 3,2@0..9223372036854775807");
-    s.put("edit","formula @id:F 1,1@0..9223372036854775807");
-    s.fail(&["change","edit"],"E_OVERFLOW");
+fn bounded_formula_and_failure_reduction() {
+    let s = Shop::new();
+    s.put(
+        "fee.ahs",
+        "# @id F\nfn fee(x: Int) -> Int:\n    return x * 2\n",
+    );
+    s.put("edit", "formula @id:F 3,2@-10..10\ngoal @id:S n>=300");
+    let p = output(&s, &["change", "edit", "--json"]);
+    assert_eq!(p["edits"][0]["kind"], "bounded_formula");
+    assert_eq!(
+        output(&s, &["intent", "risk", "edit"])["unverified"],
+        json!(["fee.ahs:fee"])
+    );
+    s.put(
+        "edit",
+        "goal @id:S n>=300\nformula @id:F 3,2@0..9223372036854775807",
+    );
+    s.fail(&["change", "edit"], "E_OVERFLOW");
+    assert_eq!(
+        output(&s, &["intent", "shrink", "edit"])["request"],
+        "formula @id:F 3,2@0..9223372036854775807"
+    );
+    s.put("edit", "formula @id:F 1,1@0..9223372036854775807");
+    s.fail(&["change", "edit"], "E_OVERFLOW");
 }
 
 #[test]
-fn overlapping_agent_edits_merge_or_expose_a_conflict(){
-    let s=Shop::new();
-    s.put("fee.ahs","# @id F\nfn fee(x: Int) -> Int:\n    return 0\n");
-    s.put("blue","change @id:F x=2..5=>1");
-    s.put("red","change @id:F x=4..7=>1");
-    let merge=output(&s,&["intent","join","red","blue","--save"]);
-    assert_eq!(merge["request"],"change @id:F x=2..7=>1");
-    s.put("red","change @id:F x=4..7=>2");
-    s.fail(&["intent","join","blue","red"],"E_CONFLICT @id:F x=4");
-    s.ok(&["change","--apply",merge["revision"].as_str().unwrap()]);
-    assert_eq!(output(&s,&["intent","run","fee","x=5"]),1);
+fn overlapping_agent_edits_merge_or_expose_a_conflict() {
+    let s = Shop::new();
+    s.put("fee.ahs", "# @id F\nfn fee(x: Int) -> Int:\n    return 0\n");
+    s.put("blue", "change @id:F x=2..5=>1");
+    s.put("red", "change @id:F x=4..7=>1");
+    let merge = output(&s, &["intent", "join", "red", "blue", "--save"]);
+    assert_eq!(merge["request"], "change @id:F x=2..7=>1");
+    s.put("red", "change @id:F x=4..7=>2");
+    s.fail(&["intent", "join", "blue", "red"], "E_CONFLICT @id:F x=4");
+    s.ok(&["change", "--apply", merge["revision"].as_str().unwrap()]);
+    assert_eq!(output(&s, &["intent", "run", "fee", "x=5"]), 1);
 }
 
 #[test]
-fn complete_two_drafts_as_one_checked_transaction(){
-    let s=Shop::new();
-    s.ok(&["intent","library","ship","shipping"]);
-    s.fail(&["intent","library","ship","shipping"],"E_EXISTS");
+fn complete_two_drafts_as_one_checked_transaction() {
+    let s = Shop::new();
+    s.ok(&["intent", "library", "ship", "shipping"]);
+    s.fail(&["intent", "library", "ship", "shipping"], "E_EXISTS");
     let drafts="# @id A\nfn discount(p: Bool, n: Int) -> Bool:\n    return ?\n# @id B\nfn allowed(n: Int) -> Bool:\n    return ?\n";
-    s.put("new.ahs",drafts);
-    s.put("requests","@id:A use shipping\n@id:B infer n;9=>false;11=>true");
-    s.fail(&["intent","complete","requests"],"E_AMBIGUOUS");
-    assert_eq!(s.read("new.ahs"),drafts);
-    s.put("requests","@id:A use shipping\n@id:B infer n;9=>false;10=>true");
-    let p=output(&s,&["intent","complete","requests"]);
-    assert_eq!(p["equivalent"],1);
-    let rev=p["revision"].as_str().unwrap();
-    s.put("requests","@id:A use shipping\n@id:B infer n;7=>false;8=>true");
-    s.fail(&["intent","complete","requests","--apply",rev],"E_STALE");
-    s.put("requests","@id:A use shipping\n@id:B infer n;9=>false;10=>true");
-    s.ok(&["intent","complete","requests","--apply",rev]);
+    s.put("new.ahs", drafts);
+    s.put(
+        "requests",
+        "@id:A use shipping\n@id:B infer n;9=>false;11=>true",
+    );
+    s.fail(&["intent", "complete", "requests"], "E_AMBIGUOUS");
+    assert_eq!(s.read("new.ahs"), drafts);
+    s.put(
+        "requests",
+        "@id:A use shipping\n@id:B infer n;9=>false;10=>true",
+    );
+    let p = output(&s, &["intent", "complete", "requests"]);
+    assert_eq!(p["equivalent"], 1);
+    let rev = p["revision"].as_str().unwrap();
+    s.put(
+        "requests",
+        "@id:A use shipping\n@id:B infer n;7=>false;8=>true",
+    );
+    s.fail(
+        &["intent", "complete", "requests", "--apply", rev],
+        "E_STALE",
+    );
+    s.put(
+        "requests",
+        "@id:A use shipping\n@id:B infer n;9=>false;10=>true",
+    );
+    s.ok(&["intent", "complete", "requests", "--apply", rev]);
     assert!(!s.read("new.ahs").contains('?'));
-    assert_eq!(output(&s,&["intent","contrast","@id:A","@id:S"]),Value::Null);
+    assert_eq!(
+        output(&s, &["intent", "contrast", "@id:A", "@id:S"]),
+        Value::Null
+    );
     s.ok(&["undo"]);
-    assert_eq!(s.read("new.ahs"),drafts);
+    assert_eq!(s.read("new.ahs"), drafts);
 }
 
 #[test]
 fn rust_counts_ordinary_text_with_embedded_vocabularies() {
-    let s=Shop::new();
-    for (encoding,n) in [("cl100k_base",11),("o200k_base",9)] {
-        let p=s.run(&["tokens",encoding],"Merhaba Ahsare! 🌍\n");
-        assert!(p.status.success(),"{p:?}");
-        assert_eq!(String::from_utf8(p.stdout).unwrap().trim(),n.to_string());
+    let s = Shop::new();
+    for (encoding, n) in [("cl100k_base", 11), ("o200k_base", 9)] {
+        let p = s.run(&["tokens", encoding], "Merhaba Ahsare! 🌍\n");
+        assert!(p.status.success(), "{p:?}");
+        assert_eq!(String::from_utf8(p.stdout).unwrap().trim(), n.to_string());
     }
-    s.fail(&["tokens","unknown"],"E_TOKENIZER");
+    s.fail(&["tokens", "unknown"], "E_TOKENIZER");
 }
 
 #[test]
 fn sync_expires_unrelated_records_and_preserves_exclusions() {
-    let s=Shop::new();
-    s.put("other.ahs","# @id A\nfn enabled(x: Int) -> Bool:\n    return x >= 5\n");
-    let start=output(&s,&["agent","sync","job","@id:S","--encoding","bytes"]);
-    let key=start["ref"].as_str().unwrap();
+    let s = Shop::new();
+    s.put(
+        "other.ahs",
+        "# @id A\nfn enabled(x: Int) -> Bool:\n    return x >= 5\n",
+    );
+    let start = output(
+        &s,
+        &["agent", "sync", "job", "@id:S", "--encoding", "bytes"],
+    );
+    let key = start["ref"].as_str().unwrap();
     assert!(start["reset"].to_string().contains("never"));
-    let patch=output(&s,&["agent","sync","job","@id:A","--encoding","bytes","--known",key]);
-    assert_eq!(patch["remove"].as_array().unwrap().len(),start["reset"].as_array().unwrap().len());
+    let patch = output(
+        &s,
+        &[
+            "agent",
+            "sync",
+            "job",
+            "@id:A",
+            "--encoding",
+            "bytes",
+            "--known",
+            key,
+        ],
+    );
+    assert_eq!(
+        patch["remove"].as_array().unwrap().len(),
+        start["reset"].as_array().unwrap().len()
+    );
     assert!(patch["insert"].to_string().contains("enabled"));
-    s.fail(&["agent","sync","job","@id:S","--encoding","bytes","--known",key],"E_STALE");
+    s.fail(
+        &[
+            "agent",
+            "sync",
+            "job",
+            "@id:S",
+            "--encoding",
+            "bytes",
+            "--known",
+            key,
+        ],
+        "E_STALE",
+    );
+}
+
+#[test]
+fn mask_limits_names_and_pick_rechecks_policy() {
+    let s = Shop::new();
+    let menu = output(&s, &["intent", "mask"]);
+    assert_eq!(menu["grammar"], r#"root ::= ("ship") "=" [0-9]{1,9}"#);
+    s.fail(&["intent", "pick", "integer=300"], "E_CHOICE");
+    s.fail(&["intent", "pick", "ship=3\n00"], "E_CHOICE");
+    s.fail(&["intent", "pick", "ship=100"], "E_NEVER");
+    let edit = output(&s, &["intent", "pick", "ship=300", "--save"]);
+    assert_eq!(edit["request"], "goal @id:S n>=300");
+    s.ok(&["change", "--apply", edit["revision"].as_str().unwrap()]);
+    assert!(s.read("main.ahs").contains("p and n >= 300"));
 }
