@@ -256,6 +256,8 @@ struct Emitter<'p> {
     /// For each function `par::aot_rewrite` made, the script names it reads besides its
     /// parameters.
     par_reads: HashMap<String, Vec<String>>,
+    /// The `__par_loop_N` whose element is a value of the pairs the loop walks.
+    par_values: HashMap<String, crate::par::ValuesFrom>,
     /// For each loop function `par::aot_rewrite` made, the call it stands for.
     par_calls: HashMap<String, Expr>,
     /// The C of this pass's parallel comprehensions: a context type and a function each.
@@ -523,6 +525,7 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         program: rewritten,
         reads: par_reads,
         calls: par_calls,
+        values: par_values,
     } = crate::par::aot_rewrite(program);
     let program = &rewritten;
     if !program.views.is_empty() || !program.routes.is_empty() {
@@ -578,6 +581,7 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         cur_fn: None,
         calm: false,
         par_reads,
+        par_values,
         par_calls,
         par_fns: String::new(),
         par_sites: 0,
@@ -2119,13 +2123,38 @@ impl<'p> Emitter<'p> {
             if let Some(frame) = self.frames.last_mut() {
                 frame.owned.push(it.clone());
             }
+            // `for k, v in m.items()` whose call works on `v`: the map's values, listed
+            // beside its keys in the same order (docs/DESIGN_V128.md).
+            let vals = match find_par_loop(body).and_then(|(n, _)| self.par_values.get(n)) {
+                Some(&from) => {
+                    let vals = self.fresh("vals");
+                    self.line(&format!("AV {vals} = ahs_unit();"));
+                    self.root(&vals);
+                    if let Some(frame) = self.frames.last_mut() {
+                        frame.owned.push(vals.clone());
+                    }
+                    Some((vals, from))
+                }
+                None => None,
+            };
             self.open();
             let v = self.emit_expr(iter)?;
             self.line(&format!("{it} = ahs_iter({v});"));
+            match &vals {
+                Some((vals, crate::par::ValuesFrom::Map)) => self.line(&format!(
+                    "{vals} = {v}.tag == AT_MAP ? ahs_m_values({v}) : ahs_list_new(0);"
+                )),
+                Some((vals, crate::par::ValuesFrom::PairSecond)) => {
+                    self.line(&format!("{vals} = ahs_par_seconds({it});"))
+                }
+                None => {}
+            }
+            let vals = vals.map(|(v, _)| v);
             self.close();
             let k = self.fresh("k");
+            let elems = vals.as_deref().unwrap_or(&it);
             let ahead =
-                self.par_loop_setup(body, ParElems::List(&it), &format!("{it}.u.l->len"), &k)?;
+                self.par_loop_setup(body, ParElems::List(elems), &format!("{elems}.u.l->len"), &k)?;
             self.line(&format!(
                 "for (size_t {k} = 0; {k} < {it}.u.l->len; {k}++) {{"
             ));
