@@ -821,25 +821,42 @@ pub(crate) fn declare_classes(
                 let this = "__py_self";
                 let mut args = vec![var(this, line)];
                 args.extend(init.sig.params.iter().map(|p| var(p, line)));
-                let body = vec![
-                    Stmt::Assign {
-                        name: this.to_string(),
-                        value: Expr::ModelInit {
+                // An `__init__` that only sets fields from its arguments: the record made
+                // with those fields at once (docs/DESIGN_V168.md).
+                let made_at_once = program
+                    .functions
+                    .iter()
+                    .find(|f| f.name == init.function)
+                    .and_then(fields_set_at_once);
+                let body = match made_at_once {
+                    Some(fields) => vec![Stmt::Return {
+                        value: Some(Expr::ModelInit {
                             name: class.name.clone(),
-                            fields: Vec::new(),
+                            fields,
+                            line,
+                        }),
+                        line,
+                    }],
+                    None => vec![
+                        Stmt::Assign {
+                            name: this.to_string(),
+                            value: Expr::ModelInit {
+                                name: class.name.clone(),
+                                fields: Vec::new(),
+                                line,
+                            },
                             line,
                         },
-                        line,
-                    },
-                    Stmt::Expr {
-                        expr: call(&init.function, args, line),
-                        line,
-                    },
-                    Stmt::Return {
-                        value: Some(var(this, line)),
-                        line,
-                    },
-                ];
+                        Stmt::Expr {
+                            expr: call(&init.function, args, line),
+                            line,
+                        },
+                        Stmt::Return {
+                            value: Some(var(this, line)),
+                            line,
+                        },
+                    ],
+                };
                 program.functions.push(function(
                     format!("__py_new_{}", class.name),
                     init.sig.params.iter().map(|p| param(p)).collect(),
@@ -990,6 +1007,42 @@ fn enum_members(class: ClassDecl, out: &mut Classes) -> Result<(), LangError> {
     }
     out.enums.insert(class.name, all);
     Ok(())
+}
+
+/// The fields an `__init__` sets, in its order, when its body is only `self.f = value` lines
+/// (and a text of its own at the top) with every field set once and no value naming `self`:
+/// a record made with them gives the same object. `None` for any other `__init__`.
+fn fields_set_at_once(init: &FnDecl) -> Option<Vec<(String, Expr)>> {
+    let this = init.params.first()?.name.as_str();
+    let mut fields: Vec<(String, Expr)> = Vec::new();
+    for (n, s) in init.body.iter().enumerate() {
+        match s {
+            Stmt::Expr {
+                expr: Expr::StrLit(..),
+                ..
+            } if n == 0 => {}
+            Stmt::FieldAssign {
+                target: Expr::Var(t, _),
+                field,
+                op: None,
+                value,
+                ..
+            } if t == this && !fields.iter().any(|(f, _)| f == field) => {
+                let mut names_self = false;
+                crate::desugar::walk_expr(&mut value.clone(), &mut |e| {
+                    if matches!(e, Expr::Var(v, _) if v == this) {
+                        names_self = true;
+                    }
+                });
+                if names_self {
+                    return None;
+                }
+                fields.push((field.clone(), value.clone()));
+            }
+            _ => return None,
+        }
+    }
+    Some(fields)
 }
 
 /// An error class with an `__init__`: a function with its parameters that gives the message
