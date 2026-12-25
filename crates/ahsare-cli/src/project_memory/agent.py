@@ -12,7 +12,7 @@ import sys
 
 BINARY, STATE, *ARGS = sys.argv[1:]
 MODES = ("dna", "context", "note", "failed", "history", "handoff", "resume", "forget",
-         "cost", "preview", "repair", "ask", "grammar", "merge")
+         "cost", "meter", "preview", "repair", "ask", "grammar", "merge")
 parser = argparse.ArgumentParser(prog="ahsare agent", allow_abbrev=False)
 parser.add_argument("mode", choices=MODES)
 parser.add_argument("items", nargs="*")
@@ -21,7 +21,9 @@ parser.add_argument("--encoding", choices=["cl100k_base", "o200k_base", "bytes"]
 parser.add_argument("--known")
 parser.add_argument("--strict", action="store_true")
 parser.add_argument("--gbnf", action="store_true")
-opt = parser.parse_intermixed_args(ARGS)
+split = ARGS.index("--") if "--" in ARGS else len(ARGS)
+opt = parser.parse_intermixed_args(ARGS[:split])
+forward = ARGS[split+1:]
 mode, items = opt.mode, opt.items
 os.umask(0o077)
 
@@ -96,7 +98,8 @@ def remember_cost(ok, reply):
     db.execute("""INSERT INTO traffic VALUES (?,?,?,1,?,?)
                   ON CONFLICT(mode,unit,failed) DO UPDATE SET calls=calls+1,
                   sent=sent+excluded.sent,received=received+excluded.received""",
-               (mode, unit, int(not ok), size(request), size(reply+"\n")))
+               (mode if mode != "meter" or not forward or not ok else "meter/"+forward[0],
+                unit, int(not ok), size(request), size(reply+"\n")))
     db.commit()
 
 
@@ -177,8 +180,17 @@ def context():
     def line(loc):
         return dump({"id":names.get(loc), "path":loc[0], "interface":nodes[loc]["signature"]})
     mandatory = [line(first)]
-    if target:
-        mandatory += [dump({"never":r}) for r in dna["rules"] if r["id"] == target[4:]]
+    protected = {first}
+    frontier = [first]
+    while frontier:
+        for parent in incoming.get(frontier.pop(), []):
+            if parent not in protected:
+                protected.add(parent)
+                frontier.append(parent)
+    for rule in dna["rules"]:
+        owner = dna["ids"].get(rule["id"])
+        if owner is None or tuple(owner) in protected:
+            mandatory.append(dump({"never":rule}))
     optional = [dump(n) for n in history(target)] if target else []
     # Keep direct dependencies before callers. Nearby keyword hits break ties.
     def priority(loc):
@@ -369,7 +381,15 @@ def ask():
 
 def execute():
     global dna, nodes, names, incoming
+    require(not forward or mode == "meter")
     require(opt.tokens is None or 1 <= opt.tokens <= 65536, "E_BUDGET")
+    if mode == "meter":
+        require(not opt.strict and not opt.gbnf and opt.known is None)
+        require(not items and forward and forward[0] in
+                ("context", "look", "never", "choices", "compare", "delta", "fill", "change"))
+        require(not any(word in forward for word in
+                    ("--apply", "--remember", "--save", "--forget", "--show", "-")), "E_READ_ONLY")
+        return tool(*forward)
     require(not opt.gbnf or mode == "grammar")
     require(opt.known is None or mode == "context")
     require(not opt.strict or mode in ("preview", "repair", "grammar", "ask", "merge"))

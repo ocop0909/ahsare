@@ -1,0 +1,103 @@
+"""Paired, deterministic constrained decoding trial with a local llama.cpp server.
+
+Only synthetic prompts reach the loopback server. Model text is compared with a
+checked set of requests. It is never executed, evaluated or passed to a shell.
+"""
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import random
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+SOURCE = """# @id SHIP
+fn free(premium: Bool, total: Int) -> Bool:
+    return premium and total >= 500
+# @id FEE
+fn fee(total: Int) -> Int:
+    return 20
+# @id LABEL
+fn label(total: Int) -> Str:
+    return "standard"
+"""
+SERVER = "http://127.0.0.1:19473/completion"
+
+
+def tasks():
+    rng = random.Random(117)
+    labels = ["silver", "gold", "priority", "express", "rapid", "economy"]
+    for i in range(10):
+        threshold = 250 + i*13
+        for kind in ("SHIP", "FEE", "LABEL"):
+            if kind == "SHIP":
+                options = [f"premium=true,total={threshold+d}..499=>true" for d in (0,-1,1,10)]
+                job = f"Premium orders now ship free starting at {threshold} inclusive. Previously 500."
+            elif kind == "FEE":
+                fee = 5+i
+                options = [f"total={threshold+d}..499=>{fee+x}" for d,x in [(0,0),(1,0),(0,1),(-1,-1)]]
+                job = f"Set the fee to {fee} for totals {threshold} through 499, inclusive."
+            else:
+                words = [labels[(i+k)%len(labels)] for k in range(3)]
+                options = [f'total={threshold+d}..499=>"{words[x]}"' for d,x in [(0,0),(0,1),(1,0),(-1,2)]]
+                job = f"Use the {words[0]} label for orders from {threshold} inclusive up to but excluding 500."
+            target = "@id:"+kind
+            expected = f"change {target} {options[0]}"
+            rng.shuffle(options)
+            yield kind+str(i), target, job, expected, options
+
+
+def complete(prompt, grammar):
+    data = dict(prompt=prompt, n_predict=48, temperature=0, seed=117,
+                cache_prompt=False, stop=["<|im_end|>", "\n"])
+    if grammar:
+        data["grammar"] = grammar
+    req = urllib.request.Request(SERVER, json.dumps(data).encode(), {"Content-Type":"application/json"})
+    with urllib.request.urlopen(req, timeout=180) as reply:
+        row = json.load(reply)
+    assert row["tokens_evaluated"] > 0 and row["tokens_predicted"] >= 0
+    return row["content"].strip(), row["tokens_evaluated"], row["tokens_predicted"]
+
+
+def run(binary, output):
+    totals = {"plain":Counter(), "grammar":Counter()}
+    with tempfile.TemporaryDirectory() as work, open(output, "x", encoding="utf-8") as log:
+        root = Path(work)/"app"
+        (root/".git").mkdir(parents=True)
+        (root/"rules.ahs").write_text(SOURCE, encoding="utf-8")
+        env = dict(os.environ, AHSARE_MEMORY_DIR=str(Path(work)/"memory"),
+                   AHSARE_UNDO_DIR=str(Path(work)/"undo"))
+        for i, (name, target, job, expected, options) in enumerate(tasks()):
+            def checked(*extra):
+                return subprocess.check_output(
+                    [binary, "agent", "grammar", target, *options, "--encoding","bytes", *extra],
+                    cwd=root, env=env, encoding="utf-8", timeout=60).strip()
+            candidates = json.loads(checked())["enum"]
+            grammar = checked("--gbnf")
+            assert expected in candidates and len(candidates) == 4
+            problem = (job+"\nChoose exactly one command from this list. Return only that line.\n"
+                       +"\n".join(candidates))
+            for arm in (("plain","grammar") if i%2 == 0 else ("grammar","plain")):
+                dialogue = "<|im_start|>system\nYou edit Ahsare rules.<|im_end|>\n<|im_start|>user\n"+problem
+                attempts = []
+                for _ in range(2):
+                    dialogue += "<|im_end|>\n<|im_start|>assistant\n"
+                    answer, sent, got = complete(dialogue, grammar if arm == "grammar" else "")
+                    valid, ok = answer in candidates, answer == expected
+                    attempts.append(dict(answer=answer, sent=sent, received=got, valid=valid, ok=ok))
+                    totals[arm].update(request=sent, reply=got, invalid=int(not valid), calls=1)
+                    if ok:
+                        break
+                    hint = "Check both the value and endpoints." if valid else "Copy one listed line exactly."
+                    dialogue += answer+"<|im_end|>\n<|im_start|>user\n"+hint
+                totals[arm].update(passed=int(ok), first=int(attempts[0]["ok"]), tasks=1)
+                print(json.dumps(dict(task=name, arm=arm, attempts=attempts)), file=log, flush=True)
+            print(name, json.dumps(totals), flush=True)
+    assert all(t["tasks"] == 30 for t in totals.values())
+    print(json.dumps(totals, sort_keys=True))
+
+
+if __name__ == "__main__":
+    run(Path(sys.argv[1]).resolve(), sys.argv[2])

@@ -90,7 +90,7 @@ pub fn print_help() {
     println!("  ahsare memory cases | test | forget CASE   List, replay or remove a saved regression case");
     println!("  ahsare memory impact @FN                  Show transitive callers across local imports");
     println!("  ahsare agent dna|context|note|failed|history|forget|handoff|resume|cost   Agent context and session memory");
-    println!("  ahsare agent preview|ask|repair|grammar|merge   Review checked change requests");
+    println!("  ahsare agent meter|preview|ask|repair|grammar|merge   Review checked change requests");
     println!("  ahsare change @id:ID REGION=>VALUE | FILE | -  [--strict] [--diff] [--json] [--bytes N] [--save | --apply REV]");
     println!("  ahsare change --show REV | --apply REV | --forget REV   Reuse a saved change request");
     println!("  ahsare never check|list|redundant [@id:ID] [--json] [--bytes N]   Inspect ahsare.never");
