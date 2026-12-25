@@ -358,6 +358,8 @@ fn key_eq(a: &str, b: &str) -> bool {
         || (a.len() == 19 || b.len() == 19) && int_form(a) && int_form(b) && a[..18] == b[..18]
         || a.as_bytes().starts_with(b"\0l")
             && b.as_bytes().starts_with(b"\0l")
+            && (crate::map_keys::first_form(a).is_some()
+                || crate::map_keys::first_form(b).is_some())
             && crate::map_keys::canonical(a) == crate::map_keys::canonical(b)
 }
 
