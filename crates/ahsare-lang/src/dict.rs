@@ -288,6 +288,9 @@ fn hash_of(key: &str) -> u64 {
     if let Some(n) = crate::map_keys::int_key(key) {
         return int_hash(n);
     }
+    if key.as_bytes().starts_with(b"\0l") {
+        return text_hash(&crate::map_keys::canonical(key));
+    }
     text_hash(key)
 }
 
@@ -338,12 +341,12 @@ fn int_shaped(key: &str) -> bool {
 }
 
 /// Whether a key is a whole number, or Python's `True`, `False` or a `Float` such as `2.0`
-/// kept as the number it equals with a letter after it (docs/DESIGN_V144.md): its hash is
+/// kept as the number it equals with a letter after it (docs/DESIGN_V144.md, V145): its hash is
 /// the number's, and it is the same key as the number.
 #[inline(always)]
 fn int_form(key: &str) -> bool {
     let b = key.as_bytes();
-    (b.len() == 18 || b.len() == 19 && matches!(b[18], b't' | b'g'))
+    (b.len() == 18 || b.len() == 19 && matches!(b[18], b't' | b'g' | b'm'))
         && b[0] == crate::map_keys::MARK as u8
         && b[1] == b'i'
 }
@@ -353,6 +356,9 @@ fn int_form(key: &str) -> bool {
 fn key_eq(a: &str, b: &str) -> bool {
     same_key(a, b)
         || (a.len() == 19 || b.len() == 19) && int_form(a) && int_form(b) && a[..18] == b[..18]
+        || a.as_bytes().starts_with(b"\0l")
+            && b.as_bytes().starts_with(b"\0l")
+            && crate::map_keys::canonical(a) == crate::map_keys::canonical(b)
 }
 
 /// [`hash_of`] of any key that is no whole number.
