@@ -1,38 +1,67 @@
-# Ahsare 0.4: `for k, v in pairs: f(k, v)` loops on every core
+# Ahsare 0.4: a whole-number key hashes as its number
 
-> **Türkçe özet:** Çağrısı hem anahtarı hem değeri okuyan `for k, v in sozluk.items(): sonuc.append(f(k, v))` döngüleri artık bütün çekirdeklerde, yorumlayıcıda da derlenen programlarda da.
-> - **Yapılan.** Yüz yirmi sekizinci ve yüz yirmi dokuzuncu turlardan beri çağrı yalnız değeri okuyorsa döngü dağıtılıyordu; anahtarı da okuyorsa tek çekirdekte kalıyordu. Artık çift bütün olarak döngünün öğesi sayılıyor: çağrı çiftin iki parçasından önceden hesaplanıyor, her çiftin bir kopyası saklanıyor, bir değer ancak döngünün o turdaki çifti hâlâ aynı iki değeri taşıyorsa alınıyor. Gövde ilerideki bir çifti değiştirirse o turda çağrı yeniden yapılıyor.
-> - **Ölçülen.** 4 çekirdekli makinede 3000 belgeyi adı ve metniyle puanlayan yeni ölçüm programı (`bench/parallel/kv_loop.py`): yorumlayıcıda 487 ms'den 189 ms'ye (Python 235 ms), derlenmiş halinde 68 ms'den 38 ms'ye.
-> - **Sınır.** Yalnız iki parçası da sayı, metin ya da mantık değeri olan çiftler önceden hesaplanıyor; parçası liste olan çiftler tek çekirdekte kalıyor.
+> **Türkçe özet:** Sözlük ve kümelerde sayı anahtarının karması artık sayının kendisinden hesaplanıyor ve geri çevrilebiliyor.
+> - Bir sayıyla arama yapılırken anahtar metni yazılmıyor; kümenin sırası bulunurken ya da `sorted`, `min`, `max` çalışırken rakam okunmuyor, sayı karmadan geri alınıyor.
+> - `memo_clear` 41 ms'den 22 ms'ye indi (Python 32), `dict_comp` 69 ms'den 49 ms'ye (Python 61), `int_keys` 53 ms'den 33 ms'ye (Python 80), `append_by_number` 26 ms'den 16 ms'ye (Python 42). Kümeler 201 ms'den 181 ms'ye indi; Python 84, yani hâlâ iki katı.
+> - Bir programın gördüğü hiçbir şey değişmedi: 800 rastgele sayı anahtarlı sözlük programı, 2.000 küme programı ve 1.400 genel program eski sürümle aynı çıktıyı veriyor.
 
 Not released yet: in `main` after 0.4.0-alpha.13.
 
 ## Why
 
-Rounds one hundred and twenty-eight and one hundred and twenty-nine spread `for k, v in d.items(): out.append(f(v))`: the call reads only the value, so the list of values is worked over. A call that reads both, `score(name, text)`, was refused, because `k` and `v` are set on every pass and the analysis counted the key as a name that changes.
+A map keeps its keys as texts (DESIGN_V30); a whole number is the 18-byte text `"\0i"` and
+sixteen hex digits (DESIGN_V114 writes it on the stack). Every search with a number wrote that
+text, hashed its 18 bytes and compared 18 bytes; every walk of a set of numbers (CPython's
+order, DESIGN_V71) and every `sorted`, `min` or `max` of one read the digits back. Memos,
+`{i: ..}` comprehensions and sets of numbers were the programs of `bench/pyspeed` still behind
+Python.
 
-## How
+## What changed
 
-The front end writes `for k, v in pairs:` over a list as
+- `dict.rs`: the hash of a whole-number key is `int_hash(n)`, the last steps of splitmix64.
+  Each step can be undone, so no two numbers share a hash and `int_of_hash` gives the number
+  back. `hash_of` of a text that is a whole-number key decodes it (eight digits at a time) and
+  hashes the number; any other text hashes as before.
+- `Dict::find_int(n)` probes with `int_hash(n)`: an entry whose hash is that and whose key is
+  shaped as a number is the one, since the hash settles the number. No key is written.
+  `get_int`, `get_int_mut` and `put_int` (which writes the key only when it is new) stand on it.
+- `Dict::int_at(at)` reads the number of entry `at` from its hash where the map keeps hashes.
+  `set_walk` and `int_keys_kept` (`sorted`, `min`, `max`, `sum`) use it.
+- The places that searched with a whole number now call these: `m[k]` (interpreter.rs),
+  `k in m` and `m.get(k, d)` (vm.rs), `m[k] = v` in the instruction list and in machine code,
+  `m[k].append(v)` (both), the place walk of `m[k] op= v` (eval.rs), `{k: v for ..}` and
+  `set(items)`.
 
-```text
-for __for_item in pairs:
-    k = __unpack(__for_item, 2)[0]
-    v = __unpack(__for_item, 2)[1]
-    ...
-```
+Where entries sit in the table changes; the order a program sees does not hang on hashes
+(insertion order for Python, key order for Ahsare, CPython's own hash for a set's walk).
 
-When the value-only form of round one hundred and twenty-eight finds nothing, `loop_fit` tries the pair whole: the loop variable is the element, the body after those two lines is the rest, and `k` and `v` are *derived* names (`LoopFit::derived`), which the call may read. The loop is marked `ValuesFrom::Pair`. The element functions get `k` and `v` replaced by their `__unpack` reads (`with_derived`), so a worker computes `score(__unpack(p, 2)[0], __unpack(p, 2)[1])` from the pair alone. A call that holds a comprehension is not taken.
+## Numbers
 
-Interpreter: `__par_pre` mode 3 takes a part only when every element in it is a pair of plain values (numbers, Bools, texts, `()`), copies each pair into a new list and works out ahead over the copies; `__par_ok` compares a pair part by part. The rest is round one hundred and twenty-nine's: the value is taken only while the loop's pair is the same as its copy.
+Release build, cloud machine, median of 9 runs (Python of 15), ms (`bench/pyspeed`, times in
+`dictmake.json`):
 
-Built programs: the loop's own list is worked over (no list of values beside it). `ahs_par_ready_pairs` refuses the whole loop when any element is not a pair of values a thread may read; `ahs_par_snap_pairs` copies the pairs a part was worked out from and `ahs_par_same_pair` compares a pair with its copy (texts by content, since the copy shares the text but a body may swap it for an equal one).
+| program | before | after | Python 3.13 |
+|---|---|---|---|
+| `memo_clear.py` | 40.8 | 22.0 | 32.4 |
+| `dict_comp.py` | 68.8 | 49.3 | 61.2 |
+| `int_keys.py` | 52.6 | 33.2 | 79.9 |
+| `append_by_number.py` | 26.3 | 16.0 | 42.0 |
+| `sets.py` | 201.1 | 180.6 | 84.4 |
 
-## Measurements
+The 390 programs of `bench/` print the same; six moved more than 8%, all faster (`keys.py`
+59.6 to 52.7 besides the five above).
 
-4-core cloud machine, clang 18, ms, five runs each: `bench/parallel/kv_loop.py` interpreter previous main 487 to 581, this build 189 to 228 (Python 235 to 263); built previous main 68 to 77, this build 38 to 43.
+## What is left
+
+Sets stay about twice Python's time: each member is still a text of 18 bytes and a value
+beside it, and its place in CPython's order is worked out by placing the members in a table.
 
 ## Checks
 
-- `v130_tests.rs`: a map's pairs appended and summed under an `if` on the key; a list of pairs whose later pairs the body changes part by part and whole; pairs that hold a list; an error in the middle: the interpreter prints what it prints with the analysis switched off, and a built program prints the same on four threads forced and on one.
-- 200 random programs (`gen6`: maps of numbers, texts and mixed values walked by `items()` or as a list of pairs held in a name; calls on the key and the value with and without an `if`; bodies that set values, pop keys, change or pop pairs and stop with errors): interpreter on one thread, forced on four and with defaults the same; interpreter against built program the same; built on one thread, four threads forced and the previous main the same.
+- 800 random programs of maps with whole-number keys (negative, past 2^62, next to `True`,
+  `1.0`, texts and tuples; `get`, `pop`, `del`, `setdefault`, `update`, comprehensions): the
+  same output and errors as before, as instructions and with machine code from the first pass.
+- 2,000 random programs of sets, 600 of `defaultdict` and `Counter`, 500 of `clear`, 1,400
+  others: the same output as before.
+- `dict.rs`: numbers come back from their hashes and are found by them in small and large maps.
+- `v130_tests.rs`, and the library tests.

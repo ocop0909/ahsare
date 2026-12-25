@@ -1,101 +1,52 @@
-//! Tests for docs/DESIGN_V130.md: a loop `for k, v in pairs:` whose call reads both the key
-//! and the value works the call out ahead on every core, with the pair whole as its element,
-//! in the interpreter and in built programs; a value is taken only while the loop's pair still
-//! holds what it was worked out from.
+//! Tests for docs/DESIGN_V130.md: a whole-number key hashes as its number, so a map is
+//! searched with a whole number and gives the number back from its hash, with no digits
+//! written or read. Nothing a program sees changes.
 
-use super::*;
-use crate::aot_dyn_tests::{assert_same_run_env, native_toolchain_ready};
-use std::sync::atomic::Ordering;
+use std::path::Path;
 
-fn python(src: &str) -> String {
-    format!("{src}{}\n", crate::lexer::PYTHON_RULES_LINE)
-}
+use crate::{source_for_path, AhsareInterpreter};
 
-fn run(src: &str) -> (Result<Vec<String>, String>, (usize, usize)) {
-    crate::interpreter::PAR_FORCE.store(true, Ordering::Relaxed);
-    let r = match AhsareInterpreter::from_source_keeping_output(src) {
-        Ok(interp) => Ok(interp.logs().to_vec()),
-        Err((e, logs)) => Err(format!("{logs:?}\n{e}")),
-    };
-    (r, crate::par::TAKEN.with(std::cell::Cell::get))
-}
-
-/// The same program with its functions refused by the analysis (`#PURE` becomes a `print`
-/// in a branch never taken), so nothing is worked out ahead.
-fn single(src: &str) -> Result<Vec<String>, String> {
-    let marked = src.replace("#PURE", "if len([]) > 1:\n        print(\"never\")");
-    match AhsareInterpreter::from_source_keeping_output(&marked) {
-        Ok(interp) => Ok(interp.logs().to_vec()),
-        Err((e, logs)) => Err(format!("{logs:?}\n{e}")),
-    }
-}
-
-fn same_both_ways(src: &str, taken: (usize, usize)) {
-    let src = python(src);
-    let (got, t) = run(&src);
-    assert_eq!(t, taken, "taken (comprehensions, loops)\n{src}");
-    assert_eq!(got, single(&src), "{src}");
-}
-
-fn dynamic_c(src: &str) -> String {
-    let tokens = crate::lexer::lex(src).unwrap();
-    let program = crate::parser::parse(&tokens).unwrap();
-    crate::checker::check_program(&program).unwrap();
-    crate::aot_dyn::emit_dynamic_c99(&program, "t.ahs").unwrap()
-}
-
-/// Every parallel site spread over four threads at once, whatever its size.
-const EAGER: &[(&str, &str)] = &[("AHSARE_PAR_EAGER", "1"), ("AHSARE_THREADS", "4")];
-
-const WORK: &str = "def work(a, b):\n    #PURE\n    s = len(str(a))\n    for k in range(30):\n        s = (s * 31 + len(str(b)) + k) % 1000003\n    return s\n";
-
-const PROGRAMS: &[&str] = &[
-    // A map's pairs; results appended, summed, and under an `if` on the key.
-    "d = {\"k\" + str(i): i * 7 for i in range(300)}\nout = []\nfor k, v in d.items():\n    out.append(work(k, v))\nt = 0\nfor k, v in d.items():\n    if len(k) > 3:\n        t += work(v, k)\nprint(len(out), sum(out), t)\n",
-    // A list of pairs held in a name whose pairs the body changes ahead of the loop, part by
-    // part and whole.
-    "rows = [[i, \"t\" * (i % 9)] for i in range(250)]\nres = []\nfor a, b in rows:\n    res.append(work(a, b))\n    if a + 2 < len(rows):\n        rows[a + 2][1] = \"zz\"\n    if a + 5 < len(rows) and a % 4 == 0:\n        rows[a + 5] = [a, \"q\"]\nprint(sum(res))\n",
-    // Pairs that hold a list are never worked out ahead; an error stops in order.
-    "ps = [[i, [i]] for i in range(100)]\nz = 0\nfor a, b in ps:\n    z += work(a, len(b))\nprint(z)\ndef half(a, b):\n    #PURE\n    return 100 // ((a + b) % 7)\nh = {i: i + 1 for i in range(200)}\ngot = []\ntry:\n    for k, v in h.items():\n        got.append(half(k, v))\nexcept ZeroDivisionError:\n    print(\"stopped after\", len(got))\n",
-];
-
-#[test]
-fn key_and_value_loops_in_the_interpreter_print_what_one_core_prints() {
-    same_both_ways(&format!("{WORK}{}", PROGRAMS[0]), (0, 2));
-    same_both_ways(&format!("{WORK}{}", PROGRAMS[1]), (0, 1));
-    let (got, _) = run(&python(&format!("{WORK}{}", PROGRAMS[2])));
-    assert_eq!(got, single(&python(&format!("{WORK}{}", PROGRAMS[2]))));
-}
-
-#[test]
-fn key_and_value_loops_on_every_core_print_what_one_core_prints() {
-    if !native_toolchain_ready() {
-        return;
-    }
-    for p in PROGRAMS {
-        let src = python(&format!("{WORK}{p}"));
-        assert_same_run_env(&src, EAGER);
-        assert_same_run_env(&src, &[("AHSARE_THREADS", "1")]);
+fn py(src: &str) -> Vec<String> {
+    let src = source_for_path(Path::new("t.py"), src.to_string());
+    match AhsareInterpreter::from_source(&src) {
+        Ok(i) => i.logs,
+        Err(e) => panic!("{e}\n{src}"),
     }
 }
 
 #[test]
-fn built_key_and_value_loops_work_over_the_pairs() {
-    let c = dynamic_c(&python(&format!("{WORK}{}", PROGRAMS[1])));
-    assert!(
-        c.contains("ahs_par_ready_pairs("),
-        "every pair checked plain"
-    );
-    assert!(
-        c.contains("ahs_par_snap_pairs("),
-        "the pairs worked from kept"
-    );
-    assert!(
-        c.contains("ahs_par_same_pair("),
-        "the loop's pair compared before a value is taken"
-    );
-    assert!(
-        !c.contains("ahs_par_seconds(it"),
-        "the pairs whole, not their seconds"
+fn maps_and_sets_of_whole_numbers_give_what_python_gives() {
+    let out = py(r#"d = {}
+for i in range(-300, 300):
+    d[i * 37 % 101] = d.get(i * 37 % 101, 0) + 1
+d[True] = "t"; d[2.0] = "two"; d[2 ** 62] = "big"; d[-2 ** 63] = "min"
+print(len(d), d[1], d[2], d[2 ** 62], -2 ** 63 in d, 3 in d, 1000 in d)
+print(list(d.items())[:5])
+m = {i: str(i) for i in range(0, 5000, 7)}
+print(len(m), m[4998 - 4998 % 7], sum(1 for k in range(5000) if k in m))
+del m[7]; m.pop(14)
+print(len(m), 7 in m, 14 in m, m.get(21))
+s = set(range(-20, 20, 3)) | {2 ** 62, -1}
+print(sorted(s), max(s), min(s), -2 in s)
+memo = {}
+def fib(n):
+    if n < 2: return n
+    if n in memo: return memo[n]
+    memo[n] = fib(n - 1) + fib(n - 2)
+    return memo[n]
+print(fib(50), len(memo))
+memo.clear(); print(fib(30), len(memo))
+"#);
+    assert_eq!(
+        out,
+        [
+            "103 t two big True True False",
+            "[(10, 6), (47, 6), (84, 6), (20, 6), (57, 6)]",
+            "715 4998 715",
+            "713 False False 21",
+            "[-20, -17, -14, -11, -8, -5, -2, -1, 1, 4, 7, 10, 13, 16, 19, 4611686018427387904] 4611686018427387904 -20 True",
+            "12586269025 49",
+            "832040 29",
+        ]
     );
 }

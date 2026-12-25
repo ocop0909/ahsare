@@ -11913,7 +11913,7 @@ AHS_FN AV ahs_par_seconds(AV l) {
     for (k = 0; k < l.u.l->len; k++) ahs_list_push_move(out, ahs_retain(l.u.l->items[k].u.l->items[1]));
     return out;
 }
-/* Whole pairs (DESIGN_V130): every element a pair of plain values a thread may read. */
+/* Whole pairs (DESIGN_V131): every element a pair of plain values a thread may read. */
 AHS_FN int ahs_par_ready_pairs(AV l) {
     size_t k;
     if (ahs_par_threads() < 2) return 0;

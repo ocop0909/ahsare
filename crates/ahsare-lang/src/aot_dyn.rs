@@ -2208,7 +2208,7 @@ impl<'p> Emitter<'p> {
         let Some((name, args)) = find_par_loop(body) else {
             return Ok(None);
         };
-        // Whole pairs (docs/DESIGN_V130.md): pairs of plain values, copied for the check.
+        // Whole pairs (docs/DESIGN_V131.md): pairs of plain values, copied for the check.
         let pairs = self.par_values.get(name) == Some(&crate::par::ValuesFrom::Pair);
         if !self.user_fns.contains(name) {
             return Ok(None);

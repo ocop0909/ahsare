@@ -489,7 +489,10 @@ pub(crate) fn call_with_arity(
                     let items = crate::stdlib::iteration_items(other.clone())?;
                     set.reserve_empty(items.len());
                     for v in items {
-                        set.put(&crate::map_keys::key_text(&v)?, Value::Bool(true));
+                        match v {
+                            Value::Int(n) => set.put_int(n, Value::Bool(true)),
+                            v => set.put(&crate::map_keys::key_text(&v)?, Value::Bool(true)),
+                        }
                     }
                 }
             }
