@@ -1315,6 +1315,7 @@ fn rewrite_loops(
             derived,
             over,
             place,
+            index,
         }) = loop_fit(var, iter, inner, effects, true, true)
             .map(|fit| with_own(fit, iter, inner, &own_lists(&body[..k]), effects))
         else {
@@ -1331,6 +1332,9 @@ fn rewrite_loops(
             // A map walked by its keys (Ahsare's `for k, v in m`): the values in the map's
             // order (docs/DESIGN_V143.md).
             Some(ValuesFrom::Map) => 4,
+            // The places of a sequence whose call reads the place too: each element with
+            // its place (docs/DESIGN_V166.md).
+            None if index.is_some() => 5,
             // The places of a sequence: its values, checked, whatever the body does.
             None if over.is_some() => 1,
             None if in_place && !fresh_list(iter) => 1,
@@ -1348,13 +1352,21 @@ fn rewrite_loops(
         }
         #[cfg(test)]
         TAKEN.with(|t| t.set((t.get().0, t.get().1 + 1)));
-        let made_call = match &place {
-            Some(p) => p.call.clone(),
-            None => with_derived(&call, &derived),
+        let made_call = with_index(
+            &match &place {
+                Some(p) => p.call.clone(),
+                None => with_derived(&call, &derived),
+            },
+            &index,
+        );
+        // With the place, the element is `[place, element]` (docs/DESIGN_V166.md).
+        let elem_vars = match &index {
+            Some(_) => vec![PAR_POS.to_string(), elem.clone()],
+            None => vec![elem.clone()],
         };
         made.push(element_function(
             item_name.clone(),
-            std::slice::from_ref(&elem),
+            &elem_vars,
             &captured,
             &made_call,
             effects.reach(&call),
@@ -1367,12 +1379,15 @@ fn rewrite_loops(
                 let name = format!("__par_cond_{n}");
                 made.push(element_function(
                     name.clone(),
-                    std::slice::from_ref(&elem),
+                    &elem_vars,
                     &captured,
-                    &place
-                        .as_ref()
-                        .and_then(|p| p.guard.clone())
-                        .unwrap_or_else(|| with_derived(g, &derived)),
+                    &with_index(
+                        &place
+                            .as_ref()
+                            .and_then(|p| p.guard.clone())
+                            .unwrap_or_else(|| with_derived(g, &derived)),
+                        &index,
+                    ),
                     effects.reach(g),
                     line,
                 ));
@@ -1880,6 +1895,7 @@ pub(crate) fn aot_rewrite(program: &Program) -> AotRewrite {
         values: loops.values,
         over: loops.over,
         in_place: loops.in_place,
+        indexed: loops.indexed,
     }
 }
 
@@ -1903,6 +1919,9 @@ pub(crate) struct AotRewrite {
     /// The `__par_loop_N` whose body changes values in place: their threads read only
     /// plain values (docs/DESIGN_V157.md).
     pub(crate) in_place: HashSet<String>,
+    /// The `__par_loop_N` whose functions take the element's place after the element
+    /// (docs/DESIGN_V166.md).
+    pub(crate) indexed: HashSet<String>,
 }
 
 /// The loops `aot_rewrite` took and the functions it made for them.
@@ -1914,6 +1933,7 @@ struct AotLoops {
     values: HashMap<String, ValuesFrom>,
     over: HashMap<String, String>,
     in_place: HashSet<String>,
+    indexed: HashSet<String>,
     count: usize,
 }
 
@@ -1971,19 +1991,34 @@ fn aot_loops(body: &mut [Stmt], effects: &Effects<'_>, loops: &mut AotLoops) {
                         fit.guard.as_ref().map(|g| with_derived(g, &fit.derived)),
                     ),
                 };
+                // A call that reads the place: the made functions take it after the element
+                // (docs/DESIGN_V166.md).
+                let made_call = with_index(&made_call, &fit.index);
+                let made_guard = made_guard.map(|g| with_index(&g, &fit.index));
+                let with_pos = |mut f: FnDecl| {
+                    if fit.index.is_some() {
+                        f.params.insert(1, ParamDecl { name: PAR_POS.to_string(), ty: None });
+                    }
+                    f
+                };
                 let mut outside = effects.reads_of(&made_call);
                 if let (Some(g), Some(made_g)) = (&fit.guard, &made_guard) {
                     outside.extend(effects.reads_of(made_g));
-                    loops.made.push(element_function(
+                    loops.made.push(with_pos(element_function(
                         format!("__par_lcond_{}", loops.count),
                         std::slice::from_ref(&fit.elem),
                         &fit.captured,
                         made_g,
                         effects.reach(g),
                         *line,
-                    ));
+                    )));
                 }
                 outside.remove(&fit.elem);
+                outside.remove(PAR_POS);
+                if let Some((n, _)) = &fit.index {
+                    outside.remove(n);
+                    loops.indexed.insert(name.clone());
+                }
                 for c in fit.captured.iter().chain(fit.derived.iter().map(|(n, _)| n)) {
                     outside.remove(c);
                 }
@@ -2000,18 +2035,21 @@ fn aot_loops(body: &mut [Stmt], effects: &Effects<'_>, loops: &mut AotLoops) {
                 if fit.in_place {
                     loops.in_place.insert(name.clone());
                 }
-                loops.made.push(element_function(
+                loops.made.push(with_pos(element_function(
                     name.clone(),
                     std::slice::from_ref(&fit.elem),
                     &fit.captured,
                     &made_call,
                     effects.reach(&fit.call),
                     *line,
-                ));
+                )));
                 let mut args = vec![fit
                     .place
                     .as_ref()
                     .map_or_else(|| Expr::Var(fit.elem.clone(), *line), |p| p.read.clone())];
+                if fit.index.is_some() {
+                    args.push(Expr::Var(var.clone(), *line));
+                }
                 args.extend(fit.captured.iter().map(|c| Expr::Var(c.clone(), *line)));
                 let with = Expr::Call {
                     name,
@@ -2056,6 +2094,10 @@ struct LoopFit {
     /// `for i in range(len(xs))` whose call reads `xs[i]`: the element is `xs[i]`, and the
     /// call checks the one it reads where it is made (docs/DESIGN_V156.md).
     place: Option<Place>,
+    /// Over the places of a sequence, the name the call reads for the place (`i` of
+    /// `enumerate`, or of `range(len(xs))`), with what is added to the place (`enumerate`'s
+    /// start): the functions made for the call take the place too (docs/DESIGN_V166.md).
+    index: Option<(String, Option<Expr>)>,
 }
 
 /// The call a `for` loop without `break` or `return` makes on every pass that can be worked
@@ -2158,8 +2200,34 @@ fn loop_fit(
                 && seq.starts_with("__en_s")
             {
                 let varying = [var.to_string(), index.clone()];
-                let mut fit =
-                    fit_with(x, true, after, inner, &varying, &[], iter, effects, guarded, checked)?;
+                let fit = fit_with(x, true, after, inner, &varying, &[], iter, effects, guarded, checked)
+                    // A call that reads `i` too: the functions made for it take the place
+                    // (docs/DESIGN_V166.md).
+                    .or_else(|| {
+                        let names = [index.clone()];
+                        let mut fit = fit_with(
+                            x, true, after, inner, &varying[..1], &names, iter, effects, guarded, checked,
+                        )?;
+                        let start = match at {
+                            Expr::Binary { right, .. } => Some((**right).clone()),
+                            _ => None,
+                        };
+                        if let Some(s) = &start {
+                            let mut free = BTreeSet::new();
+                            free_names(s, &BTreeSet::new(), &mut free);
+                            for n in free {
+                                if n.starts_with("__") || n == *x {
+                                    return None;
+                                }
+                                if !fit.captured.contains(&n) {
+                                    fit.captured.push(n);
+                                }
+                            }
+                        }
+                        fit.index = Some((index.clone(), start));
+                        Some(fit)
+                    });
+                let mut fit = fit?;
                 fit.over = Some(seq.clone());
                 return Some(fit);
             }
@@ -2325,10 +2393,12 @@ fn at_place(fit: LoopFit, iter: &Expr) -> LoopFit {
     if let Some(g) = &guard {
         free_names(g, &BTreeSet::from([elem.clone()]), &mut free);
     }
-    // `i` read any other way, or `xs` (its length, another place): as it was.
-    if free.contains(&fit.elem) || free.contains(seq) || call == fit.call {
+    // `xs` read another way (its length, another place): as it was. `i` read too: the
+    // functions made for the call take the place (docs/DESIGN_V166.md).
+    if free.contains(seq) || call == fit.call {
         return fit;
     }
+    let index = free.remove(&fit.elem).then(|| (fit.elem.clone(), None));
     let line = expr_line(&fit.call);
     let place = Expr::Index {
         target: Box::new(Expr::Var(seq.clone(), line)),
@@ -2337,6 +2407,7 @@ fn at_place(fit: LoopFit, iter: &Expr) -> LoopFit {
     };
     LoopFit {
         place: Some(Place { read: place, call, guard }),
+        index,
         over: Some(seq.clone()),
         captured: free.into_iter().collect(),
         elem,
@@ -2365,6 +2436,29 @@ fn expr_line(e: &Expr) -> usize {
         Expr::Call { line, .. } | Expr::Cond { line, .. } | Expr::MethodCall { line, .. } => *line,
         _ => 0,
     }
+}
+
+/// The parameter of a function made for a loop that holds the element's place.
+const PAR_POS: &str = "__par_pos";
+
+/// `e` with the name a loop reads for the place written as the place the made function is
+/// given, plus `enumerate`'s start (docs/DESIGN_V166.md).
+fn with_index(e: &Expr, index: &Option<(String, Option<Expr>)>) -> Expr {
+    let Some((name, start)) = index else {
+        return e.clone();
+    };
+    let line = expr_line(e);
+    let pos = Expr::Var(PAR_POS.to_string(), line);
+    let at = match start {
+        Some(s) => Expr::Binary {
+            op: crate::ast::BinOp::Add,
+            left: Box::new(pos),
+            right: Box::new(s.clone()),
+            line,
+        },
+        None => pos,
+    };
+    with_derived(e, &[(name.clone(), at)])
 }
 
 fn with_derived(e: &Expr, derived: &[(String, Expr)]) -> Expr {
@@ -2601,5 +2695,6 @@ fn fit_with(
         derived: Vec::new(),
         over: None,
         place: None,
+        index: None,
     })
 }

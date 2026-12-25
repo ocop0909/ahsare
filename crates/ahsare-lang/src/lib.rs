@@ -267,6 +267,8 @@ mod v157_tests;
 #[cfg(test)]
 mod v163_tests;
 #[cfg(test)]
+mod v166_tests;
+#[cfg(test)]
 mod v125_tests;
 #[cfg(test)]
 mod v69_tests;
