@@ -1,5 +1,6 @@
 //! A project baseline for the next process. Only paths found by a fresh walk
 //! are opened. Cached file names are data, never instructions to read files.
+pub(crate) mod agent;
 pub(crate) mod cases;
 pub(crate) mod change;
 use crate::commands::{write_report_atomically, CliError, Result};
@@ -475,6 +476,7 @@ pub fn resolve(query: &str) -> Result<Address> {
 }
 
 pub fn command(args: &[String]) -> Result<()> {
+    if args == ["dna"] {return agent::dna();}
     let usage = || CliError::InvalidArgs(USAGE.into());
     let mut args = args.iter().map(String::as_str);
     let mut mode = "diff";

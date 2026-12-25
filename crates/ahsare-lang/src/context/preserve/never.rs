@@ -506,7 +506,7 @@ pub(in crate::context) fn region(
     f: &crate::ast::FnDecl,
     spec: &str,
 ) -> Result<Vec<(String, bool, i64, i64)>, String> {
-    let mut axes = parameters(f)?;
+    let mut axes = super::inputs(f)?;
     let fields = bounds(&mut axes, spec, false).map_err(|_| "E_REGION")?;
     if fields.is_empty() {
         return Err("E_REGION".into());

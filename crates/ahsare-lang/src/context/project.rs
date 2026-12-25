@@ -347,6 +347,18 @@ impl<'a> ProjectModule<'a> {
         preserve::replay(&self.expanded(name, None)?, case)
     }
 
+    /// Checked interfaces only. Excludes expanded bodies and imported definitions.
+    pub fn interfaces(&self) -> BTreeMap<String,String> {
+        let changes = crate::effects::analyze_changes(&self.program);
+        self.program.functions.iter().filter(|f| {
+            self.bundle.locate(f.line).0 == self.bundle.entry()
+                && !desugar::generated_fn(&f.name) && !desugar::hidden_fn(&f.name)
+        }).map(|f| {
+            let text = super::signature(&self.program, f, &changes[&f.name].lent);
+            (f.name.clone(),self.bundle.demangle(&text))
+        }).collect()
+    }
+
     pub fn graph(mut self) -> CallGraph {
         let mut out = CallGraph::default();
         let mut names = BTreeMap::new();

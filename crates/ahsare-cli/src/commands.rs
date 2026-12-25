@@ -42,6 +42,7 @@ pub fn print_short_help() {
   ahsare look [--bytes N] PATH [NAME]   data summaries, definitions and uses
   ahsare memory [save|find NAME]  save a source index, see changes or locate names
   ahsare cost report FILE         compare token use, spend and passed tasks
+  ahsare memory dna               checked project interfaces, calls and exclusions
   ahsare change @id:ID REGION=>BOOL   propose a checked return change
   ahsare never check              prove project exclusions in ahsare.never
   ahsare fill @id:ID              preview a checked draft completion

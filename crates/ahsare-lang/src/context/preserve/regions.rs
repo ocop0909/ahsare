@@ -1,0 +1,184 @@
+//! Exact partition checks for a union of disjoint boxes and typed constant
+//! leaves. A scalar branch has no calls, arithmetic or executable effects.
+use super::{body, inputs, never, Axis, Expr, FnDecl, Formula, TypeAnn, UnaryOp, LIMIT, MAX_CELLS, UNKNOWN};
+
+enum Tree {
+    Constant(String),
+    Condition(Formula, Box<Tree>, Box<Tree>),
+    Boolean(Formula),
+}
+
+impl Tree {
+    fn build(e: &Expr, ty: &TypeAnn, axes: &mut [Axis<'_>], fuel: &mut usize) -> Result<Self,String> {
+        *fuel = fuel.checked_sub(1).ok_or(LIMIT)?;
+        if *ty == TypeAnn::Bool {
+            return Ok(Self::Boolean(Formula::compile(e, axes, fuel)?));
+        }
+        let value = match (ty, e) {
+            (_, Expr::Cond {cond, then_expr, else_expr, ..}) => {
+                let mut test = (**cond).clone();
+                normalize(&mut test, fuel)?;
+                return Ok(Self::Condition(
+                    Formula::compile(&test, axes, fuel)?,
+                    Box::new(Self::build(then_expr, ty, axes, fuel)?),
+                    Box::new(Self::build(else_expr, ty, axes, fuel)?),
+                ));
+            }
+            (TypeAnn::Int64, Expr::IntLit(n,_)) => n.to_string(),
+            (TypeAnn::Int64, Expr::Unary {op: UnaryOp::Neg, expr,..}) => match **expr {
+                Expr::IntLit(n,_) => n.checked_neg().ok_or(UNKNOWN)?.to_string(),
+                _ => return Err(UNKNOWN.into()),
+            },
+            (TypeAnn::Str, Expr::StrLit(s,_)) => serde_json::json!(s).to_string(),
+            _ => return Err("E_UNPROVEN expected constant Int or Str leaves".into()),
+        };
+        Ok(Self::Constant(value))
+    }
+    fn eval<'a>(&'a self, point: &[i64]) -> &'a str {
+        match self {
+            Self::Constant(s) => s,
+            Self::Boolean(f) => if f.eval(point) {"true"} else {"false"},
+            Self::Condition(f,a,b) => if f.eval(point) {a.eval(point)} else {b.eval(point)},
+        }
+    }
+}
+
+fn normalize(expr: &mut Expr, fuel: &mut usize) -> Result<(),String> {
+    *fuel = fuel.checked_sub(1).ok_or(LIMIT)?;
+    match expr {
+        Expr::Unary {op: UnaryOp::Neg, expr: inner, line} => {
+            let Expr::IntLit(n,_) = **inner else {return Err(UNKNOWN.into())};
+            *expr = Expr::IntLit(n.checked_neg().ok_or(UNKNOWN)?, *line);
+        }
+        Expr::Unary {expr: inner,..} => normalize(inner,fuel)?,
+        Expr::Binary {left,right,..} => {normalize(left,fuel)?; normalize(right,fuel)?;}
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(in crate::context) fn literal(f: &FnDecl, value: &str) -> Result<String,String> {
+    let bad = "E_REGION result";
+    match f.return_type {
+        Some(TypeAnn::Bool) => Ok(value.parse::<bool>().map_err(|_| bad)?.to_string()),
+        Some(TypeAnn::Int64) => Ok(value.parse::<i64>().map_err(|_| bad)?.to_string()),
+        Some(TypeAnn::Str) => {
+            let text: String = serde_json::from_str(value).map_err(|_| bad)?;
+            if text.len() > 256 || text.chars().any(|c| !c.is_alphanumeric() && !matches!(c,'-'|'_'|'.')) {
+                return Err(bad.into());
+            }
+            Ok(serde_json::json!(text).to_string())
+        }
+        _ => Err(UNKNOWN.into()),
+    }
+}
+
+pub(in crate::context) fn verify(old: &FnDecl, new: &FnDecl, spec: &str) -> Result<(),String> {
+    if old.params != new.params || old.return_type != new.return_type {
+        return Err(UNKNOWN.into());
+    }
+    let ty = old.return_type.as_ref().ok_or(UNKNOWN)?;
+    let mut axes = inputs(old)?;
+    let mut fuel = 512;
+    let a = Tree::build(body(old)?,ty,&mut axes,&mut fuel)?;
+    let b = Tree::build(body(new)?,ty,&mut axes,&mut fuel)?;
+    let mut boxes = Vec::new();
+    if spec != "same" {
+        for item in spec.split('|') {
+            let (region, result) = item.split_once("=>").ok_or("E_REGION")?;
+            let mut limits = vec![None;axes.len()];
+            for (name, _, lo, hi) in never::region(old,region)? {
+                let i = axes.iter().position(|a| a.name == name).ok_or("E_REGION")?;
+                let axis = &mut axes[i];
+                if axis.boolean {
+                    axis.starts.insert(1);
+                } else {
+                    axis.starts.insert(lo);
+                    axis.cut_after(hi);
+                }
+                limits[i] = Some((lo,hi));
+            }
+            boxes.push((limits,literal(old,result)?));
+        }
+    }
+    let mut cells = 1;
+    let mut samples = Vec::new();
+    for axis in &axes {
+        cells *= axis.starts.len();
+        if cells > MAX_CELLS {return Err(LIMIT.into());}
+        let mut cuts:Vec<_> = axis.starts.iter().copied().collect();
+        if !axis.boolean {
+            let i = cuts.partition_point(|&x| x<=0)-1;
+            cuts[i]=0;
+        }
+        samples.push(cuts);
+    }
+    let mut point=vec![0;axes.len()];
+    let mut mismatch=None;
+    for mut cell in 0..cells {
+        for (x,cuts) in point.iter_mut().zip(&samples) {
+            *x=cuts[cell%cuts.len()];
+            cell/=cuts.len();
+        }
+        let show = || axes.iter().zip(&point).map(|(a,&v)| format!("{}={}",a.name,a.show(v))).collect::<Vec<_>>().join(",");
+        let mut want=None;
+        for (bounds, result) in &boxes {
+            if bounds.iter().zip(&point).all(|(range,x)| range.is_none_or(|(lo,hi)| (lo..=hi).contains(x)))
+                && want.replace(result.as_str()).is_some() {
+                return Err(format!("E_OVERLAP {}",show()));
+            }
+        }
+        let (before,after)=(a.eval(&point),b.eval(&point));
+        if mismatch.is_none() && want.map_or(before != after, |v| v == before || v != after) {
+            mismatch=Some(format!("E_PRESERVE {} expected={} got={before}->{after}",show(),want.unwrap_or("same")));
+        }
+    }
+    mismatch.map_or(Ok(()),Err)
+}
+
+/// Derive a canonical interval cover from the truth table, then let the
+/// ordinary preservation proof independently verify the emitted expression.
+pub(in crate::context) fn simplify(f: &FnDecl) -> Result<String,String> {
+    let mut axes = super::parameters(f)?;
+    let test = Formula::compile(body(f)?, &mut axes, &mut 256)?;
+    let mut number = None;
+    let mut flag = None;
+    for (i,axis) in axes.iter().enumerate() {
+        let slot=if axis.boolean {&mut flag} else {&mut number};
+        if slot.replace(i).is_some() {return Err("E_UNPROVEN simplify axes".into());}
+    }
+    let at = |bit:i64| {
+        let mut point=vec![0;axes.len()];
+        if let Some(i)=flag {point[i]=bit;}
+        let Some(i)=number else {return test.eval(&point).to_string()};
+        let name=axes[i].name;
+        let mut start=None;
+        let mut terms=Vec::new();
+        for &lo in &axes[i].starts {
+            point[i]=lo;
+            if test.eval(&point) {
+                start.get_or_insert(lo);
+            } else if let Some(x)=start.take() {
+                terms.push(if x==i64::MIN {format!("{name} < {lo}")}
+                    else if x+1==lo {format!("{name} == {x}")}
+                    else {format!("{name} >= {x} and {name} < {lo}")});
+            }
+        }
+        if let Some(x)=start {
+            terms.push(if x==i64::MIN {"true".into()} else {format!("{name} >= {x}")});
+        }
+        if terms.is_empty() {"false".into()} else {terms.join(" or ")}
+    };
+    let (a,b)=(at(0),at(1));
+    if a==b {return Ok(a);}
+    let p=axes[flag.ok_or(UNKNOWN)?].name;
+    Ok(match (a.as_str(),b.as_str()) {
+        ("false","true")=>p.into(),
+        ("true","false")=>format!("not {p}"),
+        ("false",_)=>format!("{p} and ({b})"),
+        (_,"false")=>format!("not {p} and ({a})"),
+        ("true",_)=>format!("not {p} or ({b})"),
+        (_,"true")=>format!("{p} or ({a})"),
+        _=>format!("(not {p} and ({a})) or ({p} and ({b}))"),
+    })
+}

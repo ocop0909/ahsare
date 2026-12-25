@@ -2,6 +2,7 @@
 //! All atoms are constant on each cell of a finite input partition. Compile
 //! every branch first, including branches that short-circuit at evaluation time.
 pub mod never;
+pub(super) mod regions;
 use crate::ast::Program;
 use crate::ast::{BinOp, Expr, FnDecl, Stmt, TypeAnn, UnaryOp};
 use serde::{Deserialize, Serialize};
@@ -192,7 +193,14 @@ fn body(f: &FnDecl) -> Result<&Expr, String> {
 }
 
 fn parameters(old: &FnDecl) -> Result<Vec<Axis<'_>>, String> {
-    if old.return_type != Some(TypeAnn::Bool) || old.params.len() > 32 {
+    if old.return_type != Some(TypeAnn::Bool) {
+        return Err(UNKNOWN.into());
+    }
+    inputs(old)
+}
+
+fn inputs(old: &FnDecl) -> Result<Vec<Axis<'_>>, String> {
+    if old.params.len() > 32 {
         return Err(UNKNOWN.into());
     }
     let mut axes = Vec::new();
