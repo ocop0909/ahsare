@@ -96,3 +96,8 @@ Three programs (docs/DESIGN_V119.md), with their times in `dictmake.json`; `int_
 
 No new program (docs/DESIGN_V130.md): the "after" of `memo_clear`, `dict_comp`, `int_keys`,
 `append_by_number` and `sets` in `dictmake.json` is now from this round.
+
+## An `except` line that names a kind, in one step
+
+No new program (docs/DESIGN_V131.md): the "after" of `try_loop` in `dictmake.json` is now
+from this round.
