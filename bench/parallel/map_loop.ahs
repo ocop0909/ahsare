@@ -1,0 +1,19 @@
+// A loop over a map's keys and values whose call works on the value: each document is
+// scored on its own, keyed by its name.
+fn score(text):
+    let h = 0
+    for ch in text:
+        h = (h * 131 + ord(ch)) % 1000000007
+    let vowels = 0
+    for ch in text:
+        if ch in "aeiou":
+            vowels += 1
+    return h % 1000 + vowels
+
+let docs = {}
+for i in 0..3000:
+    docs["doc" + str(i)] = ("lorem ipsum dolor sit amet " * (20 + i % 40)) + str(i)
+let report = []
+for name, text in docs:
+    report.push(score(text))
+print(len(report), sum(report), max(report))

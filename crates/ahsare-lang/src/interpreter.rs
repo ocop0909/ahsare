@@ -1700,7 +1700,9 @@ impl AhsareInterpreter {
     ) -> Result<Value, LangError> {
         // The seventh argument: 0, or 1 for the values with the elements they were worked out
         // from (`[values, elements]`, for `__par_ok`), or 2 for that over the second of each
-        // pair the loop walks (docs/DESIGN_V129.md).
+        // pair the loop walks (docs/DESIGN_V129.md), 3 over the pairs whole
+        // (docs/DESIGN_V133.md), 4 over the values of a map walked by its keys
+        // (docs/DESIGN_V143.md).
         let (items, item, cond, caps, plain, from, mode) = match args {
             [items, item, cond, caps, plain, from] => (items, item, cond, caps, plain, from, 0),
             [items, item, cond, caps, plain, from, mode] => {
@@ -1735,13 +1737,20 @@ impl AhsareInterpreter {
         } else {
             par_threads()
         };
-        let (Value::List(list), Value::Int(from)) = (items, from) else {
+        let Value::Int(from) = from else {
             return none();
         };
         let Ok(from) = usize::try_from(*from) else {
             return none();
         };
-        let n = list.len();
+        // A map walked by its keys (mode 4, docs/DESIGN_V143.md): the part is the values at
+        // those places in the map's order. A value is taken only while the loop's value is
+        // the one it was worked out from, so a map the body changes stays right.
+        let n = match (items, mode) {
+            (Value::List(list), m) if m != 4 => list.len(),
+            (Value::Map(map), 4) => map.len(),
+            _ => return none(),
+        };
         // Work ahead inside work ahead (a recursive function whose loop calls itself) is
         // left to the body: a failing call deep down would otherwise be made again at every
         // level, twice as often at each.
@@ -1755,7 +1764,11 @@ impl AhsareInterpreter {
         if w < PRE_MIN_PART {
             return none();
         }
-        let mut window: Vec<Value> = (from..from + w).filter_map(|i| list.get(i)).collect();
+        let mut window: Vec<Value> = match items {
+            Value::List(list) => (from..from + w).filter_map(|i| list.get(i)).collect(),
+            Value::Map(map) => map.values().skip(from).take(w).cloned().collect(),
+            _ => return none(),
+        };
         if mode == 2 {
             let mut seconds = Vec::with_capacity(window.len());
             for p in &window {
