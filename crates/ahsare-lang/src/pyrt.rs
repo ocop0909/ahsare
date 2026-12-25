@@ -119,6 +119,11 @@ pub(crate) const SHR_FN: &str = "__py_shr";
 /// worked out here when the error text starts with a kind's name: 1 yes, 0 no, 2 when only
 /// `__py_caught` (habit_calls.rs), as written, can say (docs/DESIGN_V131.md).
 pub(crate) const CATCHQ_FN: &str = "__py_catchq";
+/// The key `@cache` keeps a result of two arguments under: `a * 2^31 + b` when both are
+/// whole numbers in `0..2^31`, the list `[a, b]` otherwise (docs/DESIGN_V166.md).
+pub(crate) const KEY2_FN: &str = "__py_key2";
+/// The same of three arguments, each in `0..2^20`: `(a * 2^20 + b) * 2^20 + c`.
+pub(crate) const KEY3_FN: &str = "__py_key3";
 
 /// Whether a function of this file reads or changes files: it needs `uses FS`.
 pub(crate) fn needs_files(name: &str) -> bool {
@@ -218,7 +223,7 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         ZIPDICT_FN => 2,
         FIRSTKEY_FN => 1,
         DDICT_FN | DDNEW_FN | APPEND_FN | FILL_FN | IS_FN | BOR_FN | BAND_FN | BXOR_FN
-        | IXOR_FN | IAND_FN | SHL_FN | SHR_FN | MARK_FN | WHY_FN | MOD_FN | FDIV_FN => 2,
+        | IXOR_FN | IAND_FN | SHL_FN | SHR_FN | MARK_FN | WHY_FN | MOD_FN | FDIV_FN | KEY2_FN => 2,
         SET_FN | TUPLE_FN | WHAT_FN | SETGENB_FN | DICTOF_FN => 1,
         SETSLICE_FN => 4,
         RX_ESCAPE => 1,
@@ -226,7 +231,7 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         RANDOM_FN => 0,
         BELOW_FN => 1,
         RX_COMPILE => 2,
-        RX_FINDALL | RX_METHOD | CATCHQ_FN => 3,
+        RX_FINDALL | RX_METHOD | CATCHQ_FN | KEY3_FN => 3,
         RX_GROUP => 2,
         RX_FIND | RX_FINDITER | RX_SPLIT => 4,
         RX_SUB | RX_SUBN => 5,
@@ -238,6 +243,30 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
 
 pub(crate) fn is_builtin(name: &str) -> bool {
     name.starts_with("__py_") && arity(name).is_some()
+}
+
+/// [`KEY2_FN`], [`KEY3_FN`]: one number for small whole numbers, the list of the
+/// arguments for anything else. Arguments Python counts as different give different keys
+/// either way, and `True` or `2.0` the key of `1` or `2`, as Python's `==` has it.
+fn cache_key(args: &[Value]) -> Value {
+    let bits = if args.len() == 2 { 31 } else { 20 };
+    let mut packed: i64 = 0;
+    for a in args {
+        // `True` and `2.0` are the keys `1` and `2` are, as Python finds them.
+        let n = match a {
+            Value::Int(n) => *n,
+            Value::Bool(b) => *b as i64,
+            Value::Float(f) if f.fract() == 0.0 && *f >= 0.0 && *f < (1i64 << bits) as f64 => {
+                *f as i64
+            }
+            _ => -1,
+        };
+        if !(0..1i64 << bits).contains(&n) {
+            return Value::list(args.to_vec());
+        }
+        packed = (packed << bits) | n;
+    }
+    Value::Int(packed)
 }
 
 /// A new run starts with no open line.
@@ -682,6 +711,7 @@ pub(crate) fn call_with_arity(
         RX_GROUP => crate::pyre::match_group(&args[0], &args[1]),
         SETSTEP_FN => set_step(&args[0], &args[1], &args[2], &args[3], &args[4]),
         MOD_FN => python_mod(&args[0], &args[1]),
+        KEY2_FN | KEY3_FN => Ok(cache_key(args)),
         FDIV_FN => python_fdiv(&args[0], &args[1]),
         GENB_FN => GEN_BUDGET.with(|b| match b.replace(0) {
             0 => Err(err(ENDLESS_UNASKED.to_string())),

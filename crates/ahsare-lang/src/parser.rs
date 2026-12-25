@@ -2279,6 +2279,17 @@ impl<'a> Parser<'a> {
         let params: Vec<Expr> = decl.params.iter().map(|p| var(&p.name)).collect();
         let key = match params.as_slice() {
             [one] => one.clone(),
+            // One number when the arguments are small whole numbers (docs/DESIGN_V166.md).
+            [_, _] => Expr::Call {
+                name: crate::pyrt::KEY2_FN.into(),
+                args: params.clone(),
+                line,
+            },
+            [_, _, _] => Expr::Call {
+                name: crate::pyrt::KEY3_FN.into(),
+                args: params.clone(),
+                line,
+            },
             _ => Expr::ListLit(params.clone(), line),
         };
         fn keep(body: Vec<Stmt>, memo: &str) -> Vec<Stmt> {

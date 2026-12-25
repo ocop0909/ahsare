@@ -120,3 +120,8 @@ Two walks written the way Python programmers write them (docs/DESIGN_V158.md):
 
 `matmul_zip.py` (docs/DESIGN_V162.md): 90 by 90 matrices multiplied with
 `sum(x * y for x, y in zip(row, col))`.
+
+## `@lru_cache` of two whole numbers
+
+`cache_ways.py` (docs/DESIGN_V166.md): the partitions of 300 counted by a function of two
+arguments under `@lru_cache(maxsize=None)`, about 90,000 kept results.
