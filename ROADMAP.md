@@ -68,4 +68,4 @@
 
 ### Agent workflow • alpha.14 development
 
-Use GitHub Actions for builds. The [context and delta experiment](docs/FUNCTION_CONTEXT.md) measures tool text independently of [full agent trials](docs/AGENT_EDITING.md). Next, run the fresh six tasks, count failures and retries, and check macOS before release. Extend change verification beyond single decisions, then address stable symbol identities, cross-session project memory, forbidden effects and end-to-end cost reporting.
+Use GitHub Actions for builds. The [context and delta experiment](docs/FUNCTION_CONTEXT.md) measures tool text independently of [full agent trials](docs/AGENT_EDITING.md). The fresh set and an exploratory repeat are recorded, including the two tasks that cost more on repeat. [Cost reports](bench/edit/README.md) count failed attempts. Next, measure the shorter skill on unseen tasks and more models, distinguish retries from total turns, and require macOS checks before release. Extend change verification beyond single decisions, then address stable symbol identities, cross-session project memory and forbidden effects.

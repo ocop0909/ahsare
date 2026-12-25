@@ -256,3 +256,18 @@ fn threshold_preview_apply_and_undo() {
     assert!(p.run(&["undo"], "").0);
     assert_eq!(p.text("shop.ahs"), source);
 }
+
+#[test]
+fn use_the_attached_jsdoc_shown_by_look_without_widening_substitutions() {
+    let p = Place::new("jsdoc");
+    let source = "class Text {\n  /**\n  * Same as replace, on every match.\n  */\n  replaceAll(s) {\n    return replace(s);\n  }\n}\n";
+    p.put("text.mjs", source);
+    p.good("@ text.mjs Text.replaceAll\n= * Same as replace\n+ * Limit the count.\n");
+    let expected = source.replace("  */", "  * Limit the count.\n  */");
+    assert_eq!(p.text("text.mjs"), expected);
+    p.good("@ text.mjs Text.replaceAll\ns/replace(s)/apply(s)/\n");
+    assert_eq!(p.text("text.mjs"), expected.replace("return replace", "return apply"));
+    p.put("text.mjs", source.replace("  */", "  */\n").as_str());
+    p.bad("@ text.mjs Text.replaceAll\n= * Same as replace\n+ * No.\n");
+    assert!(!p.text("text.mjs").contains("No."));
+}

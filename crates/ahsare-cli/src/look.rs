@@ -1357,10 +1357,52 @@ fn path(p: &Path, named: bool, done: &mut Vec<PathBuf>, out: &mut String) -> boo
     true
 }
 
+/// Page the ordinary report at whole line boundaries. A cursor names a line
+/// in that report, so the same command can continue without timed server state.
+fn page(text: &str, budget: usize, first: usize) -> Result<String> {
+    let mut lines = text.split_inclusive('\n').skip(first - 1).peekable();
+    if first != 1 && lines.peek().is_none() {
+        return Err(CliError::Diagnostic("E_FROM past end".into()));
+    }
+    let bytes: usize = lines.clone().map(str::len).sum();
+    let mut output = String::new();
+    for (i, row) in lines.enumerate() {
+        if bytes > budget
+            && output.len() + row.len() + format!("--from {}\n", first + i + 1).len() > budget
+        {
+            if i == 0 {
+                let need = bytes.min(row.len() + format!("--from {}\n", first + 1).len());
+                return Err(CliError::Diagnostic(format!("E_BUDGET need={need}")));
+            }
+            output.push_str(&format!("--from {}\n", first + i));
+            break;
+        }
+        output.push_str(row);
+    }
+    Ok(output)
+}
+
 pub fn cmd_look(args: &[String]) -> Result<()> {
+    let mut args = args;
+    let mut budget = None;
+    let mut first = 1;
+    let size = |s: &str| s.parse::<usize>().ok().filter(|n| *n > 0)
+        .ok_or_else(|| CliError::InvalidArgs("look: positive integer required".into()));
+    if let [flag, n, rest @ ..] = args {
+        if flag == "--bytes" {
+            budget = Some(size(n)?);
+            args = rest;
+            if let [flag, n, rest @ ..] = args {
+                if flag == "--from" {
+                    first = size(n)?;
+                    args = rest;
+                }
+            }
+        }
+    }
     if args.iter().any(|a| a.starts_with("--")) {
         return Err(CliError::InvalidArgs(
-            "look: ahsare look [<file or folder> ..] [<name> ..] [\"<some words>\" ..] (`-`: \
+            "look: ahsare look [--bytes N [--from LINE]] [<file or folder> ..] [<name> ..] [\"<some words>\" ..] (`-`: \
              standard input; a name: what defines and uses it in the source there; words: the \
              functions nearest to them)"
                 .into(),
@@ -1397,6 +1439,9 @@ pub fn cmd_look(args: &[String]) -> Result<()> {
         } else {
             well &= path(Path::new(a), true, &mut done, &mut out);
         }
+    }
+    if let Some(n) = budget {
+        out = page(&out, n, first)?;
     }
     // A reader that has seen enough (`| head`) is no error.
     let _ = std::io::stdout().write_all(out.as_bytes());

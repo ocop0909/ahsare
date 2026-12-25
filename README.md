@@ -56,7 +56,8 @@ Ahsare is also a language of its own, with static checks Python does not have, p
 **In development for [0.4.0-alpha.14](docs/releases/0.4.0-alpha.14.md)**
 
 - Ask for a [checked function summary](docs/FUNCTION_CONTEXT.md) with `ahsare context`. Preview a guarded threshold change with `ahsare delta`. On 16 independent queries, summary responses used 65.6–66.2% fewer tokens than `look`. They omit implementation details.
-- In two earlier [agent editing trials](docs/AGENT_EDITING.md), costs rose 6.8% and fell 7.4% respectively. The second interval includes zero. Overall savings remain unproven.
+- Three [agent editing trials](docs/AGENT_EDITING.md) measured cost changes of +6.8%, −7.4% and −3.3%. In a repeat on the same six tasks with shorter instructions, both arms passed 18/18. Estimated cost fell 5.7% while total tokens rose 1.8%. Savings on unseen tasks remain unproven.
+- Use `ahsare look --bytes 1024 src/ parse` to cap a response and [`ahsare cost report results.json`](bench/edit/README.md) to compare paired trials including failed attempts.
 
 **Already available**
 

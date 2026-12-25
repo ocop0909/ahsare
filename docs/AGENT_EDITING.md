@@ -37,16 +37,66 @@ E
 
 A change is done only when its place is plain: a line that is there twice, or lines that do not follow each other, are named, and the rest is done. A Python file that could be read before and could not be afterwards is not written. When the head of a function changes, the places that call it are named. `ahsare undo` takes an edit back.
 
-## Two earlier editing trials
+## Three editing trials
 
-Each arm made three attempts on each of six tasks. Costs include failed attempts. The intervals cover the middle 90% of cost changes on resampling. These runs precede the standalone function summaries and guarded changes in [function context](FUNCTION_CONTEXT.md).
+Each arm made three attempts on each of six tasks. Costs include failed attempts. The intervals cover the middle 90% of cost changes on resampling. These Python and JavaScript tasks exercise source search and editing. The [function summaries](FUNCTION_CONTEXT.md) are measured separately on Ahsare programs.
 
 | Trial | Plain passed | With skill passed | Input tokens | Output tokens | Cost change | 90% interval |
 |---|---:|---:|---:|---:|---:|---:|
 | Libraries | 12/18 | 12/18 | +29.6% | −12.5% | +6.8% | +0.7% to +13.0% |
 | Mixed | 18/18 | 17/18 | +24.0% | −6.3% | −7.4% | −15.6% to +1.5% |
+| Fresh | 18/18 | 18/18 | +16.3% | −11.4% | −3.3% | −9.5% to +2.8% |
 
-The skill lost the first comparison. The second includes both savings and a small increase and one fewer passing attempt. The fresh tasks are still pending.
+The skill lost the first comparison. The second includes both savings and a small increase and one fewer passing attempt. On the fresh set both arms passed all checks. More input outweighed the smaller output. Including cache reads, total tokens rose 15.9%. No trial establishes a reliable reduction in end-to-end cost.
+
+### Fresh set, 25 December 2026
+
+[Reproduction](../bench/edit/README.md) uses six previously held-out tasks, three attempts per task and arm, a shuffled order and up to eight workers. Claude Code identified the model as `claude-sonnet-5-6`. Both arms used the same task prompts and allowed tools. The treatment added the skill page and the GitHub-built binary at `5784444`. Intervals use 2,000 paired resamples within each task. They capture run variation on these six tasks only.
+
+| Metric across 18 runs | Plain | Ahsare |
+|---|---:|---:|
+| Uncached input | 166 | 188 |
+| Cache creation | 388,419 | 371,125 |
+| Cache reads | 1,967,282 | 2,368,299 |
+| Output | 35,753 | 31,687 |
+| Total tokens | 2,391,620 | 2,771,299 |
+| Model turns | 86 | 95 |
+| Estimated USD | 2.1083 | 2.0386 |
+| Mean seconds | 18.6 | 26.1 |
+
+The largest regression was directory depth filtering. Mean cost there rose from $0.1243 to $0.1457. One treatment attempt took 146.2 seconds. It remains in all totals. The skill arm made more cache reads but wrote fewer tokens and created fewer cache entries by token count. The reported cost estimate and the raw token count therefore moved in different directions.
+
+### Exploratory repeat with a shorter skill
+
+We shortened the instructions after seeing the fresh trial, then reran both arms on the same six tasks with the same binary. The instructions sent to the model fell from 353 to 162 tokens with cl100k_base and from 341 to 157 with o200k_base. These are measurements of the prompt text using two reference tokenizers. The agent totals below come from Claude Code's own usage fields.
+
+| Metric across 18 runs | Plain | Short skill |
+|---|---:|---:|
+| Passed | 18 | 18 |
+| Uncached input | 162 | 166 |
+| Cache creation | 382,702 | 356,804 |
+| Cache reads | 1,884,648 | 1,954,692 |
+| Output | 33,017 | 31,011 |
+| Total tokens | 2,300,529 | 2,342,673 |
+| Model turns | 82 | 84 |
+| Estimated USD | 2.0498 | 1.9331 |
+
+| Mean USD per attempt | Plain | Short skill |
+|---|---:|---:|
+| Assertion messages | 0.0936 | 0.0826 |
+| Replacement limits | 0.1327 | 0.1061 |
+| Directory depth | 0.1200 | 0.1313 |
+| Recursive comparison | 0.1010 | 0.1063 |
+| Cookie priority | 0.1313 | 0.1229 |
+| Archive size | 0.1046 | 0.0952 |
+
+Cost fell 5.7% relative to this repeat's baseline (middle 90% of paired resamples, −10.3% to −0.8%). Output fell 6.1%, input rose 1.9% and total tokens rose 1.8%. Directory depth and recursive comparison cost more. The tasks informed the revision, so this is exploratory. The before/after comparison does not isolate a causal effect of the shorter instructions. Test on unseen tasks before extrapolating. The byte limit and JSDoc fix below came after the measured binary.
+
+### Changes prompted by the trial
+
+Two attempted edits used a comment returned by `look` as an anchor. The named method's edit range excluded that comment. A comment-only block anchored with `= * text` can now address the adjacent JSDoc of a JS or TS method. Ordinary replacements keep their original scope.
+
+`ahsare look --bytes 1024 src/ parse` caps the returned text in UTF-8 bytes. If a final `--from N` appears, insert it after the budget to continue on the next report line. Each call recomputes the report. Keep inputs unchanged between calls. If the first line including any continuation marker cannot fit, `E_BUDGET` reports a sufficient size. The cap covers stdout. It does not bound computation, stderr or a complete session.
 
 ## Not done
 

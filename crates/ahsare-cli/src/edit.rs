@@ -787,6 +787,36 @@ fn opened(path: &Path) -> std::result::Result<File, String> {
     })
 }
 
+/// A named JavaScript method can be documented using the exact comment
+/// shown by look. Only an explicit comment-only edit may leave the body.
+fn jsdoc(file: &File, part: &Part, start: usize) -> Option<(usize, usize)> {
+    let [(_, Step::Lines(lines))] = part.steps.as_slice() else {
+        return None;
+    };
+    if !matches!(file.path.extension()?.to_str()?, "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx")
+        || !lines.iter().any(|(sign, _)| *sign == '=')
+        || !lines.iter().all(|(_, line)| {
+            line.trim_start().starts_with("* ") && !line.contains("*/")
+        })
+    {
+        return None;
+    }
+    let end = start.checked_sub(1)?;
+    if file.lines[end].0.trim() != "*/" {
+        return None;
+    }
+    for i in (0..end).rev() {
+        let line = file.lines[i].0.trim();
+        if line == "/**" {
+            return Some((i + 1, end));
+        }
+        if !line.starts_with('*') || line.contains("*/") {
+            break;
+        }
+    }
+    None
+}
+
 /// Does what fits of one part. The notes say where more was done than was said.
 fn change(file: &mut File, part: &Part, notes: &mut Vec<String>, misfits: &mut Vec<Misfit>) {
     let label = file.path.display().to_string();
@@ -809,7 +839,7 @@ fn change(file: &mut File, part: &Part, notes: &mut Vec<String>, misfits: &mut V
     if let (Some(name), true) = (&part.name, file.lines.len() > 1) {
         let lines: Vec<String> = file.lines.iter().map(|l| l.0.clone()).collect();
         match place(&file.path, &lines, name) {
-            Ok((from, to)) => (lo, hi) = (from, to),
+            Ok((from, to)) => (lo, hi) = jsdoc(file, part, from).unwrap_or((from, to)),
             Err(why) => {
                 misfits.push((part.at, format!("{label} {why}")));
                 return;
