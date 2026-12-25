@@ -1,0 +1,221 @@
+//! Enumerate expressions for a single draft return. Reparse and check the
+//! original spelling of every completion, including module alias resolution.
+use super::{id_location, preserve, ProjectModule, Sources, Witness};
+use crate::ast::{Expr, FnDecl, Stmt, TypeAnn};
+use crate::desugar;
+use preserve::Input;
+use std::collections::{BTreeMap, BTreeSet};
+
+const HOLE: &str = "E_HOLE expected one return ?";
+const LIMIT: &str = "E_LIMIT choices";
+const CASE: &str = "E_CASE expected complete inputs=>true|false";
+
+/// Standalone draft. Imports cannot resolve outside this input.
+pub fn choices(source: &str, cases: &[&str], schema: bool) -> Result<String, String> {
+    solve(Sources::from([("draft.ahs".into(), source.into())]), "draft.ahs", None, cases, schema)
+}
+
+/// Resolve the marker before checking the draft, which still contains a hole.
+pub fn project_choices(files: Sources, id: &str, cases: &[&str], schema: bool) -> Result<String, String> {
+    let (path, line) = id_location(&files, id)?;
+    let path = path.clone();
+    solve(files, &path, Some(line), cases, schema)
+}
+
+fn examples(f: &FnDecl, cases: &[&str]) -> Result<Vec<Witness>, String> {
+    if cases.len() > 32 {
+        return Err(LIMIT.into());
+    }
+    let mut out: Vec<Witness> = Vec::new();
+    for spec in cases {
+        let (args, expected) = spec.split_once("=>").ok_or(CASE)?;
+        let expected = expected.parse::<bool>().map_err(|_| CASE)?;
+        let mut inputs = BTreeMap::new();
+        if !args.is_empty() {
+            for pair in args.split(',') {
+                let (key, value) = pair.split_once('=').ok_or(CASE)?;
+                let param = f.params.iter().find(|p| p.name == key).ok_or(CASE)?;
+                let value = match param.ty {
+                    Some(TypeAnn::Bool) => Input::Bool(value.parse().map_err(|_| CASE)?),
+                    Some(TypeAnn::Int64) => Input::Int(value.parse().map_err(|_| CASE)?),
+                    _ => return Err(CASE.into()),
+                };
+                if inputs.insert(key.to_owned(), value).is_some() {
+                    return Err(CASE.into());
+                }
+            }
+        }
+        if inputs.len() != f.params.len() {
+            return Err(CASE.into());
+        }
+        if out.iter().any(|w| w.inputs == inputs && w.expected != expected) {
+            return Err("E_CASE conflicting answers".into());
+        }
+        out.push(Witness { inputs, expected });
+    }
+    Ok(out)
+}
+
+// Deterministic, bounded search. Only forward typed parameters. When no
+// Boolean input exists, a Boolean argument can specialize a helper.
+fn templates(m: &ProjectModule<'_>, at: usize) -> Result<BTreeSet<String>, String> {
+    let f = &m.program.functions[at];
+    let mut names = BTreeSet::new();
+    for p in &f.params {
+        if p.ty == Some(TypeAnn::Bool) {
+            names.insert(p.name.clone());
+        }
+    }
+    let mut fuel: usize = 4096;
+    for (i, g) in m.program.functions.iter().enumerate() {
+        if i == at || g.return_type != Some(TypeAnn::Bool) || g.params.len() > 8
+            || desugar::hidden_fn(&g.name) || desugar::generated_fn(&g.name)
+        {
+            continue;
+        }
+        let name = m.bundle.demangle(&g.name);
+        if name.starts_with("__") {
+            continue;
+        }
+        let mut args = vec![Vec::<&str>::new()];
+        for p in &g.params {
+            let mut matching: Vec<_> = f.params.iter()
+                .filter(|a| a.ty == p.ty)
+                .map(|a| a.name.as_str()).collect();
+            if p.ty == Some(TypeAnn::Bool) && matching.is_empty() {
+                matching.extend(["false", "true"]);
+            }
+            let mut next = Vec::new();
+            for prefix in args {
+                for arg in &matching {
+                    fuel = fuel.checked_sub(1).ok_or(LIMIT)?;
+                    if !matches!(*arg, "true" | "false") && prefix.contains(arg) {
+                        continue;
+                    }
+                    let mut row = prefix.clone();
+                    row.push(*arg);
+                    next.push(row);
+                }
+            }
+            args = next;
+            if args.is_empty() {
+                break;
+            }
+        }
+        for row in args {
+            names.insert(format!("{name}({})", row.join(",")));
+            if names.len() > 64 {
+                return Err(LIMIT.into());
+            }
+        }
+    }
+    Ok(names)
+}
+
+fn solve(mut files: Sources, path: &str, target: Option<usize>, cases: &[&str], schema: bool) -> Result<String, String> {
+    let draft = files.remove(path).ok_or(HOLE)?;
+    let mut holes = draft.split_inclusive('\n').scan(0usize, |offset, line| {
+        let start = *offset;
+        *offset += line.len();
+        Some((start, line))
+    }).enumerate().filter(|(_, (_, line))| line.trim() == "return ?");
+    let (index, (start, line)) = holes.next().ok_or(HOLE)?;
+    if holes.next().is_some() {
+        return Err(HOLE.into());
+    }
+    let pos = start + line.find('?').ok_or(HOLE)?;
+    let fill = |text: &str| format!("{}{}{}", &draft[..pos], text, &draft[pos + 1..]);
+    files.insert(path.into(), fill("false"));
+    let mut remaining = 32 << 20;
+    let base = ProjectModule::load(path, &files, &mut remaining)?;
+    let at = base.program.functions.iter().position(|f| {
+        matches!(f.body.as_slice(), [Stmt::Return { value: Some(Expr::BoolLit(false, _)), line }]
+            if base.bundle.locate(*line) == (path, index + 1))
+            && !desugar::generated_fn(&f.name) && !desugar::hidden_fn(&f.name)
+            && target.is_none_or(|n| base.bundle.locate(f.line) == (path, n))
+    }).ok_or(HOLE)?;
+    let f = &base.program.functions[at];
+    let name = f.name.clone();
+    let stub = preserve::expand(&base.program, at, None)?;
+    preserve::prove(&stub, &stub, "same").map_err(|e| e.message)?;
+    let tests = examples(f, cases)?;
+    let options = templates(&base, at)?;
+    let mut answers = Vec::new();
+    let mut first: Option<FnDecl> = None;
+    let mut ask = None;
+    for text in options {
+        files.insert(path.into(), fill(&text));
+        let m = match ProjectModule::load(path, &files, &mut remaining) {
+            Ok(m) => m,
+            Err(e) if e.starts_with("E_LIMIT") || remaining == 0 => return Err(LIMIT.into()),
+            Err(_) => continue,
+        };
+        let Ok(at) = m.own(&name) else { continue };
+        let Ok(candidate) = preserve::expand(&m.program, at, None) else { continue };
+        if preserve::prove(&candidate, &candidate, "same").is_err()
+            || tests.iter().any(|t| preserve::replay(&candidate, t).is_err())
+        {
+            continue;
+        }
+        if let Some(old) = &first {
+            if ask.is_none() && !schema {
+                if let Err(failure) = preserve::prove(old, &candidate, "same") {
+                    if let Some(w) = failure.witness {
+                        let args = w.inputs.iter().map(|(key, value)| {
+                            format!("{key}={}", serde_json::json!(value))
+                        }).collect::<Vec<_>>().join(",");
+                        ask = Some(format!("ask {args} 1={} {}={}", w.expected, answers.len()+1, !w.expected));
+                    } else {
+                        return Err(failure.message);
+                    }
+                }
+            }
+        } else {
+            first = Some(candidate);
+        }
+        answers.push(text);
+    }
+    if answers.is_empty() {
+        return Err("E_NO_CHOICE".into());
+    }
+    if schema {
+        return Ok(serde_json::json!({"type":"string","enum":answers}).to_string());
+    }
+    if let Some(question) = ask {
+        answers.push(question);
+    }
+    Ok(answers.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHOP: &str = "fn high(n: Int) -> Bool:\n    return n >= 500\nfn low(n: Int) -> Bool:\n    return n >= 300\nfn ship(total: Int) -> Bool:\n    return ?\n";
+
+    #[test]
+    fn distinguishing_input_and_exact_enum() {
+        assert_eq!(choices(SHOP, &[], false).unwrap(),
+            "high(total)\nlow(total)\nask total=300 1=false 2=true");
+        assert_eq!(choices(SHOP, &["total=300=>true"], false).unwrap(), "low(total)");
+        let schema = choices(SHOP, &["total=300=>false"], true).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&schema).unwrap(),
+            serde_json::json!({"type":"string","enum":["high(total)"]}));
+        assert_eq!(choices(SHOP, &["total=10=>true"], true).unwrap_err(), "E_NO_CHOICE");
+        for bad in ["missing=1=>true", "total=false=>false", "total=1,total=1=>true"] {
+            assert!(choices(SHOP, &[bad], false).unwrap_err().starts_with("E_CASE"));
+        }
+    }
+
+    #[test]
+    fn alias_and_typed_binding_avoid_invisible_functions_recursion_and_effects() {
+        let files = Sources::from([
+            ("rules.ahs".into(), "fn free(premium: Bool, n: Int) -> Bool:\n    return premium and n >= 300\n".into()),
+            ("main.ahs".into(), "import \"rules\" as r\nfn noise(n: Int) -> Bool:\n    print(n)\n    return true\nfn cycle(n: Int) -> Bool:\n    return ship(n)\nfn wrong(s: Str) -> Bool:\n    return false\n# @id P\nfn ship(total: Int) -> Bool:\n    return ?\n".into()),
+        ]);
+        assert_eq!(project_choices(files, "P", &["total=300=>true"], false).unwrap(), "r.free(true,total)");
+        for draft in ["fn ship(x: Bool) -> Bool:\n    return x\n", "fn ship(x: Bool) -> Bool:\n    return ?\n    return ?\n"] {
+            assert!(choices(draft, &[], false).unwrap_err().starts_with("E_HOLE"));
+        }
+    }
+}

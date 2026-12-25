@@ -5,6 +5,9 @@ use crate::{desugar, modules};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+mod choices;
+pub use choices::{choices, project_choices};
+
 type Sources = BTreeMap<String, String>;
 
 type Node = (String, String);
@@ -17,9 +20,7 @@ pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
-/// Resolve an explicit marker from the current input. A duplicate in an invalid
-/// module also counts, and a cached path or line number cannot select a target.
-pub fn resolve_id(files: &Sources, id: &str) -> Result<Node, String> {
+fn id_location<'a>(files: &'a Sources, id: &str) -> Result<(&'a String, usize), String> {
     if !valid_id(id) {
         return Err("E_ID".into());
     }
@@ -37,7 +38,13 @@ pub fn resolve_id(files: &Sources, id: &str) -> Result<Node, String> {
             }
         }
     }
-    let (path, line) = found.ok_or("E_NAME")?;
+    found.ok_or_else(|| "E_NAME".into())
+}
+
+/// Resolve an explicit marker from the current input. A duplicate in an invalid
+/// module also counts, and a cached path or line number cannot select a target.
+pub fn resolve_id(files: &Sources, id: &str) -> Result<Node, String> {
+    let (path, line) = id_location(files, id)?;
     let module = ProjectModule::load(path, files, &mut (256 << 20))?;
     let name = module
         .program
@@ -147,7 +154,10 @@ fn bundle(
         #[cfg(windows)]
         let key = &key.replace('\\', "/")[..];
         let source = files.get(key).ok_or(missing)?;
-        charge(remaining, source.len())?;
+        if let Err(e) = charge(remaining, source.len()) {
+            *remaining = 0;
+            return Err(e);
+        }
         Ok(source.clone())
     })
     .map_err(|e| format!("E_IMPORT L{}", e.line))
