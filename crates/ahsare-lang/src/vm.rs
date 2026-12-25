@@ -336,7 +336,7 @@ pub(crate) enum Op {
     /// `a + b` (and `-`, `*`, `<`, `<=`, `>`, `>=`, `==`) of a program whose classes take
     /// that operator: two numbers at `base` and `base + 1` are answered here, and anything
     /// else is a [`Op::Call`] of `f`, the operator's function (`habit_ops.rs`,
-    /// docs/DESIGN_V169.md).
+    /// docs/DESIGN_V172.md).
     OCall {
         op: BinOp,
         rel: u16,

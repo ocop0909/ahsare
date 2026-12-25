@@ -1,49 +1,25 @@
-# DESIGN V169: two numbers beside a class that takes `+` pay nothing for it
+# Ahsare 0.4: the whole expression around a call, worked out ahead
 
-Since DESIGN_V64, an operator that one of the program's classes takes (`__add__`,
-`__mul__`, `__lt__`, ...) is a call of a function written for the program, at every place
-the operator stands:
+> **Türkçe özet:** Bir döngünün önceden hesapladığı çağrı artık içinde durduğu ifadenin tamamına genişliyor: `cost(a) + cost(b)` gibi iki çağrı, `f(x) % 10`, `str(f(x))` ya da `max(f(x), f(2 * x))` bir bütün olarak bütün çekirdeklerde hesaplanıyor, yorumlayıcıda da derlenen programlarda da.
+> - **Yapılan.** Şimdiye kadar yalnızca ilk çağrı önceden hesaplanıyordu; aynı ifadedeki ikinci çağrı her turda tek çekirdekte yapılıyordu. Artık her turda hesaplanan ve hiçbir şeyi değiştirmeyen en büyük ifade alınıyor.
+> - **Ölçülen.** 4 çekirdekli makinede yeni ölçüm programı (`bench/parallel/two_calls.py`): `ahsare run` yaklaşık 32 ms'den 21 ms'ye, derlenmiş halinde 35 ms'den 21 ms'ye (Python yaklaşık 390 ms). İki nesnenin puanını toplayan bir döngüde yorumlayıcı 74 ms'den 40 ms'ye, derlenmiş 100 ms'den 56 ms'ye.
+> - **Sınır.** İfadede ekrana yazan ya da bir şeyi değiştiren bir çağrı varsa (`f(x) + noisy(x)`) yalnızca ilk çağrı alınıyor; `and`/`or`'un ikinci yanı ve liste kavrayışları ifadeye katılmıyor.
 
-    a + b   →   __py_o_add(a, b)
+Not released yet: in `main` after 0.4.0-alpha.13.
 
-    fn __py_o_add(a, b):
-        if type(a) == "Vec":
-            return __py_c_Vec___add__(a, b)
-        return a + b
+## Why
 
-That keeps Python's meaning for objects, but every `+` of the program pays a call, a `type`
-and a comparison of texts. That includes the `+` of two plain numbers in a loop that
-never sees an object. One class with `__add__` made a loop of a million `s = s + i * 3`
-(`bench/pyspeed/ops_beside.py`) 20 times slower: 53 ms, against 2.5 ms without the class
-and 74 ms in Python.
+A loop worked out ahead the first call of the program's own functions it makes on every pass. In `out.append(cost(p[0]) + cost(p[1]))` that is `cost(p[0])`; `cost(p[1])` was made on every pass, on one core, so the loop could at best halve its time.
 
-## What changed
+## How
 
-- `vm.rs`: a call of such a function for `+`, `-`, `*`, `<`, `<=`, `>`, `>=` or `==` with two
-  arguments is the new instruction `OCall`. It works its two arguments out into the places a
-  call takes them from. Two numbers there are answered as `Bin` answers them (the same
-  `number_plain`), with no call. Anything else, or two numbers whose answer `Bin` would not
-  give either (a whole number past 64 bits), is the call of the function as before.
-  `/`, `//` and `%` keep the call: Python's meaning of these on numbers is not that of
-  `Bin`.
-- `vmjit_cg.rs`: machine code reads `OCall` as it reads `Bin` (two numbers of known kinds in
-  registers, anything else a step of the instruction list), and counts it with the calls
-  when it works out what an instruction may change.
+`par::always_called` now lists, besides the calls, the operations (`a + b`, `-a`) made on every pass, inner before outer. `par::grown` takes the call found and walks outward to the largest of them, or of the calls (builtins too), that holds it, changes nothing and reads only what the call may (`steady`), with no comprehension and no hidden call inside. That expression is what the loop works out ahead and where it reads the value; the rest of the machinery is unchanged, so a value is still checked against its element where the loop walks a list, and an error in either call stops the loop at the same pass as on one core.
 
-## Measured
+## Measurements
 
-- `bench/pyspeed/ops_beside.py`: 53 / 7.2 ms (main / new; Python 74). Instructions 131M /
-  19M (200,000 passes).
-- `bench/pyspeed/vec_ops.py` (bodies moved by vectors with `__add__` and `__mul__`): 109 /
-  90 ms, Python 45 to 52. Objects stay behind Python here: every step makes two objects
-  and calls three functions (DESIGN_V168 made the objects cheaper).
+4-core cloud machine, clang 18, five runs each, ms (other checks running beside): `bench/parallel/two_calls.py` `ahsare run` 29 to 37 against 21 to 22 (first run 38); built 32 to 39 against 21 to 22; Python 375 to 399.
 
-## Checked
+## Checks
 
-- 150 generated programs with a class that takes one to five of `+`, `+` from the right,
-  `-`, `*`, `*` from the right, `<`, `<=`, `>`, `==`. Each applies every operator to objects,
-  whole numbers, floats, `True`, `2**63 - 1`, `2**70`, texts, lists and names, inside a
-  loop and beside sums of plain numbers. Output as with the build before (145 the same as
-  Python, the same 5 different).
-- 400 general generated programs: no difference. Survey of the bench programs: same output.
-- Library tests, with `v169_tests.rs`; clippy.
+- `v169_tests.rs`: two calls in one expression, builtins around a call, a condition, `max` of two calls, a call that prints (stays where it is), errors in order from either call; the interpreter prints what it prints with the analysis off, a built program the same on four threads forced and on one.
+- 200 random programs (742 loops taken) of expressions such as `f(x) + f(x + 1)`, `bad(x) + bad(x + 1)`, `f(x) if x % 2 else f(x + 3)`, `f(x) + noisy(x)`, `f(x) + grow(x)`, `f(x) and bad(x)`, `f(f(x) % 20)`, over numbers, objects and rows of objects, with bodies that change the list or the objects: interpreter on one thread, forced on four and with defaults the same; one thread the same as the previous build.
