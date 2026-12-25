@@ -12,7 +12,7 @@ use std::path::PathBuf;
 pub(super) fn err(s: &str) -> CliError {
     CliError::Diagnostic(s.into())
 }
-fn home() -> Result<PathBuf> {
+pub(super) fn home() -> Result<PathBuf> {
     let d = directory()?.join(project_key(&root()?));
     fs::create_dir_all(&d)?;
     Ok(d)

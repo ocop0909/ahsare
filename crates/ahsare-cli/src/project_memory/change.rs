@@ -98,7 +98,11 @@ pub(super) fn check_file(root: &Path, file: &str, old: &str) -> Result<()> {
     Ok(())
 }
 
-fn write(root: &Path, files: &Sources, writes: &Sources, policy: &Option<String>) -> Result<()> {
+pub(super) fn retain(text:&str,plan:&intent::Plan)->Result<()> {
+    save(&cache(&root()?,&plan.revision)?,&Request{strict:plan.strict,text:text.to_owned()})
+}
+
+pub(super) fn write(root: &Path, files: &Sources, writes: &Sources, policy: &Option<String>) -> Result<()> {
     transact(
         root,
         files,

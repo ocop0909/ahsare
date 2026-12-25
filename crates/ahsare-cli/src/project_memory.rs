@@ -3,6 +3,7 @@
 pub(crate) mod agent;
 pub(crate) mod cases;
 pub(crate) mod change;
+pub(crate) mod intent;
 mod limits;
 pub(crate) mod migrate;
 pub(crate) mod workflow;

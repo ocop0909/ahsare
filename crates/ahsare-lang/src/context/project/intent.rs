@@ -395,6 +395,7 @@ pub fn plan(
                 }
                 Vec::new()
             } else {
+                let spec=expand_points(spec)?;
                 if spec.split('|').count() > 8 {
                     return Err(LIMIT.into());
                 }
@@ -578,4 +579,24 @@ pub fn tests(files: &Sources, plan: &Plan) -> Result<Vec<serde_json::Value>, Str
         }
     }
     Ok(rows)
+}
+
+/// A finite set covers its listed points only. Lower to existing disjoint boxes
+/// so exclusions, overlap checks and counterexamples retain the same meaning.
+pub fn expand_points(spec:&str)->Result<String,String>{
+    if !spec.contains("={"){return Ok(spec.into());}
+    let mut result=Vec::new();
+    for term in spec.split('|'){
+        if let Some((head,tail))=term.split_once("={"){
+            let (values,value)=tail.split_once("}=>").ok_or("E_POINTS")?;
+            let mut numbers=BTreeSet::new();
+            for s in values.split(','){
+                if !numbers.insert(s.parse::<i64>().map_err(|_|"E_POINTS")?){return Err("E_POINTS duplicate".into());}
+                if numbers.len()>8{return Err(LIMIT.into());}
+            }
+            result.extend(numbers.into_iter().map(|n|format!("{head}={n}=>{value}")));
+        }else{result.push(term.to_owned());}
+        if result.len()>8{return Err(LIMIT.into());}
+    }
+    Ok(result.join("|"))
 }
