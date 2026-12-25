@@ -115,3 +115,8 @@ Two walks written the way Python programmers write them (docs/DESIGN_V158.md):
 | :--- | :--- |
 | `grid_bfs.py` | a breadth-first walk of a 400 by 400 grid: `for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):` and distances under `(x, y)` keys |
 | `neighbours.py` | a breadth-first walk of a graph whose steps from a node are written out: `for w in (a, b, c):` |
+
+## Pairs from `zip` in a comprehension
+
+`matmul_zip.py` (docs/DESIGN_V162.md): 90 by 90 matrices multiplied with
+`sum(x * y for x, y in zip(row, col))`.

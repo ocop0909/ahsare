@@ -54,6 +54,7 @@ pub(crate) fn run(program: &mut Program, methods: Vec<MethodDecl>) -> Result<(),
     }
     count_in_loops(program);
     tuples_once(program);
+    zip_comprehensions(program);
     let checked = !CONTRACTS_OFF.with(std::cell::Cell::get);
     let proved = if checked
         && PROVED_SKIPPED.with(std::cell::Cell::get)
@@ -1353,6 +1354,151 @@ pub(crate) fn walk_program_stmts(program: &mut Program, f: &mut dyn FnMut(&mut S
 /// keys, the same error for anything else), so the names take the same values in the same
 /// order. Only the parser's own form of the loop is changed, and not in a program that has a
 /// function of its own named `enumerate`.
+/// `[f(x, y) for x, y in zip(xs, ys)]` (and `sum(... for x, y in zip(xs, ys))`) over two
+/// names: when both hold lists, the comprehension walks the places up to the shorter one's
+/// length and reads `xs[i]` and `ys[i]` where it read `x` and `y`, with no list of pairs
+/// made (docs/DESIGN_V162.md). For anything else, the comprehension as it was written.
+fn zip_comprehensions(program: &mut Program) {
+    let own = program.functions.iter().any(|f| {
+        matches!(
+            f.name.as_str(),
+            "zip" | "len" | "min" | "type" | "abs" | "max" | "int" | "float" | "round" | "pow"
+        )
+    });
+    if own {
+        return;
+    }
+    /// Whether an item could see a name of its own or change a list it walks: a nested
+    /// comprehension or lambda, or any call but of a few built-ins that only read numbers.
+    fn names_bound(e: &mut Expr, names: &[&str]) -> bool {
+        const READS: &[&str] = &["abs", "min", "max", "len", "int", "float", "round", "pow"];
+        let reads = |name: &str| {
+            READS.contains(&name)
+                || [
+                    crate::pyrt::MOD_FN,
+                    crate::pyrt::FDIV_FN,
+                    crate::pyrt::STR_FN,
+                    crate::habit_calls::FLOOR_DIV_FN,
+                ]
+                .contains(&name)
+        };
+        let mut found = false;
+        walk_expr(e, &mut |x| match x {
+            Expr::ListComp { vars, .. } if vars.iter().any(|v| names.contains(&v.as_str())) => {
+                found = true;
+            }
+            Expr::Call { name, .. } if !reads(name) => found = true,
+            Expr::MethodCall { .. } => found = true,
+            _ => {}
+        });
+        found
+    }
+    fn put(e: &mut Expr, from: &str, to: &Expr) {
+        walk_expr(e, &mut |x| {
+            if matches!(x, Expr::Var(v, _) if v == from) {
+                *x = to.clone();
+            }
+        });
+    }
+    let mut n = 0;
+    walk_program_exprs(program, &mut |e| {
+        let Expr::ListComp {
+            item,
+            vars,
+            iter,
+            cond,
+            line,
+        } = e
+        else {
+            return;
+        };
+        let line = *line;
+        let (Some(x), Some(y), 2) = (vars.first(), vars.get(1), vars.len()) else {
+            return;
+        };
+        // The parser's `for x, y in ...` walks `__pairs(...)`.
+        let iter = match &**iter {
+            Expr::Call { name, args, .. } if name == stdlib::PAIRS_FN && args.len() == 1 => {
+                &args[0]
+            }
+            other => other,
+        };
+        let Expr::Call { name, args, .. } = iter else {
+            return;
+        };
+        let (Some(Expr::Var(xs, _)), Some(Expr::Var(ys, _)), 2) =
+            (args.first(), args.get(1), args.len())
+        else {
+            return;
+        };
+        let (xs, ys) = (xs.clone(), ys.clone());
+        let (x, y) = (x.clone(), y.clone());
+        let (xs, ys, x, y) = (xs.as_str(), ys.as_str(), x.as_str(), y.as_str());
+        if name != "zip" || x == y {
+            return;
+        }
+        let bound = [x, y];
+        if bound.contains(&xs) || bound.contains(&ys) {
+            return;
+        }
+        let mut item2 = (**item).clone();
+        let mut cond2 = cond.as_deref().cloned();
+        if names_bound(&mut item2, &bound) || cond2.as_mut().is_some_and(|c| names_bound(c, &bound))
+        {
+            return;
+        }
+        n += 1;
+        let at = format!("__zip_at_{n}");
+        let index = |list: &str| Expr::Index {
+            target: Box::new(Expr::Var(list.to_string(), line)),
+            index: Box::new(Expr::Var(at.clone(), line)),
+            line,
+        };
+        let (ix, iy) = (index(xs), index(ys));
+        put(&mut item2, x, &ix);
+        put(&mut item2, y, &iy);
+        if let Some(c) = cond2.as_mut() {
+            put(c, x, &ix);
+            put(c, y, &iy);
+        }
+        let call = |name: &str, args: Vec<Expr>| Expr::Call {
+            name: name.to_string(),
+            args,
+            line,
+        };
+        let len_of = |v: &str| call("len", vec![Expr::Var(v.to_string(), line)]);
+        let is_list = |v: &str| Expr::Binary {
+            op: BinOp::Eq,
+            left: Box::new(call("type", vec![Expr::Var(v.to_string(), line)])),
+            right: Box::new(Expr::StrLit("List".into(), line)),
+            line,
+        };
+        let fast = Expr::ListComp {
+            item: Box::new(item2),
+            vars: vec![at.clone()],
+            iter: Box::new(Expr::Range {
+                start: Box::new(Expr::IntLit(0, line)),
+                end: Box::new(call("min", vec![len_of(xs), len_of(ys)])),
+                line,
+            }),
+            cond: cond2.map(Box::new),
+            line,
+        };
+        let written = std::mem::replace(e, Expr::UnitLit(line));
+        *e = Expr::Cond {
+            cond: Box::new(Expr::Binary {
+                op: BinOp::And,
+                left: Box::new(is_list(xs)),
+                right: Box::new(is_list(ys)),
+                line,
+            }),
+            then_expr: Box::new(fast),
+            else_expr: Box::new(written),
+            line,
+        };
+    });
+}
+
 /// `if ... (x, y) ...:` that uses the same tuple of names again in its condition or blocks,
 /// as `(nx, ny) not in seen` and `seen.add((nx, ny))` do: the tuple is made once, before the
 /// `if`, and every use reads it (docs/DESIGN_V160.md). Only where each name was set by an
