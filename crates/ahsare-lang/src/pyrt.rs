@@ -100,6 +100,10 @@ pub(crate) const IXOR_FN: &str = "__py_ixor";
 /// `a &= b`: of two sets, `a` itself given the members both have (CPython's
 /// `set_intersection_update`); anything else is `a & b`.
 pub(crate) const IAND_FN: &str = "__py_iand";
+/// The first key of a map, the one `next(iter(m))` gives, as a list of it alone (empty
+/// for an empty map); the whole list of keys where the walk is not at hand
+/// (docs/DESIGN_V141.md).
+pub(crate) const FIRSTKEY_FN: &str = "__py_first_key";
 /// `a << n`, `a >> n` on whole numbers.
 pub(crate) const SHL_FN: &str = "__py_shl";
 /// What a generator that never ends was asked for: taken by the generator (`pylib.rs`).
@@ -210,6 +214,7 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         | JSON_FN => 1,
         ARGV_FN | NOW_FN | ORDER_FN | GENB_FN => 0,
         ZIPDICT_FN => 2,
+        FIRSTKEY_FN => 1,
         DDICT_FN | DDNEW_FN | APPEND_FN | FILL_FN | IS_FN | BOR_FN | BAND_FN | BXOR_FN
         | IXOR_FN | IAND_FN | SHL_FN | SHR_FN | MARK_FN | WHY_FN | MOD_FN => 2,
         SET_FN | TUPLE_FN | WHAT_FN | SETGENB_FN | DICTOF_FN => 1,
@@ -486,6 +491,18 @@ pub(crate) fn call_with_arity(
                 Ok(held)
             }
             _ => bits(BXOR_FN, &args[0], &args[1]),
+        },
+        FIRSTKEY_FN => match &args[0] {
+            Value::Map(m) => Ok(Value::list(
+                m.first_walked()
+                    .map(|k| crate::map_keys::value_of(k.as_str()))
+                    .into_iter()
+                    .collect(),
+            )),
+            other => Err(err(format!(
+                "`{FIRSTKEY_FN}` needs a map, found {}",
+                crate::stdlib::type_name(other)
+            ))),
         },
         IAND_FN => match (&args[0], &args[1]) {
             (Value::Map(a), Value::Map(b)) if a.is_set() && b.is_set() => {
