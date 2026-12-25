@@ -11852,24 +11852,97 @@ static void ahs_par_thread_done(void) {
 }
 
 #if AHS_PAR_OK
+/* Worker threads kept between jobs (docs/DESIGN_V155.md): a job wakes the threads already
+   there instead of starting new ones, which costs a program that spreads many small jobs
+   (a row of a table at a time) far less. Each job still finds a worker as a new thread did:
+   no try frame, no roots, nothing raised, and what it made for itself is given back at the
+   end of the job. */
 #ifdef _WIN32
-static unsigned long __stdcall ahs_par_thread(void *arg) {
-    ahs_par_work((AhsParJob *)arg);
-    ahs_par_thread_done();
-    return 0;
-}
+typedef struct { void *p; } AhsSrw;
+__declspec(dllimport) void __stdcall AcquireSRWLockExclusive(AhsSrw *);
+__declspec(dllimport) void __stdcall ReleaseSRWLockExclusive(AhsSrw *);
+__declspec(dllimport) int __stdcall SleepConditionVariableSRW(AhsSrw *, AhsSrw *, unsigned long, unsigned long);
+__declspec(dllimport) void __stdcall WakeAllConditionVariable(AhsSrw *);
+static AhsSrw ahs_pool_mu, ahs_pool_wake, ahs_pool_idle;
+#define AHS_POOL_LOCK() AcquireSRWLockExclusive(&ahs_pool_mu)
+#define AHS_POOL_UNLOCK() ReleaseSRWLockExclusive(&ahs_pool_mu)
+#define AHS_POOL_WAIT(c) SleepConditionVariableSRW(&(c), &ahs_pool_mu, 0xFFFFFFFFUL, 0)
+#define AHS_POOL_WAKE(c) WakeAllConditionVariable(&(c))
 #else
-static void *ahs_par_thread(void *arg) {
+static pthread_mutex_t ahs_pool_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t ahs_pool_wake = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t ahs_pool_idle = PTHREAD_COND_INITIALIZER;
+#define AHS_POOL_LOCK() pthread_mutex_lock(&ahs_pool_mu)
+#define AHS_POOL_UNLOCK() pthread_mutex_unlock(&ahs_pool_mu)
+#define AHS_POOL_WAIT(c) pthread_cond_wait(&(c), &ahs_pool_mu)
+#define AHS_POOL_WAKE(c) pthread_cond_broadcast(&(c))
+#endif
+static AHS_TLS int ahs_par_inside;
+static AhsParJob *ahs_pool_job;
+static unsigned long ahs_pool_gen;
+static int ahs_pool_made, ahs_pool_want, ahs_pool_busy;
+
+static inline void ahs_pool_pause(void) {
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    __asm__ __volatile__("yield");
+#endif
+}
+
+/* One job on a kept worker, from the state a new thread would start with. */
+static void ahs_pool_run(AhsParJob *job) {
 #if defined(AHS_TLS_SLOW)
     AhsHot mine;
     memset(&mine, 0, sizeof mine);
     ahs_hot_mine = &mine;
 #endif
-    ahs_par_work((AhsParJob *)arg);
+    ahs_try_top = NULL;
+    ahs_roots_len = 0;
+    ahs_raising_user = 0;
+    ahs_par_inside = 0;
+    ahs_par_work(job);
     ahs_par_thread_done();
-    return NULL;
-}
+    ahs_key_scratch_cap = 0;
+    ahs_key_enc_room.len = ahs_key_enc_room.cap = 0;
+#if defined(AHS_TLS_SLOW)
+    ahs_hot_mine = NULL;
 #endif
+}
+
+#ifdef _WIN32
+static unsigned long __stdcall ahs_par_thread(void *arg) {
+#else
+static void *ahs_par_thread(void *arg) {
+#endif
+    unsigned long seen = (unsigned long)(uintptr_t)arg;
+    for (;;) {
+        AhsParJob *job;
+        int spin;
+        /* A job often follows the last one closely (the next row of a table): look for it a
+           little while before sleeping, so waking costs nothing then. */
+        for (spin = 0; spin < 4000 && __atomic_load_n(&ahs_pool_gen, __ATOMIC_ACQUIRE) == seen; spin++)
+            ahs_pool_pause();
+        AHS_POOL_LOCK();
+        while (ahs_pool_gen == seen || ahs_pool_want == 0) {
+            seen = ahs_pool_want == 0 ? ahs_pool_gen : seen;
+            AHS_POOL_WAIT(ahs_pool_wake);
+        }
+        seen = ahs_pool_gen;
+        ahs_pool_want--;
+        job = ahs_pool_job;
+        AHS_POOL_UNLOCK();
+        ahs_pool_run(job);
+        AHS_POOL_LOCK();
+        if (__atomic_sub_fetch(&ahs_pool_busy, 1, __ATOMIC_ACQ_REL) == 0) AHS_POOL_WAKE(ahs_pool_idle);
+        AHS_POOL_UNLOCK();
+    }
+#ifdef _WIN32
+    return 0;
+#else
+    return NULL;
+#endif
+}
 #endif
 
 /* Runs the job on `threads` threads (this one among them); 0 when no thread could start. */
@@ -11879,11 +11952,6 @@ static int ahs_par_spread(AhsParJob *j, int threads) {
     int saved_depth = ahs_call_depth;
     AhsTry *saved_try = ahs_try_top;
     size_t saved_roots = ahs_roots_len;
-#ifdef _WIN32
-    void *th[64];
-#else
-    pthread_t th[64];
-#endif
     /* The one-character texts are made on first use: all of them now, before threads read. */
     for (k = 0; k < 128; k++) {
         char c = (char)k;
@@ -11895,38 +11963,52 @@ static int ahs_par_spread(AhsParJob *j, int threads) {
     ahs_hot_mine = &mine;
 #endif
     ahs_par_on = 1;
-    for (k = 0; k < threads - 1; k++) {
+    /* Workers that are missing are started once and kept; the job then wakes `made` of them. */
+    AHS_POOL_LOCK();
+    while (ahs_pool_made < threads - 1 && ahs_pool_made < 63) {
 #ifdef _WIN32
-        th[made] = CreateThread(NULL, AHS_STACK_BYTES, ahs_par_thread, j, 0x00010000UL, NULL);
-        if (!th[made]) break;
+        void *h = CreateThread(NULL, AHS_STACK_BYTES, ahs_par_thread,
+                               (void *)(uintptr_t)ahs_pool_gen, 0x00010000UL, NULL);
+        if (!h) break;
+        CloseHandle(h);
 #else
+        pthread_t th;
         pthread_attr_t attr;
         if (pthread_attr_init(&attr) != 0) break;
         if (pthread_attr_setstacksize(&attr, AHS_STACK_BYTES) != 0 ||
-            pthread_create(&th[made], &attr, ahs_par_thread, j) != 0) {
+            pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED) != 0 ||
+            pthread_create(&th, &attr, ahs_par_thread, (void *)(uintptr_t)ahs_pool_gen) != 0) {
             pthread_attr_destroy(&attr);
             break;
         }
         pthread_attr_destroy(&attr);
 #endif
-        made++;
+        ahs_pool_made++;
     }
+    made = ahs_pool_made < threads - 1 ? ahs_pool_made : threads - 1;
     if (!made) {
+        AHS_POOL_UNLOCK();
         ahs_par_on = 0;
         return 0;
     }
+    ahs_pool_job = j;
+    ahs_pool_want = made;
+    __atomic_store_n(&ahs_pool_busy, made, __ATOMIC_RELAXED);
+    __atomic_store_n(&ahs_pool_gen, ahs_pool_gen + 1, __ATOMIC_RELEASE);
+    AHS_POOL_WAKE(ahs_pool_wake);
+    AHS_POOL_UNLOCK();
     /* This thread works too, as a worker, and is itself again afterwards. */
     ahs_try_top = NULL;
     ahs_par_work(j);
     ahs_in_worker = 0;
-    for (k = 0; k < made; k++) {
-#ifdef _WIN32
-        WaitForSingleObject(th[k], 0xFFFFFFFFUL);
-        CloseHandle(th[k]);
-#else
-        pthread_join(th[k], NULL);
-#endif
+    {
+        int spin;
+        for (spin = 0; spin < 20000 && __atomic_load_n(&ahs_pool_busy, __ATOMIC_ACQUIRE) > 0; spin++)
+            ahs_pool_pause();
     }
+    AHS_POOL_LOCK();
+    while (ahs_pool_busy > 0) AHS_POOL_WAIT(ahs_pool_idle);
+    AHS_POOL_UNLOCK();
     ahs_par_on = 0;
 #if defined(AHS_TLS_SLOW)
     ahs_hot_main.roots = mine.roots;
@@ -12027,6 +12109,18 @@ static inline __attribute__((unused)) int ahs_par_same_pair(AV a, AV b) {
     }
     return 1;
 }
+/* How far a loop over the places of a list may work ahead from `from`: to the list's end and
+   to the first element a thread may not read, both as they are at this refill, since the
+   body may change the list (DESIGN_V156). */
+AHS_FN size_t ahs_par_upto(size_t n, AV l, size_t from) {
+    size_t k;
+    if (l.tag != AT_LIST) return 0;
+    if (n > l.u.l->len) n = l.u.l->len;
+    for (k = from; k < n; k++)
+        if (!ahs_par_ready(l.u.l->items[k])) return k;
+    return n;
+}
+
 AHS_FN int ahs_par_ready_items(AV l) {
     size_t k;
     if (ahs_par_threads() < 2) return 0;
@@ -12071,9 +12165,9 @@ AHS_FN AV ahs_par_list(size_t n, AhsParFn fn, void *ctx) {
             clock_t spent = clock() - t0;
             int go = ahs_par_eager();
             if (!go && t0 != (clock_t)-1 && spent > 0 &&
-                (double)spent * 1e6 / CLOCKS_PER_SEC >= 200.0) {
+                (double)spent * 1e6 / CLOCKS_PER_SEC >= 50.0) {
                 double rest = (double)spent / (double)i * (double)(n - i) / CLOCKS_PER_SEC;
-                if (rest >= 0.002)
+                if (rest >= 0.0002)
                     go = 1;
                 else if (rest < 0.0005)
                     threads = 1;
@@ -12185,9 +12279,9 @@ AHS_FN AV ahs_par_window(size_t n, size_t from, AhsParFn fn, void *ctx, int *use
     for (i = 0; i < w; i++) {
         if (!go && i >= 1 && (i & (i - 1)) == 0 && t0 != (clock_t)-1) {
             clock_t spent = clock() - t0;
-            if (spent > 0 && (double)spent * 1e6 / CLOCKS_PER_SEC >= 200.0) {
+            if (spent > 0 && (double)spent * 1e6 / CLOCKS_PER_SEC >= 50.0) {
                 double rest = (double)spent / (double)i * (double)(w - i) / CLOCKS_PER_SEC;
-                if (rest >= 0.002) go = 1;
+                if (rest >= 0.0002) go = 1;
             }
         }
         if (go) {
