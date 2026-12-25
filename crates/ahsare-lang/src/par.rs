@@ -445,6 +445,31 @@ impl<'a> Effects<'a> {
         found || has_place_change(body)
     }
 
+    /// [`Self::changes_in_place`], but for changes made straight to one of `own`: a list
+    /// method on it, or a place in it set (docs/DESIGN_V163.md).
+    fn changes_in_place_but(&self, body: &[Stmt], own: &HashSet<String>) -> bool {
+        let mine = |e: &Expr| matches!(e, Expr::Var(n, _) if own.contains(n));
+        let mut found = false;
+        stmt_exprs(body, &mut |e| {
+            visit(e, &mut |x| match x {
+                Expr::MethodCall { method, target, .. } if changes_target(method) && !mine(target) => {
+                    found = true
+                }
+                Expr::Call { name, args, .. }
+                    if self
+                        .changes
+                        .get(name.as_str())
+                        .is_some_and(|c| !c.is_empty())
+                        || !self.call_safe(name, args) && !has_effect(name) =>
+                {
+                    found = true;
+                }
+                _ => {}
+            });
+        });
+        found || has_place_change_but(body, &mine)
+    }
+
     /// The parameters `f` changes, or `None` when it changes something outside itself.
     fn read_fn(&self, f: &FnDecl) -> Option<BTreeSet<usize>> {
         // The network, tools, the clock: whatever else the function is allowed to reach.
@@ -1291,6 +1316,7 @@ fn rewrite_loops(
             over,
             place,
         }) = loop_fit(var, iter, inner, effects, true, true)
+            .map(|fit| with_own(fit, iter, inner, &own_lists(&body[..k]), effects))
         else {
             k += 1;
             continue;
@@ -1632,6 +1658,102 @@ fn has_place_change(body: &[Stmt]) -> bool {
     })
 }
 
+/// [`has_place_change`], but for a place set straight in a list `mine` names.
+fn has_place_change_but(body: &[Stmt], mine: &dyn Fn(&Expr) -> bool) -> bool {
+    body.iter().any(|s| match s {
+        Stmt::IndexAssign { target, .. } => !mine(target),
+        Stmt::FieldAssign { .. } => true,
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => has_place_change_but(then_body, mine) || has_place_change_but(else_body, mine),
+        Stmt::While { body, .. } | Stmt::For { body, .. } => has_place_change_but(body, mine),
+        Stmt::Try { body, handler, .. } => {
+            has_place_change_but(body, mine) || has_place_change_but(handler, mine)
+        }
+        _ => false,
+    })
+}
+
+/// Lists and maps the block made just before a loop that nothing else holds: the last
+/// statement that names one, before the loop, sets it to a list or map made there
+/// (`out = []`, `d = {}`, a comprehension). A change the loop makes straight to one of them
+/// (`out.append(v)`, `d[k] = v`) changes no value the calls could read (docs/DESIGN_V163.md).
+fn own_lists(before: &[Stmt]) -> HashSet<String> {
+    let mut own = HashSet::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for s in before.iter().rev() {
+        if let Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. } = s {
+            if !seen.contains(name)
+                && matches!(value, Expr::ListLit(..) | Expr::MapLit(..) | Expr::ListComp { .. })
+            {
+                own.insert(name.clone());
+            }
+        }
+        mentions(std::slice::from_ref(s), &mut seen);
+    }
+    own
+}
+
+/// Every name the statements read or set.
+fn mentions(body: &[Stmt], out: &mut HashSet<String>) {
+    stmt_exprs(body, &mut |e| {
+        visit(e, &mut |x| {
+            if let Expr::Var(n, _) = x {
+                out.insert(n.clone());
+            }
+        })
+    });
+    for s in body {
+        match s {
+            Stmt::Let { name, .. } | Stmt::Assign { name, .. } | Stmt::CompoundAssign { name, .. } => {
+                out.insert(name.clone());
+            }
+            Stmt::For { var, body, .. } => {
+                out.insert(var.clone());
+                mentions(body, out);
+            }
+            Stmt::While { body, .. } => mentions(body, out),
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                mentions(then_body, out);
+                mentions(else_body, out);
+            }
+            Stmt::Try { body, handler, .. } => {
+                mentions(body, out);
+                mentions(handler, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A loop fit whose body changes values in place only straight in lists the block made for
+/// it (see [`own_lists`]): the loop changes nothing its calls could read, so it is worked out
+/// as one that changes nothing in place. Lists the loop walks or its calls read are not its
+/// own.
+fn with_own(mut fit: LoopFit, iter: &Expr, inner: &[Stmt], own: &HashSet<String>, effects: &Effects<'_>) -> LoopFit {
+    if !fit.in_place || own.is_empty() {
+        return fit;
+    }
+    let mut read = BTreeSet::new();
+    free_names(iter, &BTreeSet::new(), &mut read);
+    free_names(&fit.call, &BTreeSet::new(), &mut read);
+    if let Some(g) = &fit.guard {
+        free_names(g, &BTreeSet::new(), &mut read);
+    }
+    read.extend(effects.reads_of(&fit.call));
+    let own: HashSet<String> = own.iter().filter(|n| !read.contains(*n)).cloned().collect();
+    if !own.is_empty() && !effects.changes_in_place_but(inner, &own) {
+        fit.in_place = false;
+    }
+    fit
+}
+
 /// Whether the list a loop walks is made by the loop line itself, so nothing else holds it.
 fn fresh_list(e: &Expr) -> bool {
     match e {
@@ -1757,6 +1879,7 @@ pub(crate) fn aot_rewrite(program: &Program) -> AotRewrite {
         calls: loops.calls,
         values: loops.values,
         over: loops.over,
+        in_place: loops.in_place,
     }
 }
 
@@ -1777,6 +1900,9 @@ pub(crate) struct AotRewrite {
     pub(crate) values: HashMap<String, ValuesFrom>,
     /// The `__par_loop_N` of a loop over the places of a sequence, and its name.
     pub(crate) over: HashMap<String, String>,
+    /// The `__par_loop_N` whose body changes values in place: their threads read only
+    /// plain values (docs/DESIGN_V157.md).
+    pub(crate) in_place: HashSet<String>,
 }
 
 /// The loops `aot_rewrite` took and the functions it made for them.
@@ -1787,6 +1913,7 @@ struct AotLoops {
     calls: HashMap<String, Expr>,
     values: HashMap<String, ValuesFrom>,
     over: HashMap<String, String>,
+    in_place: HashSet<String>,
     count: usize,
 }
 
@@ -1794,7 +1921,11 @@ struct AotLoops {
 /// on every pass (see [`loop_fit`]), the call becomes `__par_loop_N(x, captured..)`. The
 /// dynamic C backend works those calls out ahead, on every core, in growing parts.
 fn aot_loops(body: &mut [Stmt], effects: &Effects<'_>, loops: &mut AotLoops) {
-    for st in body.iter_mut() {
+    for k in 0..body.len() {
+        let (before, rest) = body.split_at_mut(k);
+        let Some(st) = rest.first_mut() else {
+            continue;
+        };
         match st {
             Stmt::If {
                 then_body,
@@ -1820,7 +1951,9 @@ fn aot_loops(body: &mut [Stmt], effects: &Effects<'_>, loops: &mut AotLoops) {
                 line,
             } => {
                 aot_loops(inner, effects, loops);
-                let Some(fit) = loop_fit(var, iter, inner, effects, true, true) else {
+                let Some(fit) = loop_fit(var, iter, inner, effects, true, true)
+                    .map(|fit| with_own(fit, iter, inner, &own_lists(before), effects))
+                else {
                     continue;
                 };
                 // Hidden names are not captured, but for `zip`'s own lists.
@@ -1863,6 +1996,9 @@ fn aot_loops(body: &mut [Stmt], effects: &Effects<'_>, loops: &mut AotLoops) {
                 }
                 if let Some(seq) = &fit.over {
                     loops.over.insert(name.clone(), seq.clone());
+                }
+                if fit.in_place {
+                    loops.in_place.insert(name.clone());
                 }
                 loops.made.push(element_function(
                     name.clone(),

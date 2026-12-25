@@ -56,7 +56,12 @@ fn list_loops_are_taken() {
 #[test]
 fn a_list_loop_works_ahead_only_over_plain_elements() {
     let c = dynamic_c(&python(&format!("{WORK}{}", PROGRAMS[0])));
-    assert!(c.contains("ahs_par_ready_items(it"), "elements checked before threads read them");
+    // Records of plain values too where the body changes nothing in place
+    // (docs/DESIGN_V157.md).
+    assert!(
+        c.contains("ahs_par_ready_items(it") || c.contains("ahs_par_ready_items_deep(it"),
+        "elements checked before threads read them"
+    );
 }
 
 #[test]

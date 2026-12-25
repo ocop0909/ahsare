@@ -266,6 +266,8 @@ struct Emitter<'p> {
     /// The `__par_loop_N` of a loop over the places of a sequence (Python's `enumerate`), and
     /// the name holding the sequence (docs/DESIGN_V150.md).
     par_over: HashMap<String, String>,
+    /// The `__par_loop_N` whose body changes values in place (docs/DESIGN_V157.md).
+    par_in_place: std::collections::HashSet<String>,
     /// For each loop function `par::aot_rewrite` made, the call it stands for.
     par_calls: HashMap<String, Expr>,
     /// The C of this pass's parallel comprehensions: a context type and a function each.
@@ -290,6 +292,9 @@ struct ParLoop {
     snap: Option<String>,
     /// The elements are whole pairs (compared part by part).
     pairs: bool,
+    /// Records may be elements: the body changes nothing in place, so a record is the same
+    /// element while it is the same record (docs/DESIGN_V157.md).
+    deep: bool,
 }
 
 /// A comprehension whose element work `par::aot_rewrite` moved into functions of its own.
@@ -301,6 +306,9 @@ struct ParSite<'e> {
     /// Script names the functions read that are held as `AV`s: each must hold a number, a
     /// boolean or a text when the comprehension starts.
     dyn_reads: Vec<String>,
+    /// Whether threads may also read records of plain values: nothing runs between the work
+    /// ahead and its use that could change one in place (docs/DESIGN_V157.md).
+    deep: bool,
 }
 
 /// One step from a variable to the place an argument names (`xs[i]`, `p.items`).
@@ -537,6 +545,7 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         calls: par_calls,
         values: par_values,
         over: par_over,
+        in_place: par_in_place,
     } = crate::par::aot_rewrite(program);
     let program = &rewritten;
     if !program.views.is_empty() || !program.routes.is_empty() {
@@ -594,6 +603,7 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         par_reads,
         par_values,
         par_over,
+        par_in_place,
         par_calls,
         par_fns: String::new(),
         par_sites: 0,
@@ -2254,17 +2264,22 @@ impl<'p> Emitter<'p> {
             .user_fns
             .contains(cond_name.as_str())
             .then_some(cond_name.as_str());
+        // Records of plain values too, where the body changes nothing in place
+        // (docs/DESIGN_V157.md).
+        let deep = !pairs && !self.par_in_place.contains(name);
         let site = ParSite {
             item: name,
             cond,
             caps: &args[1..],
             dyn_reads,
+            deep,
         };
         let (id, px, guard) = self.emit_par_context(&site, elems)?;
         // As for a comprehension: threads read only numbers, booleans and texts, and an
         // element the body could change in place is never worked out ahead.
         let guard = match elems {
             ParElems::List(l) if pairs => format!("{guard} && ahs_par_ready_pairs({l})"),
+            ParElems::List(l) if deep => format!("{guard} && ahs_par_ready_items_deep({l})"),
             ParElems::List(l) => format!("{guard} && ahs_par_ready_items({l})"),
             ParElems::Range(_) => guard,
         };
@@ -2309,6 +2324,7 @@ impl<'p> Emitter<'p> {
                 s,
                 snap,
                 pairs,
+                deep,
             },
         )))
     }
@@ -2321,7 +2337,7 @@ impl<'p> Emitter<'p> {
         name: &str,
         args: &[Expr],
     ) -> Result<TV, LangError> {
-        let (pre, base, k, s, snap, pairs) = {
+        let (pre, base, k, s, snap, pairs, deep) = {
             let lp = &self.par_loops[at];
             (
                 lp.pre.clone(),
@@ -2330,6 +2346,7 @@ impl<'p> Emitter<'p> {
                 lp.s.clone(),
                 lp.snap.clone(),
                 lp.pairs,
+                lp.deep,
             )
         };
         let rep = self.result_rep(name);
@@ -2339,7 +2356,11 @@ impl<'p> Emitter<'p> {
         let same = match (&snap, args.first()) {
             (Some(snap), Some(first)) => {
                 let e = self.emit_tv(first)?;
-                let same = if pairs { "ahs_par_same_pair" } else { "ahs_par_same" };
+                let same = match (pairs, deep) {
+                    (true, _) => "ahs_par_same_pair",
+                    (false, true) => "ahs_par_same_deep",
+                    (false, false) => "ahs_par_same",
+                };
                 format!(" && {same}({}, {snap}.u.l->items[{pos}])", e.av())
             }
             _ => String::new(),
@@ -3545,6 +3566,8 @@ impl<'p> Emitter<'p> {
             cond: cond_name,
             caps: &args[1..],
             dyn_reads,
+            // Nothing runs between a comprehension's work ahead and its use.
+            deep: true,
         })
     }
 
@@ -3563,6 +3586,7 @@ impl<'p> Emitter<'p> {
         };
         let (id, px, guard) = self.emit_par_context(site, elems)?;
         let guard = match list {
+            Some(l) if site.deep => format!("{guard} && ahs_par_ready_items_deep({l})"),
             Some(l) => format!("{guard} && ahs_par_ready_items({l})"),
             None => guard,
         };
@@ -3652,7 +3676,15 @@ impl<'p> Emitter<'p> {
         w.push_str("    return 1;\n}\n");
         self.par_fns.push_str(&ctx);
         self.par_fns.push_str(&w);
-        // Only values a thread may read: numbers, booleans and texts.
+        // Only values a thread may read: numbers, booleans and texts, and records of them
+        // where nothing can change one in place meanwhile (docs/DESIGN_V157.md).
+        let ready = |v: &str| {
+            if site.deep {
+                format!("ahs_par_ready_deep({v}, 3)")
+            } else {
+                format!("ahs_par_ready({v})")
+            }
+        };
         let mut fit: Vec<String> = Vec::new();
         for (c, e) in caps.iter().zip(site.caps) {
             // `zip`'s own lists, which nothing changes: every element a thread may read
@@ -3660,11 +3692,11 @@ impl<'p> Emitter<'p> {
             if matches!(e, Expr::Var(n, _) if n.starts_with("__zip_")) {
                 fit.push(format!("{}.tag == AT_LIST && ahs_par_ready_items({})", c.av(), c.av()));
             } else if !c.rep.is_scalar() {
-                fit.push(format!("ahs_par_ready({})", c.av()));
+                fit.push(ready(&c.av()));
             }
         }
         for g in &site.dyn_reads {
-            fit.push(format!("ahs_par_ready({g})"));
+            fit.push(ready(g));
         }
         let guard = if fit.is_empty() {
             "1".to_string()
