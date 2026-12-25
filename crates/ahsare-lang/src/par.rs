@@ -1282,6 +1282,7 @@ fn rewrite_loops(
         let Some(LoopFit {
             elem,
             call,
+            sites,
             captured,
             guard,
             in_place,
@@ -1415,7 +1416,7 @@ fn rewrite_loops(
                 line,
             }
         };
-        replace_call(&mut new_body, &call, &read);
+        replace_call(&mut new_body, &sites, &read);
         // The position goes up at the start of every pass, so `continue` cannot skip it.
         // When the pass is past the part worked out ahead, the next part is worked out
         // from here: parts grow with the position, so a loop that ends early has done at
@@ -1532,9 +1533,9 @@ fn few_passes(iter: &Expr) -> bool {
 }
 
 /// Every place in `body` where `call` is written, as `with`.
-fn replace_call(body: &mut [Stmt], call: &Expr, with: &Expr) {
+fn replace_call(body: &mut [Stmt], sites: &[Expr], with: &Expr) {
     crate::desugar::walk_stmts(body, &mut |e| {
-        if e == call {
+        if sites.contains(e) {
             *e = with.clone();
         }
     });
@@ -1839,7 +1840,7 @@ fn aot_loops(body: &mut [Stmt], effects: &Effects<'_>, loops: &mut AotLoops) {
                     args,
                     line: *line,
                 };
-                replace_call(inner, &fit.call, &with);
+                replace_call(inner, &fit.sites, &with);
             }
             _ => {}
         }
@@ -1859,6 +1860,9 @@ fn aot_made(name: &str) -> bool {
 struct LoopFit {
     elem: String,
     call: Expr,
+    /// The places the loop writes the call: the call itself, or the two calls that `call`
+    /// joins as `a if cond else b`.
+    sites: Vec<Expr>,
     /// The condition of the `if` the call is made under, if any.
     guard: Option<Expr>,
     captured: Vec<String>,
@@ -2022,20 +2026,55 @@ pub(crate) enum ValuesFrom {
     Pair,
 }
 
+/// What [`guarded_call`] finds: the guard (none when the call is made on every pass), the
+/// call or calls joined as one expression, and the places in the loop where they are
+/// written.
+type Guarded = (Option<Expr>, Expr, Vec<Expr>);
+
+/// How many places in `body` hold `e`.
+fn count_expr(body: &[Stmt], e: &Expr) -> usize {
+    let mut n = 0;
+    stmt_exprs(body, &mut |x| {
+        crate::prove::visit(x, &mut |y| {
+            if y == e {
+                n += 1;
+            }
+        })
+    });
+    n
+}
+
 /// The first call `fit` takes that the loop makes on every pass where a chain of `if`s
 /// before it holds, each condition as steady: an `if` inside an `if`, or the `else` side
 /// (`elif`), up to `depth` deep. The guard is the conditions joined with `and` (an `else`
 /// side as `not cond`), which a worker works out with the same short cuts the loop takes
-/// (docs/DESIGN_V137.md).
+/// (docs/DESIGN_V137.md). When both sides of an `if` make a call, each written only on its
+/// own side, the two are worked out as one, `a if cond else b`, so each pass's value is the
+/// call the pass makes (docs/DESIGN_V140.md).
 fn guarded_call<'a>(
+    whole: &[Stmt],
     body: &'a [Stmt],
     steady: &dyn Fn(&Expr) -> bool,
     fit_call: &dyn Fn(&&'a Expr) -> bool,
     depth: usize,
-) -> Option<(Expr, &'a Expr)> {
+) -> Option<Guarded> {
     if depth == 0 {
         return None;
     }
+    // The call a side makes on every pass, or one under the `if`s inside it.
+    let side = |body: &'a [Stmt]| -> Option<Guarded> {
+        let mut calls = Vec::new();
+        for t in body {
+            always_called(t, &mut calls);
+            if skips_rest(t) {
+                break;
+            }
+        }
+        if let Some(c) = calls.into_iter().find(fit_call) {
+            return Some((None, c.clone(), vec![c.clone()]));
+        }
+        guarded_call(whole, body, steady, fit_call, depth - 1)
+    };
     for st in body {
         if let Stmt::If {
             cond,
@@ -2045,45 +2084,56 @@ fn guarded_call<'a>(
         } = st
         {
             if steady(cond) {
-                let mut inner_calls = Vec::new();
-                for t in then_body {
-                    always_called(t, &mut inner_calls);
-                    if skips_rest(t) {
-                        break;
-                    }
-                }
-                if let Some(c) = inner_calls.into_iter().find(fit_call) {
-                    return Some((cond.clone(), c));
-                }
-                let both = |side: Expr, (g, c): (Expr, &'a Expr)| {
-                    let g = Expr::Binary {
+                let and = |a: Expr, b: Option<Expr>| match b {
+                    Some(b) => Expr::Binary {
                         op: crate::ast::BinOp::And,
-                        left: Box::new(side),
-                        right: Box::new(g),
+                        left: Box::new(a),
+                        right: Box::new(b),
                         line: *line,
-                    };
-                    (g, c)
+                    },
+                    None => a,
                 };
-                if let Some(found) = guarded_call(then_body, steady, fit_call, depth - 1) {
-                    return Some(both(cond.clone(), found));
-                }
                 let not = Expr::Unary {
                     op: crate::ast::UnaryOp::Not,
                     expr: Box::new(cond.clone()),
                     line: *line,
                 };
-                let mut else_calls = Vec::new();
-                for t in else_body {
-                    always_called(t, &mut else_calls);
-                    if skips_rest(t) {
-                        break;
+                let found_then = side(then_body);
+                let found_else = side(else_body);
+                // Each call written only on its own side of this `if`.
+                let alone = |(_, _, sites): &Guarded, own: &[Stmt]| {
+                    sites
+                        .iter()
+                        .all(|c| count_expr(own, c) > 0 && count_expr(whole, c) == count_expr(own, c))
+                };
+                match (found_then, found_else) {
+                    (Some(a), Some(b))
+                        if alone(&a, then_body)
+                            && alone(&b, else_body)
+                            && a.2.iter().all(|c| !b.2.contains(c)) =>
+                    {
+                        let guard = match (&a.0, &b.0) {
+                            (None, None) => None,
+                            _ => Some(Expr::Binary {
+                                op: crate::ast::BinOp::Or,
+                                left: Box::new(and(cond.clone(), a.0.clone())),
+                                right: Box::new(and(not.clone(), b.0.clone())),
+                                line: *line,
+                            }),
+                        };
+                        let call = Expr::Cond {
+                            cond: Box::new(cond.clone()),
+                            then_expr: Box::new(a.1),
+                            else_expr: Box::new(b.1),
+                            line: *line,
+                        };
+                        let mut sites = a.2;
+                        sites.extend(b.2);
+                        return Some((guard, call, sites));
                     }
-                }
-                if let Some(c) = else_calls.into_iter().find(fit_call) {
-                    return Some((not, c));
-                }
-                if let Some(found) = guarded_call(else_body, steady, fit_call, depth - 1) {
-                    return Some(both(not, found));
+                    (Some((g, c, sites)), _) => return Some((Some(and(cond.clone(), g)), c, sites)),
+                    (None, Some((g, c, sites))) => return Some((Some(and(not, g)), c, sites)),
+                    (None, None) => {}
                 }
             }
         }
@@ -2155,19 +2205,15 @@ fn fit_with(
         };
         effects.fns.contains_key(name.as_str()) && !name.starts_with("__") && steady(c)
     };
-    let mut guard = None;
-    let mut fit = calls.into_iter().find(fit_call);
-    // Else, for a built program: the first such call made on every pass where an `if`
-    // before it holds whose condition is just as steady. The condition is worked out
-    // ahead too, and the call only where it holds, so no call is made the loop would
-    // not make.
-    if fit.is_none() && guarded {
-        if let Some((g, c)) = guarded_call(rest, &steady, &fit_call, 3) {
-            guard = Some(g);
-            fit = Some(c);
-        }
-    }
-    let call = fit.cloned()?;
+    // The first such call made on every pass; else the first made on every pass where an
+    // `if` before it holds whose condition is just as steady. The condition is worked out
+    // ahead too, and the call only where it holds, so no call is made the loop would not
+    // make.
+    let (guard, call, sites) = match calls.into_iter().find(fit_call) {
+        Some(c) => (None, c.clone(), vec![c.clone()]),
+        None if guarded => guarded_call(rest, rest, &steady, &fit_call, 3)?,
+        None => return None,
+    };
     let bound: BTreeSet<String> = std::iter::once(elem.clone())
         .chain(derived.iter().cloned())
         .collect();
@@ -2180,6 +2226,7 @@ fn fit_with(
     Some(LoopFit {
         elem,
         call,
+        sites,
         guard,
         captured,
         in_place,
