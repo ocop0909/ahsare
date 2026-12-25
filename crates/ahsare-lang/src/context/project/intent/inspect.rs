@@ -160,7 +160,7 @@ pub fn description(files: &Sources, id: &str) -> Result<Json, String> {
 /// A model supplies just a name and a nonnegative cutoff. Preserve both
 /// the checked operator and any Boolean guard from the current decision.
 pub fn cutoff(files: &Sources, id: &str) -> Result<Option<(String, String, i64)>, String> {
-    Ok(threshold_info(files,id)?.map(|t| (t.name,format!("{}{}",t.field,t.operator),t.value)))
+    Ok(threshold_info(files, id)?.map(|t| (t.name, format!("{}{}", t.field, t.operator), t.value)))
 }
 
 /// A single checked integer comparison. Guard polarity selects the branch
@@ -194,7 +194,14 @@ pub fn threshold_info(files: &Sources, id: &str) -> Result<Option<Threshold>, St
         .map_err(|_| "E_LIMIT cutoff")?;
     let operator = prefix[test.field.len()..].to_owned();
     let arity = module.program.functions[module.own(&name)?].params.len();
-    Ok(Some(Threshold {name, field: test.field, operator, value: bound, guard: test.guard, arity}))
+    Ok(Some(Threshold {
+        name,
+        field: test.field,
+        operator,
+        value: bound,
+        guard: test.guard,
+        arity,
+    }))
 }
 
 /// Derive a Boolean return from a single unconditional equality postcondition.

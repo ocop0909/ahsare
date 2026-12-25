@@ -527,3 +527,6 @@ mod goals;
 
 #[path = "agent_rules/intent.rs"]
 mod intent;
+
+#[path = "agent_rules/local.rs"]
+mod local;

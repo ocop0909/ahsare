@@ -6,7 +6,9 @@ use super::{choices, preserve, resolve_id, Node, ProjectModule, Reverse, Sources
 use crate::ast::{FnDecl, Stmt, TypeAnn};
 use crate::context::{never, Decision};
 pub use goal::origin;
-pub use inspect::{cutoff, description, from_contract, pure, risk, shadow, threshold_info, Threshold};
+pub use inspect::{
+    cutoff, description, from_contract, pure, risk, shadow, threshold_info, Threshold,
+};
 use preserve::regions;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
