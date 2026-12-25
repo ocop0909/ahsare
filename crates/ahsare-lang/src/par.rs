@@ -1300,10 +1300,9 @@ fn rewrite_loops(
         let mode = match values {
             Some(ValuesFrom::PairSecond) => 2,
             Some(ValuesFrom::Pair) => 3,
-            Some(ValuesFrom::Map) => {
-                k += 1;
-                continue;
-            }
+            // A map walked by its keys (Ahsare's `for k, v in m`): the values in the map's
+            // order (docs/DESIGN_V141.md).
+            Some(ValuesFrom::Map) => 4,
             None if in_place && !fresh_list(iter) => 1,
             None => 0,
         };
