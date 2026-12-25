@@ -2,8 +2,8 @@
 //! No request text is spliced into the source.
 use super::{choices, preserve, resolve_id, Node, ProjectModule, Reverse, Sources};
 use crate::ast::{FnDecl, Stmt, TypeAnn};
-use preserve::regions;
 use crate::context::{never, Decision};
+use preserve::regions;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -81,7 +81,7 @@ struct Goal {
 
 fn goal(f: &FnDecl, spec: &str) -> Result<Goal, String> {
     let (region, result) = spec.split_once("=>").ok_or("E_REGION")?;
-    let result = regions::literal(f,result)?;
+    let result = regions::literal(f, result)?;
     let mut policy = Vec::new();
     let mut terms = Vec::new();
     let mut thresholds = BTreeMap::new();
@@ -180,20 +180,28 @@ fn propose(
     let prefix = &code[..code.len() - expr.len()];
     let suffix = &old[code.len()..];
     if goals.is_empty() {
-        let compact=regions::simplify(&module.expanded(name,None)?)?;
-        if compact.len() >= expr.len() {return Err("E_UNCHANGED".into());}
+        let compact = regions::simplify(&module.expanded(name, None)?)?;
+        if compact.len() >= expr.len() {
+            return Err("E_UNCHANGED".into());
+        }
         return Ok(edit("simplify", format!("{prefix}{compact}{suffix}")));
     }
-    let mut expression=expr.to_owned();
+    let mut expression = expr.to_owned();
     for goal in goals {
-        let term=&goal.predicate;
-        expression=match goal.result.as_str() {
-            "true"=>format!("({expression}) or ({term})"),
-            "false"=>format!("({expression}) and not ({term})"),
-            value=>format!("{value} if ({term}) else ({expression})"),
+        let term = &goal.predicate;
+        expression = match goal.result.as_str() {
+            "true" => format!("({expression}) or ({term})"),
+            "false" => format!("({expression}) and not ({term})"),
+            value => format!("{value} if ({term}) else ({expression})"),
         };
     }
-    let kind=if goals.len()>1 {"regions"} else if module.program.functions[at].return_type==Some(TypeAnn::Bool) {"guard"} else {"value"};
+    let kind = if goals.len() > 1 {
+        "regions"
+    } else if module.program.functions[at].return_type == Some(TypeAnn::Bool) {
+        "guard"
+    } else {
+        "value"
+    };
     Ok(edit(kind, format!("{prefix}{expression}{suffix}")))
 }
 
@@ -244,16 +252,16 @@ fn callers(
     Ok(seen)
 }
 
-fn decision(module: &ProjectModule<'_>, name: &str) -> Result<FnDecl,String> {
-    let f=&module.program.functions[module.own(name)?];
+fn decision(module: &ProjectModule<'_>, name: &str) -> Result<FnDecl, String> {
+    let f = &module.program.functions[module.own(name)?];
     if matches!(f.return_type, Some(TypeAnn::Int64 | TypeAnn::Str)) {
         if module.program.contracts.iter().any(|c| c.fn_name == name) {
             return Err("E_UNPROVEN contracts".into());
         }
-        regions::verify(f,f,"same")?;
+        regions::verify(f, f, "same")?;
         Ok(f.clone())
     } else {
-        module.expanded(name,None)
+        module.expanded(name, None)
     }
 }
 
@@ -301,13 +309,15 @@ pub fn plan(
             .and_then(|s| s.strip_prefix("@id:"))
             .ok_or_else(invalid)?;
         let spec = words.next().ok_or_else(invalid)?;
-        if words.next().is_some() || !matches!(action, "change" | "simplify" | "prove" | "before" | "after") {
+        if words.next().is_some()
+            || !matches!(action, "change" | "simplify" | "prove" | "before" | "after")
+        {
             return Err(invalid());
         }
         let node = resolve_id(files, id).map_err(|e| format!("{e} L{}", i + 1))?;
         let (file, name) = &node;
         let module = ProjectModule::load(file, files, &mut remaining)?;
-        let f = decision(&module,name)?;
+        let f = decision(&module, name)?;
         if matches!(action, "before" | "after") {
             let case = choices::examples(&f, &[spec])?.remove(0);
             examples.push((action, id, node, case));
@@ -320,11 +330,17 @@ pub fn plan(
             "same".to_owned()
         } else {
             let goals = if action == "simplify" {
-                if spec!="same" || f.return_type!=Some(TypeAnn::Bool) {return Err(invalid());}
+                if spec != "same" || f.return_type != Some(TypeAnn::Bool) {
+                    return Err(invalid());
+                }
                 Vec::new()
             } else {
-                if spec.split('|').count()>8 {return Err(LIMIT.into());}
-                spec.split('|').map(|s| goal(&f,s).map_err(|e| format!("{e} @id:{id}"))).collect::<Result<Vec<_>,_>>()?
+                if spec.split('|').count() > 8 {
+                    return Err(LIMIT.into());
+                }
+                spec.split('|')
+                    .map(|s| goal(&f, s).map_err(|e| format!("{e} @id:{id}")))
+                    .collect::<Result<Vec<_>, _>>()?
             };
             if matches!(action, "change" | "simplify") {
                 if changed.len() >= 16 {
@@ -339,8 +355,14 @@ pub fn plan(
                 out.edits.push(edit);
                 changed.insert(node.clone());
             }
-            if goals.is_empty() {"same".into()} else {
-                goals.into_iter().map(|g| g.policy).collect::<Vec<_>>().join("|")
+            if goals.is_empty() {
+                "same".into()
+            } else {
+                goals
+                    .into_iter()
+                    .map(|g| g.policy)
+                    .collect::<Vec<_>>()
+                    .join("|")
             }
         };
         proofs.insert(node, (format!("@id:{id}"), rule));
@@ -381,14 +403,14 @@ pub fn plan(
     }
     for ((file, name), (label, spec)) in proofs {
         let check = |sources, budget: &mut usize| {
-            decision(&ProjectModule::load(&file, sources, budget)?,&name)
+            decision(&ProjectModule::load(&file, sources, budget)?, &name)
         };
         let old = check(files, &mut remaining).map_err(|e| format!("{e} {label}"))?;
         let new = check(&updated, &mut remaining).map_err(|e| format!("{e} {label}"))?;
-        if old.return_type==Some(TypeAnn::Bool) && !spec.contains('|') {
+        if old.return_type == Some(TypeAnn::Bool) && !spec.contains('|') {
             preserve::prove(&old, &new, &spec).map_err(|e| format!("{} {label}", e.message))?;
         } else {
-            regions::verify(&old,&new,&spec).map_err(|e| format!("{e} {label}"))?;
+            regions::verify(&old, &new, &spec).map_err(|e| format!("{e} {label}"))?;
         }
         out.proofs += 1;
     }

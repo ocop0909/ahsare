@@ -518,3 +518,6 @@ fn complement_transfers_between_modules() {
 
 #[path = "agent_rules/change.rs"]
 mod change;
+
+#[path = "agent_rules/decisions.rs"]
+mod decisions;

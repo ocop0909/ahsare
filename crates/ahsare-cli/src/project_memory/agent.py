@@ -1,9 +1,432 @@
-"""Agent-side memory and tokenizer adapter. This optional client calls the checked CLI."""
+"""Optional Python 3.11+ adapter embedded in the CLI. No user source is executed."""
+import argparse
+import hashlib
 import json
+import os
+from pathlib import Path
+import re
+import shlex
+import sqlite3
 import subprocess
 import sys
 
-binary, state, *args = sys.argv[1:]
-if args == ["dna"]:
-    sys.exit(subprocess.call([binary, "memory", "dna"]))
-sys.exit("E_ARGS agent dna")
+BINARY, STATE, *ARGS = sys.argv[1:]
+MODES = ("dna", "context", "note", "failed", "history", "handoff", "resume", "forget",
+         "cost", "preview", "repair", "ask", "grammar", "merge")
+parser = argparse.ArgumentParser(prog="ahsare agent", allow_abbrev=False)
+parser.add_argument("mode", choices=MODES)
+parser.add_argument("items", nargs="*")
+parser.add_argument("--tokens", type=int)
+parser.add_argument("--encoding", choices=["cl100k_base", "o200k_base", "bytes"])
+parser.add_argument("--known")
+parser.add_argument("--strict", action="store_true")
+parser.add_argument("--gbnf", action="store_true")
+opt = parser.parse_intermixed_args(ARGS)
+mode, items = opt.mode, opt.items
+os.umask(0o077)
+
+
+class Refused(Exception):
+    pass
+
+
+def require(ok, msg="E_ARGS"):
+    if not ok:
+        raise Refused(msg)
+
+
+def dump(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def key(text):
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def load_encoder():
+    if opt.encoding == "bytes":
+        require(opt.tokens is None, "E_TOKENIZER")
+        return None
+    try:
+        import tiktoken
+    except ImportError:
+        require(not opt.encoding and opt.tokens is None, "E_TOKENIZER install tiktoken")
+        return None
+    try:
+        return tiktoken.get_encoding(opt.encoding or "cl100k_base")
+    except Exception as exc:
+        raise Refused("E_TOKENIZER vocabulary unavailable") from exc
+
+
+def size(text):
+    if encoder:
+        return len(encoder.encode_ordinary(text))
+    return len(text.encode())
+
+
+def tool(*args, stdin=""):
+    p = subprocess.run([BINARY, *args], input=stdin, encoding="utf-8", capture_output=True,
+                       timeout=60, check=False)
+    if p.returncode:
+        raise Refused(p.stderr.strip()[:1024] or "E_TOOL")
+    return p.stdout.rstrip("\n")
+
+
+def storage():
+    path = Path(STATE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    require(not path.is_symlink(), "E_MEMORY path")
+    db = sqlite3.connect(path, timeout=5)
+    db.executescript("""
+      CREATE TABLE IF NOT EXISTS notes(
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT, kind TEXT, content TEXT,
+        revision TEXT, UNIQUE(target,kind,content,revision));
+      CREATE TABLE IF NOT EXISTS saves(
+        label TEXT PRIMARY KEY, summary TEXT, snapshot TEXT, seq INTEGER);
+      CREATE TABLE IF NOT EXISTS traffic(
+        mode TEXT, unit TEXT, failed INTEGER, calls INTEGER, sent INTEGER, received INTEGER,
+        PRIMARY KEY(mode,unit,failed));
+    """)
+    return db
+
+
+def remember_cost(ok, reply):
+    unit = encoder.name if encoder else "bytes"
+    request = shlex.join(["ahsare", "agent", *ARGS])
+    db.execute("""INSERT INTO traffic VALUES (?,?,?,1,?,?)
+                  ON CONFLICT(mode,unit,failed) DO UPDATE SET calls=calls+1,
+                  sent=sent+excluded.sent,received=received+excluded.received""",
+               (mode, unit, int(not ok), size(request), size(reply+"\n")))
+    db.commit()
+
+
+def accounting():
+    require(not items)
+    rows = db.execute("""SELECT mode,unit, SUM(calls),SUM(calls*failed),SUM(sent),SUM(received)
+                         FROM traffic GROUP BY unit,mode ORDER BY unit,mode""")
+    return dump([dict(zip(("operation", "unit", "calls", "failed", "request", "reply"), row))
+                 for row in rows])
+
+
+def address(name):
+    require(name.startswith("@id:") and name[4:] in dna["ids"], "E_ID")
+    return tuple(dna["ids"][name[4:]])
+
+
+def history(target, since=0):
+    return [dict(seq=i, kind=k, text=t, at=r) for i, k, t, r in db.execute(
+        "SELECT seq,kind,content,revision FROM notes WHERE target=? AND seq>? ORDER BY seq DESC",
+        (target, since))]
+
+
+def snapshot():
+    data = {"module:"+p: m["hash"] for p, m in dna["modules"].items()}
+    data.update({"id:"+i: dump(loc) for i, loc in dna["ids"].items()})
+    data["rules"] = key(dump(dna["rules"]))
+    return data
+
+
+def session():
+    require(items and re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", items[0]))
+    label = items[0]
+    if mode == "handoff":
+        require(len(items) == 2 and 0 < len(items[1]) <= 2048)
+        db.execute("""INSERT OR REPLACE INTO saves VALUES(?,?,?,
+                      (SELECT COALESCE(max(seq),0) FROM notes))""",
+                   (label, items[1], dump(snapshot())))
+        return "saved "+label+" "+dna["revision"]
+    require(len(items) == 1)
+    row = db.execute("SELECT summary,snapshot,seq FROM saves WHERE label=?", (label,)).fetchone()
+    require(row, "E_HANDOFF")
+    summary, old, seq = row
+    old, now = json.loads(old), snapshot()
+    delta = {k: ("removed" if k not in now else "added" if k not in old else "changed")
+             for k in old.keys() | now.keys() if old.get(k) != now.get(k)}
+    changed = {k[7:] for k in delta if k.startswith("module:")}
+    affected = {loc for loc in nodes if loc[0] in changed}
+    pending = list(affected)
+    while pending:
+        for caller in incoming.get(pending.pop(), []):
+            if caller not in affected:
+                affected.add(caller)
+                pending.append(caller)
+    notes = [dict(target=t, kind=k, text=c) for t, k, c in db.execute(
+        "SELECT target,kind,content FROM notes WHERE seq>? ORDER BY seq", (seq,))]
+    return dump(dict(next=summary, delta=delta, notes=notes, review=sorted(
+        names.get(loc, list(loc)) for loc in affected if loc in names),
+        unchecked=[p for p, m in dna["modules"].items() if "unchecked" in m]))
+
+
+def context():
+    require(items)
+    words = set(re.findall(r"\w+", " ".join(items).casefold()))
+    if items[0].startswith("@id:"):
+        first = address(items[0])
+    else:
+        def score(loc):
+            name = loc[1].casefold()
+            return sum(5 if w == name else 3 if w in name else 1 if w in loc[0].casefold()
+                       else 0 for w in words)
+        require(nodes, "E_NAME")
+        ranked = sorted(nodes, key=lambda x: (-score(x), x))
+        require(score(ranked[0]), "E_NAME")
+        tied = [loc for loc in ranked if score(loc) == score(ranked[0])]
+        require(len(tied) == 1, "E_AMBIGUOUS "+dump([names.get(x, x) for x in tied[:8]]))
+        first = ranked[0]
+    target = names.get(first)
+    def line(loc):
+        return dump({"id":names.get(loc), "path":loc[0], "interface":nodes[loc]["signature"]})
+    mandatory = [line(first)]
+    if target:
+        mandatory += [dump({"never":r}) for r in dna["rules"] if r["id"] == target[4:]]
+    optional = [dump(n) for n in history(target)] if target else []
+    # Keep direct dependencies before callers. Nearby keyword hits break ties.
+    def priority(loc):
+        return (-sum(w in loc[1].casefold() for w in words), loc)
+    for relation, linked in (("calls", [tuple(x) for x in nodes[first]["calls"]]),
+                             ("caller", incoming.get(first, []))):
+        for loc in sorted(set(linked), key=priority):
+            if loc in nodes:
+                optional.append(relation+" "+line(loc))
+            else:
+                mandatory.append("unchecked "+dump(loc))
+    # Bind the reference to the complete records, project revision and budget.
+    ref = key(dump([dna["revision"], mandatory, optional, opt.tokens,
+                    encoder.name if encoder else "bytes"]))
+    if opt.known == ref:
+        return "same "+ref
+    def render(count):
+        head = f"ref={ref} omitted={len(optional)-count}"
+        return "\n".join([head, *mandatory, *optional[:count]])
+    if opt.tokens is None:
+        return render(len(optional))
+    # Check the final joined text, since BPE lengths need not be additive.
+    best = None
+    for i in range(len(optional)+1):
+        text = render(i)
+        if size(text+"\n") <= opt.tokens:
+            best = text
+        elif i or len(optional) > 1:
+            break
+    require(best is not None, f"E_BUDGET need={size(render(0)+chr(10))}")
+    return best
+
+
+def preview(text):
+    flags = ["--strict"] if opt.strict else []
+    return json.loads(tool("change", "-", "--json", "--bytes", "65536", *flags, stdin=text))
+
+
+def short_failure(exc):
+    try:
+        message = json.loads(str(exc))["message"]
+    except (ValueError, KeyError, TypeError):
+        message = str(exc)
+    return message.replace("expected=", "want=")[:320]
+
+
+def candidate(target, spec):
+    require(not re.search(r"\s", spec))
+    if mode == "preview":
+        require(not any(n["kind"] == "failed" and n["text"] == spec and n["at"] == dna["revision"]
+                        for n in history(target)), "E_REPEATED "+target)
+    request = f"change {target} {spec}"
+    result = preview(request)
+    return {"request":request, "revision":result["revision"], "proved":result["proofs"]}
+
+
+def repairs(target, spec, error):
+    # A boundary witness can suggest trimming an endpoint. Re-prove every
+    # surviving option against the whole project. Never silently change intent.
+    options = set()
+    for match in re.finditer(r"(?:^|,)(\w+)=(-?\d+)\.\.(-?\d+)(?=,|=>)", spec):
+        name, first, last = match.groups()
+        lo, hi = int(first), int(last)
+        if lo >= hi:
+            continue
+        for a,b in [(lo+1,hi),(lo,hi-1)]:
+            alt = spec[:match.start(2)]+f"{a}..{b}"+spec[match.end(3):]
+            options.add(alt)
+        if len(options) >= 8:
+            break
+    valid = []
+    for option in sorted(options):
+        try:
+            valid.append(candidate(target, option))
+        except Refused:
+            pass
+    require(valid, error)
+    return dump({"rejected":error, "review":valid})
+
+
+def plans():
+    require(len(items) >= 2)
+    target, *specs = items
+    address(target)
+    require(all(len(s) <= 1024 for s in specs))
+    if mode in ("preview", "repair"):
+        require(len(specs) == 1)
+        try:
+            return dump(candidate(target, specs[0]))
+        except Refused as exc:
+            err = short_failure(exc)
+            if mode == "preview":
+                raise Refused(err) from exc
+            return repairs(target, specs[0], err)
+    require(1 <= len(specs) <= 32)
+    accepted = []
+    for spec in dict.fromkeys(specs):
+        try:
+            accepted.append(candidate(target, spec)["request"])
+        except Refused as exc:
+            if len(specs) == 1:
+                raise Refused(short_failure(exc)) from exc
+    require(accepted, "E_NO_CANDIDATE")
+    if opt.gbnf:
+        return "root ::= "+" | ".join(json.dumps(s, ensure_ascii=False) for s in accepted)
+    return dump({"type":"string","enum":accepted})
+
+
+def merge():
+    require(2 <= len(items) <= 8)
+    groups = {}
+    extras = []
+    for path in items:
+        with open(path, "rb") as f:
+            data = f.read(16385)
+        require(len(data) <= 16384, "E_LIMIT")
+        text = data.decode()
+        try:
+            preview(text)
+        except Refused as exc:
+            raise Refused("E_PART "+short_failure(exc)) from exc
+        for row in text.splitlines():
+            if not row.strip() or row.lstrip().startswith("#"):
+                continue
+            action, target, spec = row.split()
+            if action == "change":
+                groups.setdefault(target, []).append(spec)
+            elif row not in extras:
+                extras.append(row)
+    combined = "\n".join([f"change {t} {'|'.join(parts)}" for t, parts in groups.items()]+extras)
+    try:
+        result = preview(combined)
+    except Refused as exc:
+        raise Refused("E_CONFLICT "+short_failure(exc)) from exc
+    return dump(dict(request=combined, revision=result["revision"], proved=result["proofs"]))
+
+
+def ask():
+    """Find a concrete disagreement between two verified changes."""
+    import itertools
+    require(len(items) == 3)
+    target, left, right = items
+    loc = address(target)
+    signature = nodes[loc]["signature"].split("(", 1)[1].split(")", 1)[0]
+    params = [field.split(":", 1) for field in signature.split(",") if field]
+    require(all(len(p) == 2 and p[1] in ("Bool", "Int") for p in params), "E_SIGNATURE")
+    cuts = {name: {False,True} if ty == "Bool" else {-(2**63), 0} for name, ty in params}
+
+    def parse(spec):
+        candidate(target, spec)
+        regions = []
+        for term in spec.split("|"):
+            fields, result = term.split("=>")
+            limits = {}
+            for pair in fields.split(","):
+                name, value = pair.split("=")
+                if value in ("true", "false"):
+                    lo = hi = value == "true"
+                elif ".." in value:
+                    a, b = value.split("..")
+                    lo, hi = int(a or -(2**63)), int(b or 2**63-1)
+                else:
+                    lo = hi = int(value)
+                if type(lo) is int:
+                    cuts[name].add(lo)
+                    if hi < 2**63-1:
+                        cuts[name].add(hi+1)
+                limits[name] = (lo, hi)
+            regions.append((limits, json.loads(result) if result.startswith('"') else (
+                json.loads(result) if result in ("true", "false") else int(result))))
+        return regions
+
+    def outcome(regions, point):
+        for limits, result in regions:
+            if all(lo <= point[k] <= hi for k, (lo, hi) in limits.items()):
+                return ("set", result)
+        return ("keep", None)
+
+    a, b = parse(left), parse(right)
+    for i, values in enumerate(itertools.product(*(sorted(v, key=lambda x:(abs(x), x)) for v in cuts.values()))):
+        require(i < 4096, "E_LIMIT")
+        point = dict(zip(cuts, values))
+        x, y = outcome(a, point), outcome(b, point)
+        if x != y:
+            return dump({"ask":point, "left":x, "right":y})
+    return "same"
+
+
+def execute():
+    global dna, nodes, names, incoming
+    require(opt.tokens is None or 1 <= opt.tokens <= 65536, "E_BUDGET")
+    require(not opt.gbnf or mode == "grammar")
+    require(opt.known is None or mode == "context")
+    require(not opt.strict or mode in ("preview", "repair", "grammar", "ask", "merge"))
+    if mode == "cost":
+        return accounting()
+    if mode == "forget":
+        require(len(items) == 1 and items[0].isdecimal())
+        count = db.execute("DELETE FROM notes WHERE seq=?", (int(items[0]),)).rowcount
+        require(count, "E_NOTE")
+        return "forgot "+items[0]
+    dna = json.loads(tool("memory", "dna"))
+    nodes = {(n["path"], n["name"]):n for n in dna["nodes"]}
+    names = {tuple(loc):"@id:"+i for i, loc in dna["ids"].items()}
+    incoming = {}
+    for loc, node in nodes.items():
+        for dest in node["calls"]:
+            incoming.setdefault(tuple(dest), []).append(loc)
+    if mode == "dna":
+        require(not items)
+        return dump(dna)
+    if mode == "context":
+        return context()
+    if mode in ("handoff", "resume"):
+        return session()
+    if mode in ("note", "failed", "history"):
+        require(len(items) == (1 if mode == "history" else 2))
+        target = items[0]
+        address(target)
+        if mode == "history":
+            return dump(history(target))
+        require(0 < len(items[1]) <= 2048)
+        row = db.execute("INSERT OR IGNORE INTO notes(target,kind,content,revision) VALUES(?,?,?,?)",
+                         (target,mode,items[1],dna["revision"]))
+        require(row.rowcount, "E_DUPLICATE")
+        return "recorded "+str(row.lastrowid)
+    if mode == "merge":
+        return merge()
+    if mode == "ask":
+        return ask()
+    return plans()
+
+
+try:
+    encoder = load_encoder()
+    db = storage()
+    try:
+        answer = execute()
+        if opt.tokens is not None:
+            need = size(answer+"\n")
+            require(need <= opt.tokens, f"E_BUDGET need={need}")
+        if mode != "cost":
+            remember_cost(True, answer)
+        print(answer)
+    except (Refused, OSError, ValueError, OverflowError, subprocess.TimeoutExpired) as exc:
+        db.rollback()
+        reason = short_failure(exc) if isinstance(exc, Refused) else "E_INPUT "+type(exc).__name__
+        remember_cost(False, reason)
+        sys.exit(reason)
+except (Refused, sqlite3.Error, OSError) as exc:
+    sys.exit(str(exc) if isinstance(exc, Refused) else "E_MEMORY "+type(exc).__name__)
