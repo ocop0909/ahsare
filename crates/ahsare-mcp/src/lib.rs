@@ -806,6 +806,19 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
         let request = change.as_str().ok_or("E_ARGS")?;
         let plan = ahsare_lang::context::intent::plan(
             &context_sources(root)?, never_policy(root)?.as_deref(), request, strict)?;
+        for key in plan.writes.keys() {
+            let path = root.join(key);
+            for dir in path.ancestors().skip(1).take_while(|d| *d != root) {
+                if !dir.starts_with(root) || dir.canonicalize().map_err(|_| "E_PATH")? != dir {
+                    return Err("E_PATH".into());
+                }
+                match std::fs::symlink_metadata(dir.join(ahsare_lang::context::never::FILE)) {
+                    Ok(_) => return Err("E_NEVER nested policy".into()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => return Err("E_NEVER_READ".into()),
+                }
+            }
+        }
         let text = plan.render(diff, false, None);
         if text.len() > budget {
             return Err(format!("E_BUDGET need={}", text.len()));

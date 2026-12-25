@@ -1,6 +1,8 @@
 //! Preview is stateless by default. Saving retains only the request and its
 //! options. Applying always recomputes the plan, exclusions and private cases.
-use super::{cases, directory, draft_sources, project_key, root, way_back, CliError, Result, Sources};
+use super::{
+    cases, directory, draft_sources, project_key, root, way_back, CliError, Result, Sources,
+};
 use crate::exclusions;
 use ahsare_lang::{context::intent, disk};
 use serde::{Deserialize, Serialize};
@@ -23,7 +25,9 @@ fn cache(root: &Path, revision: &str) -> Result<PathBuf> {
     if revision.len() != 16 || !revision.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(error("E_REV"));
     }
-    Ok(directory()?.join(project_key(root)).join(format!("{revision}.change")))
+    Ok(directory()?
+        .join(project_key(root))
+        .join(format!("{revision}.change")))
 }
 
 fn load(path: &Path) -> Result<Request> {
@@ -65,7 +69,9 @@ fn save(path: &Path, request: &Request) -> Result<()> {
 
 fn read_request(input: impl Read) -> Result<String> {
     let mut text = String::new();
-    input.take(intent::MAX_BYTES as u64 + 1).read_to_string(&mut text)?;
+    input
+        .take(intent::MAX_BYTES as u64 + 1)
+        .read_to_string(&mut text)?;
     if text.len() > intent::MAX_BYTES {
         return Err(error("E_LIMIT change"));
     }
@@ -74,6 +80,7 @@ fn read_request(input: impl Read) -> Result<String> {
 
 fn check_file(root: &Path, file: &str, old: &str) -> Result<()> {
     let path = root.join(file);
+    exclusions::check_root(root, &path)?;
     let meta = fs::symlink_metadata(&path)?;
     if !meta.is_file() || meta.permissions().readonly() || path.canonicalize()? != path {
         return Err(error("E_WRITE path"));
@@ -113,7 +120,11 @@ fn write(root: &Path, files: &Sources, writes: &Sources, policy: &Option<String>
         Ok(())
     });
     let report = disk::finish(result.is_err(), true);
-    if result.is_err() && writes.keys().any(|f| fs::read_to_string(root.join(f)).ok().as_ref() != files.get(f)) {
+    if result.is_err()
+        && writes
+            .keys()
+            .any(|f| fs::read_to_string(root.join(f)).ok().as_ref() != files.get(f))
+    {
         return Err(error("E_ROLLBACK verify files"));
     }
     result?;
@@ -125,13 +136,30 @@ fn write(root: &Path, files: &Sources, writes: &Sources, policy: &Option<String>
 
 fn budget(text: &str, limit: usize) -> Result<()> {
     if text.len() + 1 > limit {
-        return Err(CliError::Diagnostic(format!("E_BUDGET need={}", text.len()+1)));
+        return Err(CliError::Diagnostic(format!(
+            "E_BUDGET need={}",
+            text.len() + 1
+        )));
     }
     Ok(())
 }
 
 pub fn command(args: &[String]) -> Result<()> {
-    let usage = || error("E_ARGS change @id:ID REGION=>BOOL | FILE | - [--strict] [--diff] [--save | --apply REV]");
+    execute(args).map_err(|e| {
+        if !args.iter().any(|arg| arg == "--json") {
+            return e;
+        }
+        let message = e.to_string();
+        let code = message.split_whitespace().next()
+            .filter(|s| s.starts_with("E_")).unwrap_or("E_IO");
+        CliError::Diagnostic(serde_json::json!({"error":code,"message":message}).to_string())
+    })
+}
+
+fn execute(args: &[String]) -> Result<()> {
+    let usage = || {
+        error("E_ARGS change @id:ID REGION=>BOOL | FILE | - [--strict] [--diff] [--save | --apply REV]")
+    };
     let mut words = args.iter().map(String::as_str);
     let (mut strict, mut diff, mut json, mut retain) = (false, false, false, false);
     let mut operation = None;
@@ -144,11 +172,16 @@ pub fn command(args: &[String]) -> Result<()> {
             "--diff" if !diff => diff = true,
             "--json" if !json => json = true,
             "--bytes" if limit.is_none() => {
-                limit = Some(words.next().and_then(|s| s.parse::<usize>().ok())
-                    .filter(|n| (1..=65536).contains(n)).ok_or_else(usage)?);
+                limit = Some(
+                    words
+                        .next()
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .filter(|n| (1..=65536).contains(n))
+                        .ok_or_else(usage)?,
+                );
             }
             "--show" | "--forget" | "--apply" if operation.is_none() => {
-                operation = Some((word,words.next().ok_or_else(usage)?));
+                operation = Some((word, words.next().ok_or_else(usage)?));
             }
             s if !s.starts_with("--") => positional.push(s),
             _ => return Err(usage()),
@@ -164,15 +197,22 @@ pub fn command(args: &[String]) -> Result<()> {
             if !positional.is_empty() || strict || diff {
                 return Err(usage());
             }
-            let path = cache(&root,rev)?;
+            let path = cache(&root, rev)?;
             let text = if action == "--forget" {
-                if json { serde_json::json!({"forgot":rev}).to_string() } else { format!("forgot {rev}") }
+                if json {
+                    serde_json::json!({"forgot":rev}).to_string()
+                } else {
+                    format!("forgot {rev}")
+                }
             } else {
                 let saved = load(&path)?;
-                if json { serde_json::json!(saved).to_string() }
-                else { format!("strict={}\n{}", saved.strict, saved.text.trim_end()) }
+                if json {
+                    serde_json::json!(saved).to_string()
+                } else {
+                    format!("strict={}\n{}", saved.strict, saved.text.trim_end())
+                }
             };
-            budget(&text,limit)?;
+            budget(&text, limit)?;
             if action == "--forget" {
                 fs::remove_file(path).map_err(|_| error("E_NO_CHANGE"))?;
             }
@@ -182,17 +222,30 @@ pub fn command(args: &[String]) -> Result<()> {
     }
     let request = match positional.as_slice() {
         [] if !strict => load(&cache(&root, operation.ok_or_else(usage)?.1)?)?,
-        ["-"] => Request { strict, text: read_request(std::io::stdin().lock())? },
-        [file] => Request { strict, text: read_request(fs::File::open(file)?)? },
-        [id,spec] if id.starts_with("@id:") && !spec.contains(char::is_whitespace) && !id.contains(char::is_whitespace) => {
-            Request { strict, text: format!("change {id} {spec}") }
+        ["-"] => Request {
+            strict,
+            text: read_request(std::io::stdin().lock())?,
+        },
+        [file] => Request {
+            strict,
+            text: read_request(fs::File::open(file)?)?,
+        },
+        [id, spec]
+            if id.starts_with("@id:")
+                && !spec.contains(char::is_whitespace)
+                && !id.contains(char::is_whitespace) =>
+        {
+            Request {
+                strict,
+                text: format!("change {id} {spec}"),
+            }
         }
         _ => return Err(usage()),
     };
     let files = draft_sources()?;
     let policy = exclusions::load(&root)?;
-    let revision = intent::revision(&files,policy.as_deref(),&request.text,request.strict);
-    if operation.is_some_and(|(_,rev)| rev != revision) {
+    let revision = intent::revision(&files, policy.as_deref(), &request.text, request.strict);
+    if operation.is_some_and(|(_, rev)| rev != revision) {
         return Err(error("E_STALE"));
     }
     let plan = intent::plan(&files, policy.as_deref(), &request.text, request.strict)
@@ -204,13 +257,17 @@ pub fn command(args: &[String]) -> Result<()> {
     }
     let n = cases::check_files(&updated)?;
     let text = if operation.is_some() {
-        if json { serde_json::json!({"applied": revision}).to_string() } else { format!("applied {revision}") }
+        if json {
+            serde_json::json!({"applied": revision}).to_string()
+        } else {
+            format!("applied {revision}")
+        }
     } else {
-        plan.render(diff,json,Some(n))
+        plan.render(diff, json, Some(n))
     };
     budget(&text, limit)?;
     if retain {
-        save(&cache(&root,&revision)?, &request)?;
+        save(&cache(&root, &revision)?, &request)?;
     }
     if operation.is_some() {
         write(&root, &files, &plan.writes, &policy)?;

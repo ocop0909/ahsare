@@ -55,6 +55,7 @@ Ahsare is also a language of its own, with static checks Python does not have, p
 
 **In development for [0.4.0-alpha.14](docs/releases/0.4.0-alpha.14.md)**
 
+- [Describe the return change](docs/CHANGE.md) with `ahsare change @id:SHIP 'premium=true,total=300..499=>true' --diff --save`. Inspect the proposed line, then use `ahsare change --apply REV`. The compiler verifies the exact difference for supported Boolean functions. [Checks and tool token counts](docs/CHANGE_CHECKS.md) cover single and multi-file edits.
 - Leave a [project baseline](docs/PROJECT_MEMORY.md) with `ahsare memory save`. In the next session, `ahsare memory` shows changes and Ahsare callers across local imports. Mark a function with `# @id F82` and use `ahsare memory impact @id:F82` even after a rename.
 - Declare [forbidden outcomes](docs/NEVER.md) in `ahsare.never`, audit with `ahsare never check` and ask `never gaps @id:SHIP` for missing decisions. [Fill a draft](docs/FILL.md) with a unique rule or use `ahsare fill @id:NEW --from @id:OLD` to preview a proven equivalent expression.
 - [Infer a new Boolean rule](docs/INFER.md) from examples with `ahsare choices @id:SHIP --infer --table 'total;299=>false;300=>true'`. A remaining ambiguity yields a question.

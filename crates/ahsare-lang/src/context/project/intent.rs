@@ -46,15 +46,25 @@ impl Plan {
             }
             return value.to_string();
         }
-        let mut out = format!("{} change={} files={} proved={} examples={} never={} strict={}",
-            self.revision, self.edits.len(), self.writes.len(), self.proofs,
-            self.examples, self.rules, self.strict);
+        let mut out = format!(
+            "{} change={} files={} proved={} examples={} never={} strict={}",
+            self.revision,
+            self.edits.len(),
+            self.writes.len(),
+            self.proofs,
+            self.examples,
+            self.rules,
+            self.strict
+        );
         if let Some(n) = cases {
             out.push_str(&format!(" cases={n}"));
         }
         if diff {
             for e in &self.edits {
-                out.push_str(&format!("\n@id:{} {}:{} {}\n-{}\n+{}", e.id, e.path, e.line, e.kind, e.old, e.new));
+                out.push_str(&format!(
+                    "\n@id:{} {}:{} {}\n-{}\n+{}",
+                    e.id, e.path, e.line, e.kind, e.old, e.new
+                ));
             }
         }
         out
@@ -81,7 +91,10 @@ fn goal(f: &FnDecl, spec: &str) -> Result<Goal, String> {
         } else {
             policy.push(format!("{name}={lo}..{hi}"));
             let options = [lo, hi, lo.saturating_sub(1), hi.saturating_add(1)];
-            thresholds.insert(name.clone(), options.into_iter().filter(|x| *x >= 0).collect());
+            thresholds.insert(
+                name.clone(),
+                options.into_iter().filter(|x| *x >= 0).collect(),
+            );
             if lo == hi && lo != i64::MIN {
                 terms.push(format!("{name} == {lo}"));
             } else {
@@ -98,14 +111,23 @@ fn goal(f: &FnDecl, spec: &str) -> Result<Goal, String> {
     }
     Ok(Goal {
         policy: format!("{}=>{result}", policy.join(",")),
-        predicate: if terms.is_empty() { "true".into() } else { terms.join(" and ") },
+        predicate: if terms.is_empty() {
+            "true".into()
+        } else {
+            terms.join(" and ")
+        },
         result,
         thresholds,
     })
 }
 
-fn propose(module: &ProjectModule<'_>, name: &str, id: &str, goal: &Goal,
-           remaining: &mut usize) -> Result<Edit, String> {
+fn propose(
+    module: &ProjectModule<'_>,
+    name: &str,
+    id: &str,
+    goal: &Goal,
+    remaining: &mut usize,
+) -> Result<Edit, String> {
     let at = module.own(name)?;
     let path = module.bundle.entry();
     let source = &module.files[path];
@@ -116,16 +138,27 @@ fn propose(module: &ProjectModule<'_>, name: &str, id: &str, goal: &Goal,
     if owner != path || line == 0 {
         return Err("E_RETURN".into());
     }
-    let old = source.lines().nth(line-1).ok_or("E_RETURN")?;
-    let edit = |kind, new| Edit { id: id.into(), path: path.into(), line, kind, old: old.into(), new };
+    let old = source.lines().nth(line - 1).ok_or("E_RETURN")?;
+    let edit = |kind, new| Edit {
+        id: id.into(),
+        path: path.into(),
+        line,
+        kind,
+        old: old.into(),
+        new,
+    };
     // Prefer a single literal replacement when the existing delta checker can
     // prove the complete region, including the complement.
     if let Some(d) = Decision::read(&module.program, at) {
         if let Some(options) = goal.thresholds.get(&d.field) {
             for &n in options {
-                *remaining = remaining.checked_sub(module.bundle.source.len()).ok_or(LIMIT)?;
-                if let Ok(delta) = module.delta_with_policy(name, &d.comparison, n, Some(&goal.policy)) {
-                    if let Some(new) = delta.source.lines().nth(line-1) {
+                *remaining = remaining
+                    .checked_sub(module.bundle.source.len())
+                    .ok_or(LIMIT)?;
+                if let Ok(delta) =
+                    module.delta_with_policy(name, &d.comparison, n, Some(&goal.policy))
+                {
+                    if let Some(new) = delta.source.lines().nth(line - 1) {
                         if new != old {
                             return Ok(edit("threshold", new.to_owned()));
                         }
@@ -135,11 +168,15 @@ fn propose(module: &ProjectModule<'_>, name: &str, id: &str, goal: &Goal,
         }
     }
     let code = old.split('#').next().unwrap_or("").trim_end();
-    let expr = code.trim_start().strip_prefix("return ").ok_or("E_RETURN")?.trim_start();
+    let expr = code
+        .trim_start()
+        .strip_prefix("return ")
+        .ok_or("E_RETURN")?
+        .trim_start();
     if expr.is_empty() {
         return Err("E_RETURN".into());
     }
-    let prefix = &code[..code.len()-expr.len()];
+    let prefix = &code[..code.len() - expr.len()];
     let suffix = &old[code.len()..];
     let op = if goal.result { "or" } else { "and not" };
     let new = format!("{prefix}({expr}) {op} ({}){suffix}", goal.predicate);
@@ -147,22 +184,34 @@ fn propose(module: &ProjectModule<'_>, name: &str, id: &str, goal: &Goal,
 }
 
 fn replace(source: &mut String, edit: &Edit) -> Result<(), String> {
-    let start: usize = source.split_inclusive('\n').take(edit.line-1).map(str::len).sum();
+    let start: usize = source
+        .split_inclusive('\n')
+        .take(edit.line - 1)
+        .map(str::len)
+        .sum();
     if source[start..].lines().next() != Some(&edit.old) {
         return Err("E_OVERLAP".into());
     }
-    source.replace_range(start..start+edit.old.len(), &edit.new);
+    source.replace_range(start..start + edit.old.len(), &edit.new);
     Ok(())
 }
 
-fn callers(files: &Sources, changed: &BTreeSet<Node>, remaining: &mut usize) -> Result<BTreeSet<Node>, String> {
+fn callers(
+    files: &Sources,
+    changed: &BTreeSet<Node>,
+    remaining: &mut usize,
+) -> Result<BTreeSet<Node>, String> {
     let mut reverse = Reverse::new();
     for file in files.keys() {
         let graph = ProjectModule::load(file, files, remaining)
-            .map_err(|e| format!("{e} file={file}"))?.graph();
+            .map_err(|e| format!("{e} file={file}"))?
+            .graph();
         for (name, calls) in graph.calls {
             for target in calls {
-                reverse.entry(target).or_default().insert((file.clone(), name.clone()));
+                reverse
+                    .entry(target)
+                    .or_default()
+                    .insert((file.clone(), name.clone()));
             }
         }
     }
@@ -182,14 +231,27 @@ fn callers(files: &Sources, changed: &BTreeSet<Node>, remaining: &mut usize) -> 
 }
 
 pub fn revision(files: &Sources, policy: Option<&str>, request: &str, strict: bool) -> String {
-    never::stamp(files, policy.unwrap_or_default(), &format!("change/v1/{strict}/{request}"))
+    never::stamp(
+        files,
+        policy.unwrap_or_default(),
+        &format!("change/v1/{strict}/{request}"),
+    )
 }
 
-pub fn plan(files: &Sources, policy: Option<&str>, request: &str, strict: bool) -> Result<Plan, String> {
+pub fn plan(
+    files: &Sources,
+    policy: Option<&str>,
+    request: &str,
+    strict: bool,
+) -> Result<Plan, String> {
     if request.len() > MAX_BYTES {
         return Err(LIMIT.into());
     }
-    let mut out = Plan { revision: revision(files, policy, request, strict), strict, ..Plan::default() };
+    let mut out = Plan {
+        revision: revision(files, policy, request, strict),
+        strict,
+        ..Plan::default()
+    };
     let mut remaining = 256 << 20;
     let mut changed = BTreeSet::new();
     let mut proofs = BTreeMap::new();
@@ -207,12 +269,15 @@ pub fn plan(files: &Sources, policy: Option<&str>, request: &str, strict: bool) 
         let invalid = || format!("E_CHANGE L{}", i + 1);
         let mut words = row.split_whitespace();
         let action = words.next().ok_or_else(invalid)?;
-        let id = words.next().and_then(|s| s.strip_prefix("@id:")).ok_or_else(invalid)?;
+        let id = words
+            .next()
+            .and_then(|s| s.strip_prefix("@id:"))
+            .ok_or_else(invalid)?;
         let spec = words.next().ok_or_else(invalid)?;
         if words.next().is_some() || !matches!(action, "change" | "prove" | "before" | "after") {
             return Err(invalid());
         }
-        let node = resolve_id(files, id).map_err(|e| format!("{e} L{}", i+1))?;
+        let node = resolve_id(files, id).map_err(|e| format!("{e} L{}", i + 1))?;
         let (file, name) = &node;
         let module = ProjectModule::load(file, files, &mut remaining)?;
         let f = module.expanded(name, None)?;
@@ -233,7 +298,10 @@ pub fn plan(files: &Sources, policy: Option<&str>, request: &str, strict: bool) 
                     return Err(LIMIT.into());
                 }
                 let edit = propose(&module, name, id, &g, &mut remaining)?;
-                let text = out.writes.entry(file.clone()).or_insert_with(|| files[file].clone());
+                let text = out
+                    .writes
+                    .entry(file.clone())
+                    .or_insert_with(|| files[file].clone());
                 replace(text, &edit)?;
                 out.edits.push(edit);
                 changed.insert(node.clone());
@@ -255,10 +323,14 @@ pub fn plan(files: &Sources, policy: Option<&str>, request: &str, strict: bool) 
         if new.program.functions.len() != old.program.functions.len() {
             return Err("E_STRUCTURE".into());
         }
-        for (a,b) in old.program.functions.iter().zip(&mut new.program.functions) {
+        for (a, b) in old.program.functions.iter().zip(&mut new.program.functions) {
             let (owner, line) = old.bundle.locate(a.line);
-            if out.edits.iter().any(|e| e.path == owner && e.line > line
-                && a.body.len() == 1 && old.bundle.locate(a.body[0].line()) == (owner,e.line)) {
+            if out.edits.iter().any(|e| {
+                e.path == owner
+                    && e.line > line
+                    && a.body.len() == 1
+                    && old.bundle.locate(a.body[0].line()) == (owner, e.line)
+            }) {
                 b.body.clone_from(&a.body);
             }
         }
@@ -273,7 +345,9 @@ pub fn plan(files: &Sources, policy: Option<&str>, request: &str, strict: bool) 
         }
     }
     for ((file, name), (label, spec)) in proofs {
-        let check = |sources, budget: &mut usize| ProjectModule::load(&file, sources, budget)?.expanded(&name, None);
+        let check = |sources, budget: &mut usize| {
+            ProjectModule::load(&file, sources, budget)?.expanded(&name, None)
+        };
         let old = check(files, &mut remaining).map_err(|e| format!("{e} {label}"))?;
         let new = check(&updated, &mut remaining).map_err(|e| format!("{e} {label}"))?;
         preserve::prove(&old, &new, &spec).map_err(|e| format!("{} {label}", e.message))?;
@@ -281,7 +355,8 @@ pub fn plan(files: &Sources, policy: Option<&str>, request: &str, strict: bool) 
     }
     for (action, id, (file, name), case) in examples {
         let sources = if action == "before" { files } else { &updated };
-        ProjectModule::load(&file, sources, &mut remaining)?.replay(&name, &case)
+        ProjectModule::load(&file, sources, &mut remaining)?
+            .replay(&name, &case)
             .map_err(|e| format!("{e} {action} @id:{id}"))?;
         out.examples += 1;
     }
