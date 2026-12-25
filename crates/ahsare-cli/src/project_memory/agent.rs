@@ -68,11 +68,7 @@ pub fn command(args: &[String]) -> Result<()> {
         .spawn()
         .map_err(|e| CliError::Diagnostic(format!("E_AGENT Python 3.11+ {e}")))?;
     let script = concat!(include_str!("request.py"), "\0", include_str!("agent.py"));
-    let sent = child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(script.as_bytes());
+    let sent = child.stdin.take().unwrap().write_all(script.as_bytes());
     let status = child.wait()?;
     sent?;
     if !status.success() {

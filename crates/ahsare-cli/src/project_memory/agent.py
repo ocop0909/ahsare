@@ -804,8 +804,32 @@ def execute():
         return "forgot " + items[0]
     dna = json.loads(tool("memory", "dna"))
     if mode in REQUEST_MODES:
-        return request_mode(mode, items, db, tool, dna, require, dump, key, size,
-                            encoder.name if encoder else "bytes")
+        answer = request_mode(
+            mode,
+            items,
+            db,
+            tool,
+            dna,
+            require,
+            dump,
+            key,
+            size,
+            encoder.name if encoder else "bytes",
+        )
+        if mode == "understand" and opt.tokens is not None:
+            # Drop evidence in groups, never truncate a record or leave out scope.
+            view = json.loads(answer)
+            for group in (
+                ("top",),
+                ("checks", "witness"),
+                ("name", "op", "amount", "from_unit", "hint", "new"),
+            ):
+                if size(answer + "\n") <= opt.tokens:
+                    break
+                for field in group:
+                    view.pop(field, None)
+                answer = dump(view)
+        return answer
     nodes = {(n["path"], n["name"]): n for n in dna["nodes"]}
     names = {tuple(loc): "@id:" + i for i, loc in dna["ids"].items()}
     incoming = {}

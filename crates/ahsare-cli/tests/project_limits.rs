@@ -11,6 +11,8 @@ fn shared_project_limits_on_github_linux() {
     for script in [
         "bench/edit/maintenance_verify.py",
         "bench/edit/maintenance_replay.py",
+        "bench/edit/request_edges.py",
+        "bench/edit/request_replay.py",
     ] {
         let status = std::process::Command::new("python3")
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))

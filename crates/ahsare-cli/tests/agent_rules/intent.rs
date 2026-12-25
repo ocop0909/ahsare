@@ -265,22 +265,59 @@ fn adjust_resolves_words_and_checks_arithmetic() {
 #[test]
 fn bilingual_scope_limits_and_revision_checked_handoff() {
     let s = Shop::new();
-    s.ok(&["agent", "term", "@id:S", "TRY", "free shipping", "kargo eşiği"]);
-    let tr = output(&s, &["agent", "understand", "kargo eşiği (sadece p) sınırını %40 azalt"]);
-    let en = output(&s, &["agent", "understand", "set free shipping (only p) to 30000 kuruş"]);
+    s.ok(&[
+        "agent",
+        "term",
+        "@id:S",
+        "TRY",
+        "free shipping",
+        "kargo eşiği",
+    ]);
+    let tr = output(
+        &s,
+        &[
+            "agent",
+            "understand",
+            "kargo eşiği (sadece p) sınırını %40 azalt",
+        ],
+    );
+    let en = output(
+        &s,
+        &[
+            "agent",
+            "understand",
+            "set free shipping (only p) to 30000 kuruş",
+        ],
+    );
     assert_eq!(tr["goal"], "n>=300");
     assert_eq!(tr["scope"], "p=true");
     assert_eq!(tr["revision"], en["revision"]);
     let query = "set free shipping to 300";
-    assert_eq!(output(&s, &["agent", "understand", query])["reason"], "scope");
-    for q in ["set ship (only p) to 3 hours", "set ship (only p) to 300.5",
-              "do not set ship (only p) to 300","set ship (only p) to 300 or 400"] {
+    assert_eq!(
+        output(&s, &["agent", "understand", query])["reason"],
+        "scope"
+    );
+    for q in [
+        "set ship (only p) to 3 hours",
+        "set ship (only p) to 300.5",
+        "do not set ship (only p) to 300",
+        "set ship (only p) to 300 or 400",
+    ] {
         assert_eq!(output(&s, &["agent", "understand", q])["hint"], "ask");
     }
-    s.fail(&["agent", "understand", "set ship (only p) to 1"], "E_NEVER");
+    s.fail(
+        &["agent", "understand", "set ship (only p) to 1"],
+        "E_NEVER",
+    );
     let ticket = tr["ref"].as_str().unwrap();
-    assert_eq!(output(&s, &["agent", "relay", ticket])["revision"], tr["revision"]);
-    let preview = output(&s, &["goal", "@id:S", "n>=300", "--strict", "--json", "--save"]);
+    assert_eq!(
+        output(&s, &["agent", "relay", ticket])["revision"],
+        tr["revision"]
+    );
+    let preview = output(
+        &s,
+        &["goal", "@id:S", "n>=300", "--strict", "--json", "--save"],
+    );
     assert_eq!(preview["revision"], tr["revision"]);
     let before = s.read("main.ahs");
     assert!(before.contains("500"));
@@ -295,7 +332,10 @@ fn bilingual_scope_limits_and_revision_checked_handoff() {
 #[test]
 fn example_search_and_one_counterexample_retry() {
     let s = Shop::new();
-    s.put("jobs.ahs", "# @id J\nfn jobs(n: Int) -> Bool:\n    return n <= 80\n");
+    s.put(
+        "jobs.ahs",
+        "# @id J\nfn jobs(n: Int) -> Bool:\n    return n <= 80\n",
+    );
     s.ok(&["agent", "term", "@id:J", "count", "tasks"]);
     s.fail(&["agent", "term", "@id:S", "count", "tasks"], "E_COLLISION");
     let rank = output(&s, &["agent", "rank", "n=81=>false"]);
@@ -304,14 +344,53 @@ fn example_search_and_one_counterexample_retry() {
     assert_eq!(plan["new"], 100);
     let id = plan["ref"].as_str().unwrap();
     s.ok(&["agent", "brief", id, "mini", "--encoding", "bytes"]);
-    let bad = output(&s, &["agent", "retry", id, "jobs=101", "--encoding", "bytes"]);
+    let bad = output(
+        &s,
+        &["agent", "retry", id, "jobs=101", "--encoding", "bytes"],
+    );
     assert_eq!(bad["input"]["n"], 101);
     assert_eq!(bad["expected"], false);
     assert_eq!(bad["actual"], true);
     s.ok(&["agent", "brief", id, "mini", "--encoding", "bytes"]);
-    s.fail(&["agent", "retry", id, "jobs=101", "--encoding", "bytes"], "E_REPEAT");
-    let ok = output(&s, &["agent", "retry", id, "jobs=100", "--encoding", "bytes"]);
+    s.fail(
+        &["agent", "retry", id, "jobs=101", "--encoding", "bytes"],
+        "E_REPEAT",
+    );
+    let ok = output(
+        &s,
+        &["agent", "retry", id, "jobs=100", "--encoding", "bytes"],
+    );
     assert_eq!(ok["matched"], true);
-    s.fail(&["agent", "brief", id, "mini", "--encoding", "bytes"], "E_CLOSED");
-    assert_eq!(output(&s, &["agent", "relay", id])["failed"], serde_json::json!(["jobs=101"]));
+    s.fail(
+        &["agent", "brief", id, "mini", "--encoding", "bytes"],
+        "E_CLOSED",
+    );
+    assert_eq!(
+        output(&s, &["agent", "relay", id])["failed"],
+        serde_json::json!(["jobs=101"])
+    );
+}
+
+#[test]
+fn explicit_starting_value_and_guard_are_preconditions() {
+    let s = Shop::new();
+    s.put("main.ahs", "# @id S\nfn shipping(premium: Bool, total: Int) -> Bool:\n    return premium and total >= 500\n");
+    s.put("ahsare.never", "never @id:S premium=false=>true\n");
+    s.ok(&["agent", "term", "@id:S", "TRY", "ücretsiz kargo", "free shipping"]);
+    let query = "Premium müşterilerin ücretsiz kargo sınırını 500 TL’den 300 TL’ye indir. Diğer hiçbir şeyi değiştirme.";
+    let plan = output(&s, &["agent", "understand", query]);
+    assert_eq!(plan["goal"], "total>=300");
+    assert_eq!(plan["scope"], "premium=true");
+    let other = "only for premium customers, reduce free shipping from 500 TL to 300 TL";
+    let eng = output(&s, &["agent", "understand", other]);
+    assert_eq!(eng["revision"], plan["revision"]);
+    for (q, why) in [(query.replace("500", "450"), "stale"), (query.replace("300", "600"), "verb"),
+        (query.replace("Premium", "Normal"), "scope")] {
+        assert_eq!(output(&s, &["agent", "understand", &q])["reason"],why);
+    }
+    let small = output(&s, &["agent", "understand", query, "--tokens", "96"]);
+    assert_eq!(small["scope"], plan["scope"]);
+    assert_eq!(small["ref"], plan["ref"]);
+    assert!(small.get("witness").is_none());
+    s.fail(&["agent", "understand", query, "--tokens", "5"], "E_BUDGET");
 }

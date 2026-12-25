@@ -42,6 +42,26 @@ def tokens(text):
     return set(re.findall(r"[^\W_]+", normalize(text)))
 
 
+NUMBER = r"(%?[0-9]{1,19}(?:[.,][0-9]{1,6})?%?)(?: ([a-zçğıöşü]+))?"
+
+
+def from_to(text):
+    """Match an explicit old value and direction. Both units must be known."""
+    patterns = [
+        r"(set|lower|reduce|increase|raise) @ from # to #",
+        r"@(?: sınırını)? #'(?:den|dan|ten|tan) #'(?:ye|ya|e|a) (indir|düşür|yükselt|çıkar|getir)",
+    ]
+    for i, pattern in enumerate(patterns):
+        m = re.fullmatch(pattern.replace("#", NUMBER), text)
+        if m:
+            if i:
+                old, source, new, unit, verb = m.groups()
+            else:
+                verb, old, source, new, unit = m.groups()
+            return ("set", new, unit, old, source, verb)
+    return None
+
+
 def parse_action(text):
     # The complete target has already been replaced with @. Full matches
     # prevent dropped conditions, extra values, negation and trailing commands.
@@ -58,15 +78,30 @@ def parse_action(text):
     for op, options in patterns.items():
         for pattern in options:
             match = re.fullmatch(
-                pattern.replace("#", r"(%?[0-9]{1,19}(?:[.,][0-9]{1,6})?%?)(?: ([a-zçğıöşü]+))?"),
+                pattern.replace("#", NUMBER),
                 text,
             )
             if match:
                 return op, *match.groups()
-    return None
+    return from_to(text)
 
 
 def calculate(old, operator, unit, action):
+    if len(action) > 3:
+        previous = calculate(old, operator, unit, ("set", action[3], action[4]))
+        if isinstance(previous, str):
+            return previous
+        if previous != old:
+            return "stale"
+        new = calculate(old, operator, unit, action[:3])
+        if isinstance(new, str):
+            return new
+        verb = action[5]
+        if (verb in ("lower", "reduce", "indir", "düşür") and new >= old) or (
+            verb in ("increase", "raise", "yükselt", "çıkar") and new <= old
+        ):
+            return "verb"
+        return new
     op, number, spelling = action
     amount = Fraction(number.strip("%").replace(",", "."))
     if "%" in number:
@@ -135,7 +170,21 @@ def ranks(query, functions, terms, dna):
 def evaluate(query, ranked, tool, require):
     top = [x[0]["id"] for x in ranked[:3]]
 
-    def ask(reason, question):
+    def ask(reason, question, previous=None):
+        if re.search(r"[çğıöşü]|\b(yap|artır|azalt|indir|veya|reddet|sadece)\b", query):
+            question = {
+                "scope": "Kural hangi koşulda değişsin?",
+                "request": "Hangi değere ya da ne kadar değişsin?",
+                "unit": "Hangi uyumlu birimi kullanayım?",
+                "rounding": "Yuvarlama sonrasında hangi tam sayı kullanılmalı?",
+                "range": "Hangi negatif olmayan tam sayı kullanılmalı?",
+                "direction": "Karşılaştırmanın yönü değişsin mi?",
+                "percentage": "Yüzde kaç değişsin?",
+                "target": "Hangi işlev seçilsin?",
+                "stale": f"Mevcut değer {previous}. Bu değer üzerinden devam edilsin mi?",
+                "verb": "Değer artacak mı azalacak mı?",
+                "unchanged": "Mevcut değer aynı kalsın mı?",
+            }[reason]
         return {"ask": question, "reason": reason, "top": top, "hint": "ask"}
 
     if not ranked:
@@ -153,9 +202,19 @@ def evaluate(query, ranked, tool, require):
             if not match:
                 continue
             rest = query[: match.start()] + "@" + query[match.end() :]
+            if rest.count("@") != 1:
+                continue
             scope = None
             if flag:
                 expected = ("" if join == "&" else "!") + normalize(flag)
+                # A guard named premium can also be expressed as a customer group.
+                if join == "&":
+                    prefix = re.match(
+                        rf"^(?:{re.escape(expected)} müşterilerin |sadece {re.escape(expected)} müşteriler için |only for {re.escape(expected)} customers,? )",
+                        rest,
+                    )
+                    if prefix:
+                        rest = rest[prefix.end() :].replace("@", "@ (only " + expected + ")", 1)
                 explicit = re.match(
                     r" (?:\((?:only|sadece) ([!\w]+)\)|(?:only|sadece) ([!\w]+))(?= |$)",
                     rest[rest.index("@") + 1 :],
@@ -168,6 +227,8 @@ def evaluate(query, ranked, tool, require):
             action = parse_action(rest)
             if action:
                 choices.append((entry, f, scope, field, operator, int(old), action))
+    if missing_scope and choices:
+        return ask("target", "Which marked function?")
     if len(choices) != 1:
         if missing_scope and not choices:
             return ask("scope", "Which guard value should change?")
@@ -183,9 +244,12 @@ def evaluate(query, ranked, tool, require):
                 "unit": "Which compatible unit?",
                 "rounding": "Which exact integer after rounding?",
                 "range": "Which nonnegative Int limit?",
+                "stale": f"Current limit is {old}. Use it as the starting value?",
+                "verb": "Should the limit increase or decrease?",
                 "direction": "Should the comparison direction change?",
                 "percentage": "Which relative percentage?",
             }[new],
+            old,
         )
     if new == old:
         return ask("unchanged", f"Keep the existing cutoff {old}?")
@@ -278,7 +342,10 @@ def request_mode(mode, items, db, tool, dna, require, dump, key, size, encoding)
     at = key(dump([dna["revision"], glossary]))
     if mode in ("rank", "understand"):
         require(len(items) == 1 and 0 < len(items[0]) <= 1024, "E_QUERY")
-        query = normalize(items[0]).removesuffix(".")
+        query = normalize(items[0]).removesuffix(".").replace("’", "'")
+        query = query.removesuffix(". diğer hiçbir şeyi değiştirme").removesuffix(
+            ". preserve everything else"
+        )
         manual = json.loads(tool("intent", "manual"))
         functions = manual["functions"]
         require(functions, "E_NAME")
