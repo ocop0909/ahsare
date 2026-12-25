@@ -8,7 +8,7 @@ mod project;
 use crate::ast::{BinOp, Expr, FnDecl, Program, TypeAnn};
 use crate::{check_report, checker, desugar, effects, lexer, parser, LangError};
 pub use project::{
-    case_table, choices, draft, project_draft, plan_fill, DraftMode, Fill, impact, infer_rule, project_choices, project_infer_rule, resolve_id,
+    case_table, choices, draft, project_draft, compare, transfer, plan_fill, DraftMode, Fill, impact, infer_rule, project_choices, project_infer_rule, resolve_id,
     review, valid_id, CallGraph, ProjectModule, Reverse,
 };
 use std::collections::BTreeSet;

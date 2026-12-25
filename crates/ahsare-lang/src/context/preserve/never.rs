@@ -94,8 +94,12 @@ fn bounds(axes: &mut [Axis<'_>], spec: &str, exact: bool) -> Result<Bounds, Stri
         if hi < lo {
             return Err(BAD.into());
         }
-        axis.starts.insert(lo);
-        axis.cut_after(hi);
+        // Boolean cuts are already {0, 1}. A cut after true would create
+        // an empty third region outside the type's domain.
+        if !axis.boolean {
+            axis.starts.insert(lo);
+            axis.cut_after(hi);
+        }
         out.push((i,lo,hi));
     }
     if exact && out.len() != axes.len() {
@@ -423,6 +427,16 @@ mod tests {
                   "never @id:unknown *=>true","never @id:S n=..=>true"] {
             assert!(err(p).starts_with("E_"));
         }
+    }
+
+    #[test]
+    fn both_boolean_values_cover_exactly_two_regions() {
+        let files = Sources::from([("a.ahs".into(),"# @id B\nfn flag(ok: Bool) -> Bool:\n    return ok\n".into())]);
+        let text="never @id:B ok=true=>false\nnever @id:B ok=false=>true";
+        let result=inspect(&files,Some(text),"require",Some("B"),None).unwrap();
+        assert_eq!((result.covered,result.regions),(2,2));
+        let sample=inspect(&files,Some(text),"table",Some("B"),None).unwrap();
+        assert_eq!(sample.rows,["ok;false=>false;true=>true"]);
     }
 
     #[test]

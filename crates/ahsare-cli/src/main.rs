@@ -386,6 +386,7 @@ fn cli_main() {
         "slim" => slim::cmd_slim(&args[2..]),
         "look" => look::cmd_look(&args[2..]),
         "choices" | "fill" => context::choices(&args[2..], args[1] == "fill"),
+        "compare" => exclusions::compare(&args[2..]),
         "never" => exclusions::command(&args[2..]),
         "context" | "delta" => context::command(&args[1..]),
         "memory" => project_memory::command(&args[2..]),

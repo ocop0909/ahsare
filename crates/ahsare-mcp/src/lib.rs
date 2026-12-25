@@ -377,6 +377,8 @@ fn handle_tools_list(id: Value) -> String {
                         "function": {"type":"string"},
                         "id": {"type":"string","pattern":"^[A-Za-z0-9_]{1,64}$","description":"Value of # @id above a function"},
                         "impact": {"type":"boolean","description":"Trace project callers by id"},
+                        "compare": {"type":"string","description":"Second ID for a full return comparison with id"},
+                        "from": {"type":"string","description":"Source ID for an equivalent fill preview"},
                         "never": {"enum":["check","list","gaps","suggest","redundant","examples","probe","require","table"],"description":"Inspect project exclusions. For probe, provide id and point."},
                         "point": {"type":"string","description":"All inputs for never probe, e.g. total=299"},
                         "range": {"type":"boolean","description":"With choices, infer one integer interval or its complement"},
@@ -752,6 +754,8 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
                     | "range"
                     | "fill"
                     | "never"
+                    | "from"
+                    | "compare"
                     | "point"
                     | "table"
                     | "infer"
@@ -776,6 +780,16 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
             .filter(|n| (1..=65536).contains(n))
             .ok_or("E_BYTES")? as usize,
     };
+    if let Some(other) = args.get("compare") {
+        if args.as_object().ok_or("E_ARGS")?.keys().any(|k| !matches!(k.as_str(),"compare"|"preserve"|"id"|"bytes")) {
+            return Err("E_ARGS".into());
+        }
+        let policy = args.get("preserve").map(|v|v.as_str().ok_or("E_POLICY")).transpose()?.unwrap_or("same");
+        let text = ahsare_lang::context::compare(&context_sources(root)?,args["id"].as_str().ok_or("E_ID")?,
+            other.as_str().ok_or("E_ID")?,policy)?;
+        if text.len()>budget {return Err(format!("E_BUDGET need={}",text.len()));}
+        return Ok(text);
+    }
     if let Some(mode) = args.get("never") {
         if args.as_object().ok_or("E_ARGS")?.keys().any(|k| !matches!(k.as_str(),"never"|"point"|"id"|"bytes")) {
             return Err("E_ARGS".into());
@@ -820,6 +834,10 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
         };
         let fill = flag("fill")?.unwrap_or(false);
         if fill && (schema || args.get("id").is_none()) { return Err("E_ARGS".into()); }
+        let from = args.get("from").map(|v|v.as_str().ok_or("E_ID")).transpose()?;
+        if from.is_some() && (!fill || args.get("cases").is_some() || args.get("table").is_some()) {
+            return Err("E_ARGS".into());
+        }
         let table = match args.get("table") {
             Some(t) => context::case_table(t.as_str().ok_or("E_CASE")?)?,
             None => Vec::new(),
@@ -834,7 +852,9 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
             (Some(id), None) => {
                 let files = context_sources(root)?;
                 let id = id.as_str().ok_or("E_ID")?;
-                if fill {
+                if let Some(old) = from {
+                    context::transfer(&files,id,old,mode,never_policy(root)?.as_deref())?.report
+                } else if fill {
                     context::plan_fill(&files,id,&cases,mode,never_policy(root)?.as_deref())?.report
                 } else {
                     context::project_draft(files,id,&cases,schema,mode)?
@@ -852,7 +872,7 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
         }
         return Ok(text);
     }
-    if ["source", "cases", "table", "infer", "fill", "range"]
+    if ["source", "cases", "table", "infer", "fill", "range", "from"]
         .iter()
         .any(|key| args.get(*key).is_some())
     {

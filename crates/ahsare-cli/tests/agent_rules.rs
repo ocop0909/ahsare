@@ -270,3 +270,47 @@ fn reject_symlinked_manifest(){
     s.fail(&["never","check"],"E_NEVER_READ");
     assert_eq!(s.mcp(json!({"never":"check"}),true),"E_NEVER_READ");
 }
+
+#[test]
+fn transfer_proves_original_on_whole_domain_before_writing(){
+    let s=Shop::new();
+    s.put("main.ahs",&format!("# @id OLD\nfn old_rule(p: Bool,n: Int) -> Bool:\n    return p and n > 299\n{DRAFT}"));
+    let cmd=["fill","@id:S","--from","@id:OLD"];
+    let preview=s.ok(&cmd);
+    assert!(preview.contains("p and n >= 300 never=2 same=@id:OLD"),"{preview}");
+    assert_eq!(s.mcp(json!({"id":"S","choices":"list","fill":true,"from":"OLD"}),false),preview);
+    s.apply(&cmd);
+    let proof=s.ok(&["compare","@id:OLD","@id:S"]);
+    assert!(proof.contains("preserve=proved"));
+    assert_eq!(s.mcp(json!({"id":"OLD","compare":"S"}),false),proof);
+    s.ok(&["undo"]);
+    assert!(s.read("main.ahs").contains("return ?"));
+}
+
+#[test]
+fn transfer_rejects_circular_reference_and_unexpected_examples(){
+    let s=Shop::new();
+    s.put("main.ahs",&format!("# @id OLD\nfn old_rule(p: Bool,n: Int) -> Bool:\n    return ship(p,n)\n{DRAFT}"));
+    s.fail(&["fill","@id:S","--from","@id:OLD"],"E_CALLER");
+    s.fail(&["fill","@id:S","--from","@id:S"],"E_ID");
+    s.fail(&["fill","@id:S","--from","@id:OLD","--case","n=3,p=true=>false"],"fill");
+}
+
+#[test]
+fn compare_finds_difference_or_proves_exact_policy(){
+    let s=Shop::new();
+    s.put("next.ahs","# @id NEW\nfn next_rule(p: Bool, n: Int) -> Bool:\n    return p and n >= 300\n");
+    s.fail(&["compare","@id:S","@id:NEW"],"p=true,n=300");
+    assert!(s.ok(&["compare","@id:S","@id:NEW","--preserve","p=true,n=300..499=>true"]).contains("preserve=proved"));
+}
+
+#[test]
+fn complement_transfers_between_modules(){
+    let s=Shop::new();
+    s.put("main.ahs","# @id S\nfn bad(n: Int) -> Bool:\n    return ?\n");
+    s.put("other.ahs","# @id OLD\nfn outside(n: Int) -> Bool:\n    return n <= -3 or n > 10\n");
+    s.put("ahsare.never","never @id:S n=-2..10=>true\n");
+    s.apply(&["fill","@id:S","--range","--from","@id:OLD"]);
+    assert!(s.read("main.ahs").contains("n < -2 or n >= 11"));
+    s.ok(&["compare","@id:OLD","@id:S"]);
+}

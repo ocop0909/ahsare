@@ -3,7 +3,7 @@
 mod infer;
 mod band;
 mod fill;
-pub use fill::{plan_fill, Fill};
+pub use fill::{compare, transfer, plan_fill, Fill};
 
 #[derive(Clone,Copy,PartialEq,Eq,serde::Serialize)]
 pub enum DraftMode { Helpers, Infer, Range }

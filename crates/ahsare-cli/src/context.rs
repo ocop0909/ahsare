@@ -204,6 +204,7 @@ pub fn choices(args: &[String], fill: bool) -> Result<()> {
     let mut schema = false;
     use context::DraftMode;
     let mut mode = DraftMode::Helpers;
+    let mut from = None;
     let mut apply = None;
     let mut table = None;
     let mut limit = None;
@@ -211,6 +212,9 @@ pub fn choices(args: &[String], fill: bool) -> Result<()> {
         match flag {
             "--case" => cases.push(args.next().ok_or_else(usage)?),
             "--schema" if !schema && !fill => schema = true,
+            "--from" if fill && from.is_none() => {
+                from = Some(args.next().and_then(|s|s.strip_prefix("@id:")).ok_or_else(usage)?);
+            }
             "--infer" if mode == DraftMode::Helpers => mode = DraftMode::Infer,
             "--range" if mode == DraftMode::Helpers => mode = DraftMode::Range,
             "--apply" if fill && apply.is_none() => apply = Some(args.next().ok_or_else(usage)?),
@@ -236,7 +240,8 @@ pub fn choices(args: &[String], fill: bool) -> Result<()> {
     }
     if fill {
         let id = target.strip_prefix("@id:").ok_or_else(usage)?;
-        return fill_draft(id,&cases,mode,apply,limit.unwrap_or(1024));
+        if from.is_some() && !cases.is_empty() { return Err(usage()); }
+        return fill_draft(id,&cases,mode,from,apply,limit.unwrap_or(1024));
     }
     let text = if let Some(id) = target.strip_prefix("@id:") {
         context::project_draft(crate::project_memory::draft_sources()?, id, &cases, schema, mode)
@@ -265,12 +270,15 @@ pub fn choices(args: &[String], fill: bool) -> Result<()> {
     Ok(())
 }
 
-fn fill_draft(id:&str, tests:&[&str], mode: context::DraftMode, apply:Option<&str>, budget:usize) -> Result<()> {
+fn fill_draft(id:&str, tests:&[&str], mode: context::DraftMode, from:Option<&str>, apply:Option<&str>, budget:usize) -> Result<()> {
     use crate::project_memory::{draft_sources, root};
     let root = root()?;
     let manifest = crate::exclusions::load(&root)?;
     let mut files = draft_sources()?;
-    let plan = context::plan_fill(&files,id,tests,mode,manifest.as_deref()).map_err(CliError::Diagnostic)?;
+    let plan = match from {
+        Some(other) => context::transfer(&files,id,other,mode,manifest.as_deref()),
+        None => context::plan_fill(&files,id,tests,mode,manifest.as_deref()),
+    }.map_err(CliError::Diagnostic)?;
     let path = root.join(&plan.path);
     if manifest.is_none() {
         crate::exclusions::standalone(&path)?;

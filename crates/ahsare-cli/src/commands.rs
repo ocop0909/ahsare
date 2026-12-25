@@ -90,7 +90,8 @@ pub fn print_help() {
     println!("  ahsare never check|list|redundant [@id:ID] [--json] [--bytes N]   Inspect ahsare.never");
     println!("  ahsare never gaps|suggest|examples|table|require @id:ID   Inspect coverage and extract rules");
     println!("  ahsare never probe @id:ID INPUTS   Show the result and matching exclusions");
-    println!("  ahsare fill @id:ID [--infer|--range] [--table ROWS] [--case INPUTS=>BOOL] [--apply REV]   Check or write a unique completion");
+    println!("  ahsare compare @id:OLD @id:NEW [--preserve POLICY]   Prove equal returns or a specified difference");
+    println!("  ahsare fill @id:ID [--from @id:OLD] [--infer|--range] [--table ROWS] [--case INPUTS=>BOOL] [--apply REV]   Check or write a unique completion");
     println!("  ahsare choices FILE|-|@id:ID [--infer|--range] [--table ROWS] [--case INPUTS=>BOOL] [--schema] [--bytes N]   Checked returns or synthesize a rule from examples");
     println!("  ahsare choices @id:SHIP --infer --table 'total;299=>false;300=>true'");
     println!("  ahsare context @id:F82 [BYTES]            Use # @id F82 directly above a function for a stable address");

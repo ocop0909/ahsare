@@ -132,3 +132,19 @@ pub fn edits<'a>(changes: impl Iterator<Item=(&'a Path,String)>) -> Result<()> {
     }
     Ok(())
 }
+
+pub fn compare(args:&[String]) -> Result<()> {
+    let usage = || error("compare @id:OLD @id:NEW [--preserve POLICY]");
+    let [a,b,rest @ ..] = args else { return Err(usage()); };
+    let policy = match rest {
+        [] => "same",
+        [flag,spec] if flag == "--preserve" => spec.as_str(),
+        _ => return Err(usage()),
+    };
+    let a = a.strip_prefix("@id:").ok_or_else(usage)?;
+    let b = b.strip_prefix("@id:").ok_or_else(usage)?;
+    let report = ahsare_lang::context::compare(&project_memory::draft_sources()?,a,b,policy)
+        .map_err(CliError::Diagnostic)?;
+    println!("{report}");
+    Ok(())
+}
