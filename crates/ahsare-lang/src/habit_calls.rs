@@ -2597,7 +2597,7 @@ fn error_kinds(program: &mut Program, classes: &habit_lift::Classes, python: boo
     crate::desugar::walk_program_exprs(program, &mut |e| {
         if let Expr::Call { name, args, line } = e {
             let at = match name.as_str() {
-                "__py_caught" => 2,
+                "__py_caught" | crate::pyrt::CATCHQ_FN => 2,
                 "__py_message" | "__py_kind" => 1,
                 _ => return,
             };

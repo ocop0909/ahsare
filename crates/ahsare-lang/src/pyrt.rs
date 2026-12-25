@@ -103,6 +103,10 @@ pub(crate) const SETGENB_FN: &str = "__py_setgenb";
 /// `a % b` with Python's sign (that of `b`) when `b` cannot be read twice.
 pub(crate) const MOD_FN: &str = "__py_mod";
 pub(crate) const SHR_FN: &str = "__py_shr";
+/// `__py_catchq(err, kinds, table)`: whether an `except` line naming `kinds` takes `err`,
+/// worked out here when the error text starts with a kind's name: 1 yes, 0 no, 2 when only
+/// `__py_caught` (habit_calls.rs), as written, can say (docs/DESIGN_V131.md).
+pub(crate) const CATCHQ_FN: &str = "__py_catchq";
 
 /// Whether a function of this file reads or changes files: it needs `uses FS`.
 pub(crate) fn needs_files(name: &str) -> bool {
@@ -209,7 +213,7 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         RANDOM_FN => 0,
         BELOW_FN => 1,
         RX_COMPILE => 2,
-        RX_FINDALL | RX_METHOD => 3,
+        RX_FINDALL | RX_METHOD | CATCHQ_FN => 3,
         RX_GROUP => 2,
         RX_FIND | RX_FINDITER | RX_SPLIT => 4,
         RX_SUB | RX_SUBN => 5,
@@ -468,6 +472,12 @@ pub(crate) fn call_with_arity(
         BOR_FN | BAND_FN | BXOR_FN => bits(name, &args[0], &args[1]),
         WHY_FN => Ok(crate::why::take(args, logs.len())),
         WHAT_FN => Ok(Value::Str(crate::Text::from(kind_name(&args[0])))),
+        CATCHQ_FN => Ok(Value::Int(match (&args[0], &args[1], &args[2]) {
+            (Value::Str(t), Value::Str(kinds), Value::Str(table)) => {
+                catches(t.as_str(), kinds.as_str(), table.as_str())
+            }
+            _ => 2,
+        })),
         DICTOF_FN => Ok(dict_of(&args[0]).map_or(Value::Bool(false), Value::map)),
         ZIPDICT_FN => Ok(zip_dict(&args[0], &args[1]).map_or(Value::Bool(false), Value::map)),
         TUPLE_FN => Ok(match &args[0] {
@@ -1561,4 +1571,92 @@ fn zip_dict(keys: &Value, values: &Value) -> Option<crate::Dict> {
         out.put(&key, values.get(at)?);
     }
     Some(out)
+}
+
+/// `__py_caught(err, kinds, table)` of habit_calls.rs for an error whose text starts with
+/// a kind's name, as its lines work it out: 1 when one of `kinds` or a kind above the
+/// error's takes it, 0 when none does, 2 when the text does not start with a name of a
+/// kind (or has letters past ASCII), which the lines of `__py_kind` then read.
+pub(crate) fn catches(text: &str, kinds: &str, table: &str) -> i64 {
+    if kinds.is_empty() {
+        return 1;
+    }
+    let head = text.split(": ").next().unwrap_or("");
+    if !head.is_ascii() || !table.is_ascii() || !kinds.is_ascii() {
+        return 2;
+    }
+    if !py_known(head, table) {
+        return 2;
+    }
+    let wanted: Vec<&str> = kinds.split(',').collect();
+    let mut kind = head;
+    let mut steps = 0;
+    while !kind.is_empty() && steps < 64 {
+        if wanted.contains(&kind) {
+            return 1;
+        }
+        kind = py_parent(kind, table);
+        steps += 1;
+    }
+    0
+}
+
+/// `__py_known(word, table)` of habit_calls.rs, for an ASCII word.
+fn py_known(word: &str, table: &str) -> bool {
+    if word.is_empty() || word.contains(' ') || word.contains('`') {
+        return false;
+    }
+    if matches!(
+        word,
+        "Exception"
+            | "BaseException"
+            | "KeyboardInterrupt"
+            | "SystemExit"
+            | "StopIteration"
+            | "GeneratorExit"
+    ) {
+        return true;
+    }
+    let n = word.len();
+    if word.as_bytes()[0].is_ascii_uppercase()
+        && (n > 5 && word.ends_with("Error")
+            || n > 7 && word.ends_with("Warning")
+            || n > 9 && word.ends_with("Exception"))
+    {
+        return true;
+    }
+    if word == "InvalidOperation" || word == "DivisionByZero" {
+        return true;
+    }
+    table
+        .split(',')
+        .any(|pair| pair.split('>').next() == Some(word))
+}
+
+/// `__py_parent(kind, table)` of habit_calls.rs.
+fn py_parent<'a>(kind: &str, table: &'a str) -> &'a str {
+    for pair in table.split(',') {
+        let mut two = pair.split('>');
+        if let (Some(a), Some(b), None) = (two.next(), two.next(), two.next()) {
+            if a == kind {
+                return b;
+            }
+        }
+    }
+    match kind {
+        "KeyError" | "IndexError" => "LookupError",
+        "DivisionByZero" => "ZeroDivisionError",
+        "InvalidOperation" | "ZeroDivisionError" | "OverflowError" | "FloatingPointError" => {
+            "ArithmeticError"
+        }
+        "FileNotFoundError" | "PermissionError" | "FileExistsError" | "IsADirectoryError"
+        | "NotADirectoryError" | "TimeoutError" | "ConnectionError" => "OSError",
+        "RecursionError" | "NotImplementedError" => "RuntimeError",
+        "ModuleNotFoundError" => "ImportError",
+        "UnicodeError" | "JSONDecodeError" => "ValueError",
+        "UnicodeDecodeError" | "UnicodeEncodeError" => "UnicodeError",
+        "Exception" | "KeyboardInterrupt" | "SystemExit" | "GeneratorExit" => "BaseException",
+        "BaseException" => "",
+        _ => "Exception",
+    }
 }

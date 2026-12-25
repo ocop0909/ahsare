@@ -6343,16 +6343,49 @@ fn kinds_handler(body: Vec<Stmt>, clauses: Vec<Clause>, line: usize) -> Stmt {
         chain = if kinds.is_empty() {
             block
         } else {
-            vec![Stmt::If {
-                cond: Expr::Call {
-                    name: "__py_caught".into(),
-                    args: vec![held(), text(&kinds), text("")],
+            // The answer worked out in one step where the error's text starts with a kind's
+            // name; `__py_caught` as written otherwise (docs/DESIGN_V131.md).
+            let asked = format!("__py_q{}", c.line);
+            let call = |name: &str| Expr::Call {
+                name: name.into(),
+                args: vec![held(), text(&kinds), text("")],
+                line: c.line,
+            };
+            let is = |n: i64| Expr::Binary {
+                left: Box::new(Expr::Var(asked.clone(), c.line)),
+                op: crate::ast::BinOp::Eq,
+                right: Box::new(Expr::IntLit(n, c.line)),
+                line: c.line,
+            };
+            let set = |n: i64| Stmt::Assign {
+                name: asked.clone(),
+                value: Expr::IntLit(n, c.line),
+                line: c.line,
+            };
+            vec![
+                Stmt::Assign {
+                    name: asked.clone(),
+                    value: call(crate::pyrt::CATCHQ_FN),
                     line: c.line,
                 },
-                then_body: block,
-                else_body: chain,
-                line: c.line,
-            }]
+                Stmt::If {
+                    cond: is(2),
+                    then_body: vec![Stmt::If {
+                        cond: call("__py_caught"),
+                        then_body: vec![set(1)],
+                        else_body: vec![set(0)],
+                        line: c.line,
+                    }],
+                    else_body: Vec::new(),
+                    line: c.line,
+                },
+                Stmt::If {
+                    cond: is(1),
+                    then_body: block,
+                    else_body: chain,
+                    line: c.line,
+                },
+            ]
         };
     }
     Stmt::Try {

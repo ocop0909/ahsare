@@ -111,6 +111,7 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (crate::pyrt::DICTOF_FN, &[1]),
     (crate::pyrt::ZIPDICT_FN, &[2]),
     (crate::pyrt::WHAT_FN, &[1]),
+    (crate::pyrt::CATCHQ_FN, &[3]),
     (crate::pyrt::MARK_FN, &[2]),
     (stdlib::TALLY_FN, &[1]),
     (crate::pyrt::JSON_FN, &[1]),
@@ -2960,6 +2961,11 @@ impl<'p> Emitter<'p> {
         // `random.random()` and a draw below a bound: plain C numbers.
         if name == crate::pyrt::RANDOM_FN && !is_user && args.is_empty() {
             return Ok(TV::new("ahs_py_rnd_random()", Rep::Float));
+        }
+        // A built program asks `__py_caught` as written (docs/DESIGN_V131.md): its
+        // arguments are a name and two texts, so nothing is left out.
+        if name == crate::pyrt::CATCHQ_FN && !is_user {
+            return Ok(TV::new("2LL", Rep::Int));
         }
         if name == crate::pyrt::BELOW_FN && !is_user && args.len() == 1 {
             let n = self.emit_tv(&args[0])?;
