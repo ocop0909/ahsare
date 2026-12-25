@@ -62,10 +62,10 @@ pub(super) fn batch(p: &Project, text: &str, tail: &[&str]) -> Result<Value> {
         .filter(|s| !s.is_empty() && !s.starts_with('#'))
     {
         let words: Vec<_> = row.split_whitespace().collect();
-        let (target,mode,spec)=match words.as_slice(){
-            [target,"contract"] => (*target,"contract",""),
-            [target, mode, spec] if *mode!="contract" => (*target,*mode,*spec),
-            _=>return Err(err("E_COMPLETE")),
+        let (target, mode, spec) = match words.as_slice() {
+            [target, "contract"] => (*target, "contract", ""),
+            [target, mode, spec] if *mode != "contract" => (*target, *mode, *spec),
+            _ => return Err(err("E_COMPLETE")),
         };
         let id = target
             .strip_prefix("@id:")
@@ -99,9 +99,11 @@ pub(super) fn batch(p: &Project, text: &str, tail: &[&str]) -> Result<Value> {
         let mut pos = 0;
         for (i, line) in source.split_inclusive('\n').enumerate() {
             if line.trim() == "return ?" {
-                let has_post=i>=1 && (lines[i-1].trim_start().starts_with("ensures ") || lines[i-1].trim_start().starts_with("sağlar "));
+                let has_post = i >= 1
+                    && (lines[i - 1].trim_start().starts_with("ensures ")
+                        || lines[i - 1].trim_start().starts_with("sağlar "));
                 let id = i
-                    .checked_sub(if has_post{3}else{2})
+                    .checked_sub(if has_post { 3 } else { 2 })
                     .and_then(|n| lines[n].strip_prefix("# @id "))
                     .map(str::trim)
                     .ok_or_else(|| err("E_HOLE"))?;
@@ -123,7 +125,11 @@ pub(super) fn batch(p: &Project, text: &str, tail: &[&str]) -> Result<Value> {
     let mut plan = intent::Plan::default();
     for (id, (mode, spec)) in requests {
         let (file, index) = locations[id];
-        let contract=if mode=="contract"{Some(intent::from_contract(&files,id,index).map_err(CliError::Diagnostic)?)}else{None};
+        let contract = if mode == "contract" {
+            Some(intent::from_contract(&files, id, index).map_err(CliError::Diagnostic)?)
+        } else {
+            None
+        };
         let source = files.get_mut(file).unwrap();
         let offset: usize = source.split_inclusive('\n').take(index).map(str::len).sum();
         let start = offset
@@ -133,12 +139,15 @@ pub(super) fn batch(p: &Project, text: &str, tail: &[&str]) -> Result<Value> {
                 .unwrap()
                 .find("false")
                 .unwrap();
-        if let Some(expression)=contract{
-            source.replace_range(start..start+5,&expression);
+        if let Some(expression) = contract {
+            source.replace_range(start..start + 5, &expression);
             plan.edits.push(intent::Edit {
-                id:id.to_owned(),path:file.clone(),line:index+1,kind:"contract",
-                old:p.files[file].lines().nth(index).unwrap().to_string(),
-                new:source.lines().nth(index).unwrap().to_string(),
+                id: id.to_owned(),
+                path: file.clone(),
+                line: index + 1,
+                kind: "contract",
+                old: p.files[file].lines().nth(index).unwrap().to_string(),
+                new: source.lines().nth(index).unwrap().to_string(),
             });
             continue;
         }
@@ -178,8 +187,8 @@ pub(super) fn batch(p: &Project, text: &str, tail: &[&str]) -> Result<Value> {
         let file = &edit.path;
         crate::exclusions::check_root(&root, &root.join(file))?;
         ProjectModule::load(file, &files, &mut fuel).map_err(CliError::Diagnostic)?;
-        if edit.kind=="contract"{
-            plan.writes.insert(file.clone(),files[file].clone());
+        if edit.kind == "contract" {
+            plan.writes.insert(file.clone(), files[file].clone());
             continue;
         }
         let result = intent::snapshot(&files, &edit.id).map_err(CliError::Diagnostic)?;

@@ -46,6 +46,9 @@ def replay(binary):
                 continue
             plan = json.loads(run("intent", "pick", f"{name}={value}", "--strict", "--save"))
             assert plan["proofs"] == 1
+            old, query = RULES[name]
+            delta = json.loads(run("intent", "adjust", query, f"{value - old:+d}", "--strict"))
+            assert delta == plan
             run("change", "--apply", plan["revision"])
             assert path.read_text() == marked({name: value})
             run("undo")

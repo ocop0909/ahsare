@@ -93,6 +93,7 @@ pub fn print_help() {
     println!("  ahsare agent dna|context|note|failed|history|forget|handoff|resume|cost   Agent context and session memory");
     println!("  ahsare agent meter|preview|ask|repair|grammar|select|merge   Review checked change requests");
     println!("  ahsare tokens cl100k_base|o200k_base < text     Native BPE counts");
+    println!("  ahsare intent adjust QUERY +N|-N|=N [--strict] [--save]");
     println!("  ahsare intent mask | pick NAME=INTEGER [--strict] [--save]");
     println!("  ahsare intent find QUERY | manual [QUERY...] | solve QUERY GOAL [--save] [--strict]");
     println!("  ahsare intent suggest QUERY FIELD A..B VALUE | contrast LEFT RIGHT | run TARGET INPUT");

@@ -25,6 +25,14 @@ fn ids(files: &Sources) -> Result<BTreeSet<String>> {
     Ok(ids)
 }
 
+fn stem(word: &str) -> &str {
+    if word.is_ascii() && word.len() >= 4 && !word.ends_with("ss") {
+        word.strip_suffix('s').unwrap_or(word)
+    } else {
+        word
+    }
+}
+
 fn find(files: &Sources, query: &str) -> Result<String> {
     if let Some(id) = query.strip_prefix("@id:") {
         resolve_id(files, id).map_err(CliError::Diagnostic)?;
@@ -51,9 +59,12 @@ fn find(files: &Sources, query: &str) -> Result<String> {
             parts
                 .iter()
                 .map(|&word| {
-                    if name.contains(word) || marker == word {
+                    let term = stem(word);
+                    if name.split('_').chain(marker.split('_')).any(|part| stem(part) == term) {
+                        10 + term.len().min(24) as i32
+                    } else if word.len() >= 3 && name.contains(word) {
                         5
-                    } else if path.contains(word) {
+                    } else if word.len() >= 3 && path.contains(word) {
                         1
                     } else {
                         0
@@ -111,7 +122,9 @@ impl Project {
     fn mask(&self, answer: Option<&str>, save: bool) -> Result<Value> {
         let mut targets = BTreeMap::new();
         for id in ids(&self.files)? {
-            if let Some((name, prefix)) = intent::cutoff(&self.files, &id).map_err(CliError::Diagnostic)? {
+            if let Some((name, prefix, _)) =
+                intent::cutoff(&self.files, &id).map_err(CliError::Diagnostic)?
+            {
                 if targets.insert(name, (id, prefix)).is_some() {
                     return Err(err("E_AMBIGUOUS function name"));
                 }
@@ -121,7 +134,11 @@ impl Project {
             return Err(err("E_NO_CANDIDATE"));
         }
         let Some(answer) = answer else {
-            let names = targets.keys().map(|name| json!(name).to_string()).collect::<Vec<_>>().join(" | ");
+            let names = targets
+                .keys()
+                .map(|name| json!(name).to_string())
+                .collect::<Vec<_>>()
+                .join(" | ");
             return Ok(json!({"grammar":format!("root ::= ({names}) \"=\" [0-9]{{1,9}}")}));
         };
         let (name, number) = answer.split_once('=').ok_or_else(|| err("E_CHOICE"))?;
@@ -130,6 +147,28 @@ impl Project {
         }
         let (id, prefix) = targets.get(name).ok_or_else(|| err("E_CHOICE"))?;
         self.proposal(&format!("goal @id:{id} {prefix}{number}"), save)
+    }
+
+    fn adjust(&self, query: &str, amount: &str, save: bool) -> Result<Value> {
+        let id = find(&self.files, query)?;
+        let (_, prefix, old) = intent::cutoff(&self.files, &id)
+            .map_err(CliError::Diagnostic)?
+            .ok_or_else(|| err("E_NO_CANDIDATE"))?;
+        let digits = amount
+            .strip_prefix(['+', '-', '='])
+            .ok_or_else(|| err("E_AMOUNT"))?;
+        if !digits.bytes().all(|c| c.is_ascii_digit()) {
+            return Err(err("E_AMOUNT"));
+        }
+        let n = digits.parse::<i64>().map_err(|_| err("E_AMOUNT"))?;
+        let new = match amount.as_bytes()[0] {
+            b'+' => old.checked_add(n),
+            b'-' => old.checked_sub(n),
+            _ => Some(n),
+        }
+        .filter(|&value| value >= 0)
+        .ok_or_else(|| err("E_AMOUNT"))?;
+        self.proposal(&format!("goal @id:{id} {prefix}{new}"), save)
     }
 
     fn solve(&self, query: &str, want: &str, save: bool) -> Result<Value> {
@@ -349,7 +388,7 @@ pub fn command(args: &[String]) -> Result<()> {
             s => words.push(s),
         }
     }
-    if save && !matches!(words.first(), Some(&"solve" | &"join" | &"pick")) {
+    if save && !matches!(words.first(), Some(&"solve" | &"join" | &"pick" | &"adjust")) {
         return Err(err("E_ARGS save"));
     }
     let p = Project {
@@ -360,6 +399,7 @@ pub fn command(args: &[String]) -> Result<()> {
     let files = &p.files;
     let out = match words.as_slice() {
         ["mask"]=>p.mask(None,false)?,
+        ["adjust",query,amount]=>p.adjust(query,amount,save)?,
         ["pick",answer]=>p.mask(Some(answer),save)?,
         ["find", query] => json!({"target":format!("@id:{}",find(files,query)?)}),
         ["solve", query, want] => p.solve(query, want, save)?,
@@ -405,7 +445,7 @@ pub fn command(args: &[String]) -> Result<()> {
         ["complete", path, tail @ ..] if !strict => complete::batch(&p, &read(path)?, tail)?,
         ["library", target, label] if !strict => complete::store(&p, target, label)?,
         _ => return Err(err(
-            "E_ARGS intent find|mask|pick|solve|suggest|join|shrink|risk|contrast|shadow|run|manual|complete|library",
+            "E_ARGS intent find|mask|pick|adjust|solve|suggest|join|shrink|risk|contrast|shadow|run|manual|complete|library",
         )),
     };
     println!("{out}");

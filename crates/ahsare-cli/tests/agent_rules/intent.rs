@@ -238,7 +238,26 @@ fn postcondition_and_examples_can_complete_together() {
     assert!(updated.contains("ensures result == (n >= 60)\n    return n >= 60"));
     assert!(!updated.contains('?'));
     s.ok(&["undo"]);
-    assert_eq!(s.read("days.ahs"),source);
+    assert_eq!(s.read("days.ahs"), source);
     s.put("days.ahs", &source.replace("== (n >= 60)", "or (n >= 60)"));
     s.fail(&["intent", "complete", "req"], "E_CONTRACT");
+}
+
+#[test]
+fn adjust_resolves_words_and_checks_arithmetic() {
+    let s = Shop::new();
+    s.put("limits.ahs", "# @id Batch\nfn team_batch(n: Int) -> Bool:\n    return n <= 64\n# @id Total\nfn assignment_count(n: Int) -> Bool:\n    return n <= 256\n");
+    let query = "total team assignments";
+    let plan = output(&s, &["intent", "adjust", query, "+11", "--save"]);
+    assert_eq!(plan["request"], "goal @id:Total n<=267");
+    for amount in ["11", "++1", "+", "-257", "+9223372036854775807"] {
+        s.fail(&["intent", "adjust", query, amount], "E_AMOUNT");
+    }
+    s.ok(&["change", "--apply", plan["revision"].as_str().unwrap()]);
+    assert!(s.read("limits.ahs").contains("n <= 267"));
+    for amount in ["-11", "=256"] {
+        let plan = output(&s, &["intent", "adjust", "@id:Total", amount]);
+        assert_eq!(plan["request"], "goal @id:Total n<=256");
+    }
+    s.ok(&["undo"]);
 }
