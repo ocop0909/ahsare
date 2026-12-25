@@ -83,11 +83,19 @@ pub(crate) fn written_out(items: Vec<Expr>, line: usize) -> Expr {
     if !kept {
         return list;
     }
-    Expr::Call {
+    // The compiler keeps that frozenset as one made again from its own members in the order
+    // it walks them; the set is then a copy of it (docs/DESIGN_V134.md).
+    let set = |arg: Expr| Expr::Call {
         name: crate::pyrt::SET_FN.to_string(),
-        args: vec![list],
+        args: vec![arg],
         line,
-    }
+    };
+    set(Expr::MethodCall {
+        target: Box::new(set(list)),
+        method: "keys".to_string(),
+        args: Vec::new(),
+        line,
+    })
 }
 
 fn is_named(e: &Expr) -> bool {

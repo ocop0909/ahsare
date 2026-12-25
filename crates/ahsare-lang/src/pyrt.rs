@@ -490,6 +490,7 @@ pub(crate) fn call_with_arity(
         SET_FN => {
             let mut set = crate::Dict::of_kind(Kind::Set);
             match &args[0] {
+                Value::Map(m) if m.is_set() => set = m.set_copy(Kind::Set),
                 Value::Map(m) => {
                     set.room_for(m);
                     m.keys().for_each(|k| set.put(k, Value::Bool(true)));
@@ -1426,9 +1427,7 @@ fn bits(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
             let on = || Value::Bool(true);
             // `s | s` and `s & s` are a copy.
             if std::sync::Arc::ptr_eq(x, y) && sign != "^" {
-                out.room_for(x);
-                x.keys().for_each(|k| out.put(k, on()));
-                return Ok(Value::Map(std::sync::Arc::new(out)));
+                return Ok(Value::Map(std::sync::Arc::new(x.set_copy(x.kind()))));
             }
             if sign == "&" {
                 // The smaller one is walked, and asked of the other.
@@ -1444,13 +1443,15 @@ fn bits(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
                 return Ok(Value::Map(std::sync::Arc::new(out)));
             }
             if sign == "^" {
-                // A copy of `y`, from which each member of `x` is taken, or to which it is
-                // added.
-                out.room_for(y);
-                if let (Some(ys), Some(xs)) = (y.keys_hashed(), x.keys_hashed()) {
+                // A copy of `y` (CPython's `set_copy`), from which each member of `x` is
+                // taken, or to which it is added.
+                let mut out = if x.all_ints() {
+                    y.set_copy(x.kind())
+                } else {
+                    y.set_copy_walked(x.kind())
+                };
+                if let Some(xs) = x.keys_hashed() {
                     // The same steps with the hashes the members already have.
-                    out.reserve_empty(x.len() + y.len());
-                    out.extend_absent(ys, on());
                     for (k, h) in xs {
                         if out.remove_hashed(k, h).is_none() {
                             out.push_absent(k, h, on());
@@ -1458,7 +1459,6 @@ fn bits(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
                     }
                     return Ok(Value::Map(std::sync::Arc::new(out)));
                 }
-                y.keys().for_each(|k| out.put(k, on()));
                 for k in x.keys() {
                     if out.remove(k).is_none() {
                         out.put(k, on());
@@ -1466,13 +1466,18 @@ fn bits(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
                 }
                 return Ok(Value::Map(std::sync::Arc::new(out)));
             }
-            out.reserve_empty(x.len() + y.len());
-            out.room_for(x);
-            match x.keys_hashed() {
-                Some(keys) => out.extend_absent(keys, on()),
-                None => x.keys().for_each(|k| out.put(k, on())),
+            // A copy of `x` (CPython's `set_copy`), to which the members of `y` are added
+            // (`set_merge`).
+            // Into an empty copy of `x`, `set_merge` copies `y` as `set_copy` does.
+            if x.is_empty() {
+                return Ok(Value::Map(std::sync::Arc::new(y.set_copy(x.kind()))));
             }
-            out.room_for(y);
+            let mut out = if y.all_ints() {
+                x.set_copy(x.kind())
+            } else {
+                x.set_copy_walked(x.kind())
+            };
+            out.merge_room(y.len());
             match y.keys_hashed() {
                 Some(keys) => {
                     out.extend_absent(keys.filter(|&(k, h)| !x.contains_hashed(k, h)), on());
@@ -1505,9 +1510,19 @@ fn bits(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
 /// `a - b` on two sets: the members of `a` that are not in `b`.
 pub(crate) fn set_difference(a: &crate::Dict, b: &crate::Dict) -> Value {
     let mut out = crate::Dict::of_kind(a.kind());
-    // Few to take out: CPython copies the set and removes them.
+    // Few to take out: CPython copies the set (`set_copy`) and removes them, which leaves
+    // their places taken in the table (docs/DESIGN_V135.md).
     if a.len() / 4 > b.len() {
-        out.room_for(a);
+        let mut out = a.set_copy(a.kind());
+        match b.keys_hashed() {
+            Some(keys) => keys.for_each(|(k, h)| {
+                out.remove_hashed(k, h);
+            }),
+            None => b.keys().for_each(|k| {
+                out.remove(k);
+            }),
+        }
+        return Value::Map(std::sync::Arc::new(out));
     }
     if let Some(keys) = a.keys_hashed() {
         out.reserve_empty(a.len());
