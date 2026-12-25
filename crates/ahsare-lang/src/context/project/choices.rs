@@ -122,7 +122,7 @@ pub fn case_table(text: &str) -> Result<Vec<String>, String> {
     Ok(rows)
 }
 
-fn examples(f: &FnDecl, cases: &[&str]) -> Result<Vec<Witness>, String> {
+pub(super) fn examples(f: &FnDecl, cases: &[&str]) -> Result<Vec<Witness>, String> {
     if cases.len() > 32 {
         return Err(LIMIT.into());
     }

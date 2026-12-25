@@ -5,6 +5,7 @@ mod preserve;
 pub use preserve::never;
 pub use preserve::{Rejection, Witness};
 mod project;
+pub use project::intent;
 use crate::ast::{BinOp, Expr, FnDecl, Program, TypeAnn};
 use crate::{check_report, checker, desugar, effects, lexer, parser, LangError};
 pub use project::{

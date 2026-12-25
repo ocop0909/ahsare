@@ -1,0 +1,292 @@
+//! Compile exact return transitions against a read-only project snapshot.
+//! No request text is spliced into the source.
+use super::{choices, preserve, resolve_id, Node, ProjectModule, Reverse, Sources};
+use crate::ast::{FnDecl, Stmt};
+use crate::context::{never, Decision};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const MAX_BYTES: usize = 16384;
+const LIMIT: &str = "E_LIMIT change";
+
+#[derive(Serialize)]
+pub struct Edit {
+    pub id: String,
+    pub path: String,
+    pub line: usize,
+    pub kind: &'static str,
+    pub old: String,
+    pub new: String,
+}
+
+#[derive(Default, Serialize)]
+pub struct Plan {
+    pub revision: String,
+    pub strict: bool,
+    pub proofs: usize,
+    pub examples: usize,
+    pub rules: usize,
+    pub edits: Vec<Edit>,
+    #[serde(skip)]
+    pub writes: Sources,
+}
+
+impl Plan {
+    pub fn render(&self, diff: bool, json: bool, cases: Option<usize>) -> String {
+        if json {
+            let mut value = serde_json::json!(self);
+            value["cases"] = serde_json::json!(cases);
+            value["files"] = self.writes.len().into();
+            if !diff {
+                for edit in value["edits"].as_array_mut().unwrap() {
+                    let fields = edit.as_object_mut().unwrap();
+                    fields.remove("old");
+                    fields.remove("new");
+                }
+            }
+            return value.to_string();
+        }
+        let mut out = format!("{} change={} files={} proved={} examples={} never={} strict={}",
+            self.revision, self.edits.len(), self.writes.len(), self.proofs,
+            self.examples, self.rules, self.strict);
+        if let Some(n) = cases {
+            out.push_str(&format!(" cases={n}"));
+        }
+        if diff {
+            for e in &self.edits {
+                out.push_str(&format!("\n@id:{} {}:{} {}\n-{}\n+{}", e.id, e.path, e.line, e.kind, e.old, e.new));
+            }
+        }
+        out
+    }
+}
+
+struct Goal {
+    policy: String,
+    predicate: String,
+    result: bool,
+    thresholds: BTreeMap<String, BTreeSet<i64>>,
+}
+
+fn goal(f: &FnDecl, spec: &str) -> Result<Goal, String> {
+    let (region, result) = spec.split_once("=>").ok_or("E_REGION")?;
+    let result = result.parse::<bool>().map_err(|_| "E_REGION")?;
+    let mut policy = Vec::new();
+    let mut terms = Vec::new();
+    let mut thresholds = BTreeMap::new();
+    for (name, flag, lo, hi) in never::region(f, region)? {
+        if flag {
+            policy.push(format!("{name}={}", lo != 0));
+            terms.push(if lo == 0 { format!("not {name}") } else { name });
+        } else {
+            policy.push(format!("{name}={lo}..{hi}"));
+            let options = [lo, hi, lo.saturating_sub(1), hi.saturating_add(1)];
+            thresholds.insert(name.clone(), options.into_iter().filter(|x| *x >= 0).collect());
+            if lo == hi && lo != i64::MIN {
+                terms.push(format!("{name} == {lo}"));
+            } else {
+                if lo != i64::MIN {
+                    terms.push(format!("{name} >= {lo}"));
+                }
+                if hi == i64::MIN {
+                    terms.push(format!("{name} < {}", hi + 1));
+                } else if hi != i64::MAX {
+                    terms.push(format!("{name} <= {hi}"));
+                }
+            }
+        }
+    }
+    Ok(Goal {
+        policy: format!("{}=>{result}", policy.join(",")),
+        predicate: if terms.is_empty() { "true".into() } else { terms.join(" and ") },
+        result,
+        thresholds,
+    })
+}
+
+fn propose(module: &ProjectModule<'_>, name: &str, id: &str, goal: &Goal,
+           remaining: &mut usize) -> Result<Edit, String> {
+    let at = module.own(name)?;
+    let path = module.bundle.entry();
+    let source = &module.files[path];
+    let [Stmt::Return { line, .. }] = module.program.functions[at].body.as_slice() else {
+        return Err("E_RETURN".into());
+    };
+    let (owner, line) = module.bundle.locate(*line);
+    if owner != path || line == 0 {
+        return Err("E_RETURN".into());
+    }
+    let old = source.lines().nth(line-1).ok_or("E_RETURN")?;
+    let edit = |kind, new| Edit { id: id.into(), path: path.into(), line, kind, old: old.into(), new };
+    // Prefer a single literal replacement when the existing delta checker can
+    // prove the complete region, including the complement.
+    if let Some(d) = Decision::read(&module.program, at) {
+        if let Some(options) = goal.thresholds.get(&d.field) {
+            for &n in options {
+                *remaining = remaining.checked_sub(module.bundle.source.len()).ok_or(LIMIT)?;
+                if let Ok(delta) = module.delta_with_policy(name, &d.comparison, n, Some(&goal.policy)) {
+                    if let Some(new) = delta.source.lines().nth(line-1) {
+                        if new != old {
+                            return Ok(edit("threshold", new.to_owned()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let code = old.split('#').next().unwrap_or("").trim_end();
+    let expr = code.trim_start().strip_prefix("return ").ok_or("E_RETURN")?.trim_start();
+    if expr.is_empty() {
+        return Err("E_RETURN".into());
+    }
+    let prefix = &code[..code.len()-expr.len()];
+    let suffix = &old[code.len()..];
+    let op = if goal.result { "or" } else { "and not" };
+    let new = format!("{prefix}({expr}) {op} ({}){suffix}", goal.predicate);
+    Ok(edit("guard", new))
+}
+
+fn replace(source: &mut String, edit: &Edit) -> Result<(), String> {
+    let start: usize = source.split_inclusive('\n').take(edit.line-1).map(str::len).sum();
+    if source[start..].lines().next() != Some(&edit.old) {
+        return Err("E_OVERLAP".into());
+    }
+    source.replace_range(start..start+edit.old.len(), &edit.new);
+    Ok(())
+}
+
+fn callers(files: &Sources, changed: &BTreeSet<Node>, remaining: &mut usize) -> Result<BTreeSet<Node>, String> {
+    let mut reverse = Reverse::new();
+    for file in files.keys() {
+        let graph = ProjectModule::load(file, files, remaining)
+            .map_err(|e| format!("{e} file={file}"))?.graph();
+        for (name, calls) in graph.calls {
+            for target in calls {
+                reverse.entry(target).or_default().insert((file.clone(), name.clone()));
+            }
+        }
+    }
+    let mut seen = changed.clone();
+    let mut todo: Vec<_> = changed.iter().cloned().collect();
+    while let Some(node) = todo.pop() {
+        for parent in reverse.get(&node).into_iter().flatten() {
+            if seen.insert(parent.clone()) {
+                if seen.len() > 128 {
+                    return Err(LIMIT.into());
+                }
+                todo.push(parent.clone());
+            }
+        }
+    }
+    Ok(seen)
+}
+
+pub fn revision(files: &Sources, policy: Option<&str>, request: &str, strict: bool) -> String {
+    never::stamp(files, policy.unwrap_or_default(), &format!("change/v1/{strict}/{request}"))
+}
+
+pub fn plan(files: &Sources, policy: Option<&str>, request: &str, strict: bool) -> Result<Plan, String> {
+    if request.len() > MAX_BYTES {
+        return Err(LIMIT.into());
+    }
+    let mut out = Plan { revision: revision(files, policy, request, strict), strict, ..Plan::default() };
+    let mut remaining = 256 << 20;
+    let mut changed = BTreeSet::new();
+    let mut proofs = BTreeMap::new();
+    let mut examples = Vec::new();
+    let mut count = 0;
+    for (i, row) in request.lines().enumerate() {
+        let row = row.trim();
+        if row.is_empty() || row.starts_with('#') {
+            continue;
+        }
+        count += 1;
+        if count > 64 {
+            return Err(LIMIT.into());
+        }
+        let invalid = || format!("E_CHANGE L{}", i + 1);
+        let mut words = row.split_whitespace();
+        let action = words.next().ok_or_else(invalid)?;
+        let id = words.next().and_then(|s| s.strip_prefix("@id:")).ok_or_else(invalid)?;
+        let spec = words.next().ok_or_else(invalid)?;
+        if words.next().is_some() || !matches!(action, "change" | "prove" | "before" | "after") {
+            return Err(invalid());
+        }
+        let node = resolve_id(files, id).map_err(|e| format!("{e} L{}", i+1))?;
+        let (file, name) = &node;
+        let module = ProjectModule::load(file, files, &mut remaining)?;
+        let f = module.expanded(name, None)?;
+        if matches!(action, "before" | "after") {
+            let case = choices::examples(&f, &[spec])?.remove(0);
+            examples.push((action, id, node, case));
+            continue;
+        }
+        if proofs.contains_key(&node) {
+            return Err(format!("E_OVERLAP @id:{id}"));
+        }
+        let rule = if action == "prove" && spec == "same" {
+            "same".to_owned()
+        } else {
+            let g = goal(&f, spec).map_err(|e| format!("{e} @id:{id}"))?;
+            if action == "change" {
+                if changed.len() >= 16 {
+                    return Err(LIMIT.into());
+                }
+                let edit = propose(&module, name, id, &g, &mut remaining)?;
+                let text = out.writes.entry(file.clone()).or_insert_with(|| files[file].clone());
+                replace(text, &edit)?;
+                out.edits.push(edit);
+                changed.insert(node.clone());
+            }
+            g.policy
+        };
+        proofs.insert(node, (format!("@id:{id}"), rule));
+    }
+    if changed.is_empty() {
+        return Err("E_CHANGE missing target".into());
+    }
+    let mut updated = files.clone();
+    updated.extend(out.writes.clone());
+    // Reparse the complete batch. Check the surrounding AST even if several
+    // edited functions share the same source or import one another.
+    for file in out.writes.keys() {
+        let old = ProjectModule::load(file, files, &mut remaining)?;
+        let mut new = ProjectModule::load(file, &updated, &mut remaining)?;
+        if new.program.functions.len() != old.program.functions.len() {
+            return Err("E_STRUCTURE".into());
+        }
+        for (a,b) in old.program.functions.iter().zip(&mut new.program.functions) {
+            let (owner, line) = old.bundle.locate(a.line);
+            if out.edits.iter().any(|e| e.path == owner && e.line > line
+                && a.body.len() == 1 && old.bundle.locate(a.body[0].line()) == (owner,e.line)) {
+                b.body.clone_from(&a.body);
+            }
+        }
+        if new.program != old.program {
+            return Err("E_STRUCTURE".into());
+        }
+    }
+    if strict {
+        for node in callers(files, &changed, &mut remaining)? {
+            let label = format!("{}:{}", node.0, node.1);
+            proofs.entry(node).or_insert((label, "same".into()));
+        }
+    }
+    for ((file, name), (label, spec)) in proofs {
+        let check = |sources, budget: &mut usize| ProjectModule::load(&file, sources, budget)?.expanded(&name, None);
+        let old = check(files, &mut remaining).map_err(|e| format!("{e} {label}"))?;
+        let new = check(&updated, &mut remaining).map_err(|e| format!("{e} {label}"))?;
+        preserve::prove(&old, &new, &spec).map_err(|e| format!("{} {label}", e.message))?;
+        out.proofs += 1;
+    }
+    for (action, id, (file, name), case) in examples {
+        let sources = if action == "before" { files } else { &updated };
+        ProjectModule::load(&file, sources, &mut remaining)?.replay(&name, &case)
+            .map_err(|e| format!("{e} {action} @id:{id}"))?;
+        out.examples += 1;
+    }
+    if let Some(text) = policy {
+        out.rules = never::inspect(&updated, Some(text), "check", None, None)?.rules;
+    }
+    Ok(out)
+}

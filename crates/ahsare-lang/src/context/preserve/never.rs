@@ -501,6 +501,20 @@ pub fn guard_delta(
     Ok(report.rules)
 }
 
+/// Resolve every name against checked parameters before emitting a predicate.
+pub(in crate::context) fn region(
+    f: &crate::ast::FnDecl, spec: &str
+) -> Result<Vec<(String, bool, i64, i64)>, String> {
+    let mut axes = parameters(f)?;
+    let fields = bounds(&mut axes, spec, false).map_err(|_| "E_REGION")?;
+    if fields.is_empty() {
+        return Err("E_REGION".into());
+    }
+    Ok(fields.into_iter().map(|(i, lo, hi)| {
+        (axes[i].name.to_owned(), axes[i].boolean, lo, hi)
+    }).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

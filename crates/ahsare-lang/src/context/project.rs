@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 mod choices;
+pub mod intent;
 pub use choices::{
     case_table, choices, compare, draft, infer_rule, plan_fill, project_choices, project_draft,
     project_infer_rule, transfer, DraftMode, Fill,
