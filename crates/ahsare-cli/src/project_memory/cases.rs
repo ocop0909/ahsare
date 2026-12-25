@@ -129,6 +129,12 @@ fn run(reg: &Registry, files: &Sources) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn check_files(files: &Sources) -> Result<usize> {
+    let reg = load()?;
+    run(&reg, files)?;
+    Ok(reg.cases.len())
+}
+
 pub(crate) fn check_candidate(address: &Address, source: &str) -> Result<usize> {
     let reg = load()?;
     if !reg.cases.is_empty() {

@@ -1,6 +1,12 @@
 //! Enumerate expressions for a single draft return. Reparse and check the
 //! original spelling of every completion, including module alias resolution.
 mod infer;
+mod band;
+mod fill;
+pub use fill::{plan_fill, Fill};
+
+#[derive(Clone,Copy,PartialEq,Eq,serde::Serialize)]
+pub enum DraftMode { Helpers, Infer, Range }
 
 use super::{id_location, preserve, ProjectModule, Sources, Witness};
 use crate::ast::{Expr, FnDecl, Stmt, TypeAnn};
@@ -14,22 +20,22 @@ const CASE: &str = "E_CASE expected complete inputs=>true|false";
 
 /// Standalone draft. Imports cannot resolve outside this input.
 pub fn choices(source: &str, cases: &[&str], schema: bool) -> Result<String, String> {
-    draft(source, cases, schema, false)
+    draft(source, cases, schema, DraftMode::Helpers)
 }
 
 /// Synthesize a rule from examples without relying on existing helpers.
 pub fn infer_rule(source: &str, cases: &[&str], schema: bool) -> Result<String, String> {
-    draft(source, cases, schema, true)
+    draft(source, cases, schema, DraftMode::Infer)
 }
 
-fn draft(source: &str, cases: &[&str], schema: bool, infer: bool) -> Result<String, String> {
+pub fn draft(source: &str, cases: &[&str], schema: bool, mode: DraftMode) -> Result<String, String> {
     solve(
         Sources::from([("draft.ahs".into(), source.into())]),
         "draft.ahs",
         None,
         cases,
         schema,
-        infer,
+        mode,
     )
 }
 
@@ -40,7 +46,7 @@ pub fn project_choices(
     cases: &[&str],
     schema: bool,
 ) -> Result<String, String> {
-    project_draft(files, id, cases, schema, false)
+    project_draft(files, id, cases, schema, DraftMode::Helpers)
 }
 
 /// Infer a rule at a marked hole in the current project.
@@ -50,19 +56,19 @@ pub fn project_infer_rule(
     cases: &[&str],
     schema: bool,
 ) -> Result<String, String> {
-    project_draft(files, id, cases, schema, true)
+    project_draft(files, id, cases, schema, DraftMode::Infer)
 }
 
-fn project_draft(
+pub fn project_draft(
     files: Sources,
     id: &str,
     cases: &[&str],
     schema: bool,
-    infer: bool,
+    mode: DraftMode,
 ) -> Result<String, String> {
     let (path, line) = id_location(&files, id)?;
     let path = path.clone();
-    solve(files, &path, Some(line), cases, schema, infer)
+    solve(files, &path, Some(line), cases, schema, mode)
 }
 
 /// Expand one compact header and typed rows into the same named cases as
@@ -206,15 +212,7 @@ fn templates(m: &ProjectModule<'_>, at: usize) -> Result<BTreeSet<String>, Strin
     Ok(names)
 }
 
-fn solve(
-    mut files: Sources,
-    path: &str,
-    target: Option<usize>,
-    cases: &[&str],
-    schema: bool,
-    infer: bool,
-) -> Result<String, String> {
-    let draft = files.remove(path).ok_or(HOLE)?;
+fn hole(draft: &str) -> Result<(usize,usize),String> {
     let mut holes = draft
         .split_inclusive('\n')
         .scan(0usize, |offset, line| {
@@ -229,6 +227,19 @@ fn solve(
         return Err(HOLE.into());
     }
     let pos = start + line.find('?').ok_or(HOLE)?;
+    Ok((index,pos))
+}
+
+fn solve(
+    mut files: Sources,
+    path: &str,
+    target: Option<usize>,
+    cases: &[&str],
+    schema: bool,
+    mode: DraftMode,
+) -> Result<String, String> {
+    let draft = files.remove(path).ok_or(HOLE)?;
+    let (index, pos) = hole(&draft)?;
     let fill = |text: &str| format!("{}{}{}", &draft[..pos], text, &draft[pos + 1..]);
     files.insert(path.into(), fill("false"));
     let mut remaining = 32 << 20;
@@ -244,10 +255,11 @@ fn solve(
     let stub = preserve::expand(&base.program, at, None)?;
     preserve::prove(&stub, &stub, "same").map_err(|e| e.message)?;
     let tests = examples(f, cases)?;
-    let options = if infer {
-        infer::candidates(f, &tests)?
-    } else {
-        templates(&base, at)?
+    let infer = mode != DraftMode::Helpers;
+    let options = match mode {
+        DraftMode::Helpers => templates(&base, at)?,
+        DraftMode::Infer => infer::candidates(f, &tests)?,
+        DraftMode::Range => band::candidates(f, &tests)?,
     };
     let proposed = options.len();
     let mut answers = Vec::new();

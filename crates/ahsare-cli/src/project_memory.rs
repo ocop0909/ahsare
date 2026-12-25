@@ -409,7 +409,7 @@ fn render(report: &Value, machine: bool) -> String {
     out
 }
 
-fn root() -> Result<PathBuf> {
+pub(crate) fn root() -> Result<PathBuf> {
     way_back::project(&std::env::current_dir()?)
 }
 
@@ -439,8 +439,8 @@ fn locate(now: &Snapshot, sources: &Sources, query: &str) -> Result<Node> {
 pub struct Address {
     pub path: PathBuf,
     pub name: String,
-    key: String,
-    sources: Sources,
+    pub(crate) key: String,
+    pub(crate) sources: Sources,
 }
 
 impl Address {
