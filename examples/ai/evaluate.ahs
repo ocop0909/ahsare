@@ -1,0 +1,17 @@
+import "words"
+
+fn main() uses FS:
+    let args = sys.argv
+    assert len(args) == 4, "expected checkpoint train test"
+    let saved = load_model(args[1])
+    let train = read_rows(args[2])
+    let test = read_rows(args[3])
+    var correct = 0
+    for row in test:
+        for seen in train:
+            assert seen[0] != row[0] or seen[1] != row[1], "training pair in test data"
+        let prediction = predict_word(saved["weights"], saved["terms"], row[0], row[1])
+        print(row[0], row[1], prediction)
+        if prediction == row[2]:
+            correct += 1
+    print("held_out", correct, len(test))

@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# The model and metrics live in .ahs. This script checks the command boundary.
+set -euo pipefail
+cli=$(command -v "${1:-ahsare}")
+case "$cli" in
+    /*) ;;
+    *) cli="$PWD/$cli" ;;
+esac
+cd "$(dirname "$0")/../examples/ai"
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+run() {
+    PATH=/nonexistent AHSARE_PYTHON=0 "$cli" run --interp --no-return-value "$@"
+}
+reject() {
+    local reason=$1
+    shift
+    if run "$@" >"$scratch/out" 2>"$scratch/error"; then
+        echo "Unexpected success for $*" >&2
+        exit 1
+    fi
+    grep -Fq "$reason" "$scratch/error" || { cat "$scratch/error" >&2; exit 1; }
+}
+for program in verify train predict evaluate; do
+    PATH=/nonexistent AHSARE_PYTHON=0 "$cli" check "$program.ahs"
+done
+run verify.ahs | tee "$scratch/grad"
+grep -qx 'xor 4/4' "$scratch/grad"
+model="$scratch/model.json"
+run train.ahs turkish.txt >"$model"
+run train.ahs turkish.txt >"$scratch/repeat"
+cmp "$model" "$scratch/repeat"
+run evaluate.ahs "$model" turkish.txt test.txt | tee "$scratch/eval"
+grep -qx 'held_out 3 3' "$scratch/eval"
+test "$(run predict.ahs "$model" ben şimdi)" = gelirim
+# Same inputs, vocabulary and seed. The new labels depend on word two.
+run train.ahs labels.txt >"$scratch/control"
+test "$(run predict.ahs "$scratch/control" ben şimdi)" = gelir
+reject 'unknown word' predict.ahs "$model" bilinmeyen şimdi
+reject 'training pair in test data' evaluate.ahs "$model" turkish.txt turkish.txt
+printf 'iki sözcük\n' >"$scratch/bad"
+reject 'expected three words' train.ahs "$scratch/bad"
+printf '{"format":"old"}\n' >"$scratch/bad"
+reject 'unknown checkpoint version' predict.ahs "$scratch/bad" ben şimdi
+printf '{"format":"ahsare.next-word.v1","terms":[],"weights":[]}\n' >"$scratch/bad"
+reject 'bad model layout' predict.ahs "$scratch/bad" ben şimdi

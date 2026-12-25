@@ -1,0 +1,21 @@
+import "words"
+
+fn main() uses FS:
+    let args = sys.argv
+    assert len(args) == 2, "expected training file"
+    let train_rows = read_rows(args[1])
+    let terms = lexicon(train_rows)
+    assert len(terms[2]) >= 2, "need two or more labels"
+    let pairs = examples_for(terms, train_rows)
+    let initial = network(len(terms[0]) + len(terms[1]), 6, len(terms[2]), 831)
+    let net = fit(initial, pairs, 24, 0.12)
+    let before = mean_loss(initial, pairs)
+    let after = mean_loss(net, pairs)
+    assert after < before, "training did not improve"
+    let saved = {
+        "format": "ahsare.next-word.v1",
+        "terms": terms,
+        "weights": net,
+        "training": {"seed":831, "epochs":24, "rate":0.12, "rows":len(pairs), "before":before, "after":after}
+    }
+    print(json_encode(saved))

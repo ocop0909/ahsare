@@ -1,0 +1,9 @@
+ben bugün gelirim
+sen yarın gelirsin
+o şimdi gelir
+ben yarın gelirsin
+sen şimdi gelir
+o bugün gelirim
+ben sonra gelirim
+sen sonra gelirim
+o sonra gelirim

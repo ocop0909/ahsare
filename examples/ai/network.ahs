@@ -1,0 +1,114 @@
+# A small dense neural network. Every row holds one neuron's weights,
+# with its bias in the last column. A network contains two such layers.
+fn layer(width: Int, neurons: Int, seed: Int) -> List:
+    requires width > 0 and neurons > 0
+    var rows = []
+    var state = seed
+    for j in 0..neurons:
+        var row = []
+        for i in 0..width:
+            state = (state * 48271) % 2147483647
+            row.push((float(state) / 2147483647.0 - 0.5) * 1.6)
+        row.push(0.0)
+        rows.push(row)
+    return rows
+
+fn network(width: Int, hidden: Int, classes: Int, seed: Int) -> List:
+    requires seed > 0 and seed < 2147483646
+    return [layer(width, hidden, seed), layer(hidden, classes, seed + 1)]
+
+fn dense(rows: List, x: List) -> List:
+    var values = []
+    for row in rows:
+        assert len(row) == len(x) + 1, "wrong layer width"
+        var z = row[len(x)]
+        for i in 0..len(x):
+            z += row[i] * x[i]
+        values.push(z)
+    return values
+
+fn softmax(logits: List) -> List:
+    requires len(logits) > 0
+    let peak = max(logits)
+    var values = []
+    for z in logits:
+        values.push(exp(z - peak))
+    let total = sum(values)
+    for i in 0..len(values):
+        values[i] = values[i] / total
+    return values
+
+fn forward(net: List, x: List) -> List:
+    var h = []
+    for z in dense(net[0], x):
+        let t = exp(-2.0 * abs(z))
+        let y = (1.0 - t) / (1.0 + t)
+        h.push(-y if z < 0.0 else y)
+    let scores = dense(net[1], h)
+    return [h, softmax(scores), scores]
+
+fn label_of(probabilities: List) -> Int:
+    requires len(probabilities) > 0
+    var best = 0
+    for i in 1..len(probabilities):
+        if probabilities[i] > probabilities[best]:
+            best = i
+    return best
+
+# Negative log likelihood via log-sum-exp, even if a probability underflows.
+fn loss(net: List, x: List, target: Int) -> Float:
+    let scores = forward(net, x)[2]
+    let peak = max(scores)
+    var total = 0.0
+    for z in scores:
+        total += exp(z - peak)
+    return (peak - scores[target]) + log(total)
+
+fn mean_loss(net: List, samples: List) -> Float:
+    requires len(samples) > 0
+    var total = 0.0
+    for sample in samples:
+        total += loss(net, sample[0], sample[1])
+    return total / float(len(samples))
+
+fn outer_with_bias(delta: List, x: List) -> List:
+    var rows = []
+    for d in delta:
+        var row = []
+        for value in x:
+            row.push(d * value)
+        row.push(d)
+        rows.push(row)
+    return rows
+
+fn gradient(net: List, x: List, target: Int) -> List:
+    requires target >= 0 and target < len(net[1])
+    let cache = forward(net, x)
+    let h = cache[0]
+    var error = cache[1]
+    error[target] -= 1.0
+    var hidden_error = []
+    for i in 0..len(h):
+        var d = 0.0
+        for j in 0..len(error):
+            d += net[1][j][i] * error[j]
+        hidden_error.push(d * (1.0 - h[i] * h[i]))
+    return [outer_with_bias(hidden_error, x), outer_with_bias(error, h)]
+
+fn update_layer(weights: List, grad: List, rate: Float) -> List:
+    var result_rows = []
+    for i in 0..len(weights):
+        var row = []
+        for j in 0..len(weights[i]):
+            row.push(weights[i][j] - rate * grad[i][j])
+        result_rows.push(row)
+    return result_rows
+
+fn fit(initial: List, samples: List, epochs: Int, rate: Float) -> List:
+    requires epochs > 0 and rate > 0.0 and len(samples) > 0
+    var net = initial
+    for epoch in 0..epochs:
+        for pair in samples:
+            let g = gradient(net, pair[0], pair[1])
+            net = [update_layer(net[0], g[0], rate), update_layer(net[1], g[1], rate)]
+    return net

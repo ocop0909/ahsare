@@ -2,6 +2,8 @@
 
 Development feature for alpha.14. The optional [agent client](AGENT.md) requires Python 3.11+ with SQLite. The Rust CLI checks the proposed edit. No model or network service is required. The request grammar handles a limited set of Turkish and English sentences about marked integer thresholds.
 
+For grouped requests, native queries and verified writes, see [local operations](LOCAL.md).
+
 ## One shipping request
 
 Start in a project containing a `.git` directory and this `cart.ahs`.

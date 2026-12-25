@@ -1,0 +1,7 @@
+import "words"
+
+fn main() uses FS:
+    let args = sys.argv
+    assert len(args) == 4, "expected checkpoint first second"
+    let saved = load_model(args[1])
+    print(predict_word(saved["weights"], saved["terms"], args[2], args[3]))

@@ -1,0 +1,32 @@
+import "network"
+
+# Check every weight and bias of a 2 -> 4 -> 2 network against a central difference.
+fn gradient_error(net: List, x: List, target: Int) -> Float:
+    let grad = gradient(net, x, target)
+    let eps = 0.00001
+    var worst = 0.0
+    for i in 0..len(net):
+        for j in 0..len(net[i]):
+            for k in 0..len(net[i][j]):
+                var plus = net
+                var minus = net
+                plus[i][j][k] += eps
+                minus[i][j][k] -= eps
+                let estimate = (loss(plus, x, target) - loss(minus, x, target)) / (2.0 * eps)
+                worst = max(worst, abs(grad[i][j][k] - estimate))
+    return worst
+
+fn main():
+    let initial = network(2, 4, 2, 73)
+    let worst = gradient_error(initial, [0.7, -0.5], 1)
+    print("gradient_error", worst)
+    assert worst < 0.000001, "gradient check failed"
+    let probs = softmax([1000.0, 1000.0, -1000.0])
+    assert abs(sum(probs) - 1.0) < 0.000001 and probs[0] == 0.5, "unstable softmax"
+    let samples = [[[-1.0,-1.0],0], [[-1.0,1.0],1], [[1.0,-1.0],1], [[1.0,1.0],0]]
+    let net = fit(initial, samples, 60, 0.15)
+    print("xor_loss", mean_loss(initial, samples), mean_loss(net, samples))
+    for pair in samples:
+        let answer = label_of(forward(net, pair[0])[1])
+        assert answer == pair[1], "XOR mismatch"
+    print("xor 4/4")

@@ -14,6 +14,7 @@ fn shared_project_limits_on_github_linux() {
         "bench/edit/request_edges.py",
         "bench/edit/request_replay.py",
         "bench/edit/local_matrix.py",
+        "bench/edit/local_edits.py",
         "bench/edit/local_replay.py",
     ] {
         let status = std::process::Command::new("python3")
@@ -23,4 +24,15 @@ fn shared_project_limits_on_github_linux() {
             .unwrap();
         assert!(status.success(), "{script}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn ahsare_ai_examples() {
+    let status = std::process::Command::new("bash")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .args(["scripts/check_ai_examples.sh", env!("CARGO_BIN_EXE_ahsare")])
+        .status()
+        .unwrap();
+    assert!(status.success());
 }

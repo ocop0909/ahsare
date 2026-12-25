@@ -1,6 +1,6 @@
-# Local operations acceptance plan
+# Local operations acceptance results
 
-Baseline `ee9b930`. Every operation is local. No inference service, prompt, API key or fallback to a model is part of the execution path. The native commands must run with Python absent. The bilingual bridge may use an isolated Python standard library. The following are acceptance targets until verified.
+Baseline `ee9b930`. Every operation is local. No inference service, prompt, API key or fallback to a model is part of the execution path. The native commands must run with Python absent. The bilingual bridge may use an isolated Python standard library. The following 24 checks passed on the Linux development build. See the [command guide](LOCAL.md) for scope and limits.
 
 | # | Task | Acceptance condition |
 | ---: | --- | --- |
@@ -28,3 +28,18 @@ Baseline `ee9b930`. Every operation is local. No inference service, prompt, API 
 | 22 | Require an expected result | Check assertions against the final combined plan before writing |
 | 23 | Route Turkish and English requests directly | Resolve known requests and return unresolved questions without model calls |
 | 24 | Bind approvals to plans and recover | Reject stale previews, enforce exclusions and ownership, and verify exact undo |
+
+## Evidence and reproduction
+
+Use the repository root and the absolute path to the GitHub-built CLI. Python is the test driver. The [native query matrix](../bench/edit/local_matrix.py) removes Python from the CLI search path.
+
+```sh
+python3 -B bench/edit/local_matrix.py "$CLI"
+python3 -B bench/edit/local_edits.py "$CLI"
+python3 -B bench/edit/local_replay.py "$CLI"
+```
+
+- The matrix made 1,008 native calls across 144 ordered rule pairs. [CLI regression tests](../crates/ahsare-cli/tests/agent_rules/local.rs) cover signed limits, guard selection, stale inputs, cross-file batches, dependent rules and undo.
+- The [edit checks](../bench/edit/local_edits.py) applied and reversed 44 changes, compared 660 interpreter results with an independent expectation and checked four unchanged cases.
+- The [bilingual replay](../bench/edit/local_replay.py) applied 60 Turkish and 60 English requests, compared the source and restored it byte for byte. Another 30 cases requested clarification without writes. These are fixed tasks from the supported grammar.
+- On Linux, prefixing each matrix and replay invocation with `strace -f -qq -e signal=none -e trace=%network -o trace.log` recorded zero network calls in both runs. These are observations for the fixtures. They do not measure token savings for an agent.

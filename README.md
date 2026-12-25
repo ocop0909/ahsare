@@ -55,6 +55,9 @@ Ahsare is also a language of its own, with static checks Python does not have, p
 
 **In development for [0.4.0-alpha.14](docs/releases/0.4.0-alpha.14.md)**
 
+- [Train a neural network in Ahsare](examples/ai/README.md) with no external ML framework. The toy model learns XOR and a three-class Turkish next-word task. [60 goals in Turkish](docs/AI_ROADMAP_TR.md) describe the path to a small generative model.
+- [Run local checks and edits](docs/LOCAL.md) with `ahsare local`. [24 acceptance checks](docs/LOCAL_CHECKS.md) cover integer rules, combined edits and supported bilingual requests without inference.
+
 - [Preview a Turkish or English request](docs/REQUESTS.md) with `ahsare agent understand 'reduce shipping (only premium) by 40%'`. A marked threshold can be checked without a model. [24 checks](docs/REQUEST_CHECKS.md) include 120 verified template changes and 30 clarifications. On 12 additional phrasings six needed clarification.
 - In the [paired model experiment](docs/REQUEST_CHECKS.md#measured-results), replacing the four-rule list with the **complete computed suggestion** reduced prompt and reply tokens by 73.4% and 69.7% on those 150 synthetic tasks. Both small models still ignored some correct suggestions. These measurements exclude setup and local tool traffic.
 
@@ -373,6 +376,8 @@ The whole syntax on one page, as one program the test suite runs, is [docs/QUICK
    - **MCP server (`ahsare mcp`):** a stdio JSON-RPC server with seven default tools and an [opt-in single saved change](docs/GOALS.md#ownership-and-one-approved-mcp-write). Default tools include `ahsare_context` for compact inspection and preview, `ahsare_capabilities` and `ahsare_check_program` for general programs (the same report and ids as `check --json`, also as `structuredContent`; no tool runs a program), and four AI-DSL/quantization tools.
 
 ## Türkçe özet
+
+[Ahsare ile bir sinir ağı eğitin](examples/ai/README.md), [60 geliştirme hedefini](docs/AI_ROADMAP_TR.md) inceleyin veya [model çağırmadan yerel kuralları sınayın](docs/LOCAL.md).
 
 - **Amaç:** Yapay zekânın yazdığı ve okuduğu kodun token maliyetini düşüren, Python kadar okunur bir dil. 28 ölçüm görevinde Python'dan **%31 daha az** token harcıyor ve 28 görevin hepsinde Python'dan kısa. JavaScript'ten %46, Rust'tan %52, C'den %71 daha az harcıyor (`o200k_base`, gerçek tokenizer). Bu ölçüm elle, dilin kısa biçimleriyle yazılmış çözümler içindir; ajan denemelerinde modellerin yazdığı programlar Python ikizleri kadar uzun çıktı (1,05 kat, [docs/DESIGN_V13.md](docs/DESIGN_V13.md)).
 - **Sözdizimi:**

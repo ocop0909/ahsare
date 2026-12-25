@@ -1,0 +1,69 @@
+import "network"
+
+# Three-word observations. The first and second positions have separate
+# vocabularies, learned from the training portion only.
+fn lexicon(rows: List) -> List:
+    var columns = [[], [], []]
+    for row in rows:
+        assert len(row) == 3, "expected three words"
+        for i in 0..3:
+            assert len(row[i]) > 0, "empty word"
+            if not columns[i].contains(row[i]):
+                var column = columns[i]
+                assert len(column) < 64, "at most 64 words per position"
+                column.push(row[i])
+                columns[i] = column
+    return columns
+
+fn word_id(words: List, word: String) -> Int:
+    for i in 0..len(words):
+        if words[i] == word:
+            return i
+    raise "unknown word: {word}"
+
+fn encode(terms: List, left: String, right: String) -> List:
+    let first = word_id(terms[0], left)
+    let second = word_id(terms[1], right) + len(terms[0])
+    let width = len(terms[0]) + len(terms[1])
+    var vector = []
+    for i in 0..width:
+        vector.push(1.0 if i == first or i == second else 0.0)
+    return vector
+
+fn examples_for(terms: List, rows: List) -> List:
+    var pairs = []
+    for row in rows:
+        let vector = encode(terms, row[0], row[1])
+        pairs.push([vector, word_id(terms[2], row[2])])
+    return pairs
+
+fn predict_word(net: List, terms: List, left: String, right: String) -> String:
+    let probs = forward(net, encode(terms, left, right))[1]
+    return terms[2][label_of(probs)]
+
+fn validate_weights(net: List, terms: List) -> Bool:
+    assert len(terms) == 3 and len(net) == 2, "bad model layout"
+    assert len(net[0]) > 0 and len(net[1]) == len(terms[2]), "bad class count"
+    let width = len(terms[0]) + len(terms[1])
+    for row in net[0]:
+        assert len(row) == width + 1, "bad input width"
+    for row in net[1]:
+        assert len(row) == len(net[0]) + 1, "bad hidden width"
+    return true
+
+fn load_model(path: String) uses FS:
+    let saved = json_decode_exact(file_read(path))
+    assert saved["format"] == "ahsare.next-word.v1", "unknown checkpoint version"
+    assert validate_weights(saved["weights"], saved["terms"]), "invalid parameters"
+    return saved
+
+fn read_rows(path: String) -> List uses FS:
+    var rows = []
+    for line in file_read(path).split("\n"):
+        if line.trim() != "":
+            assert len(rows) < 256, "at most 256 examples"
+            let row = line.trim().split(" ")
+            assert len(row) == 3, "expected three words"
+            rows.push(row)
+    assert len(rows) > 0, "empty data"
+    return rows
