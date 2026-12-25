@@ -270,6 +270,9 @@ struct Emitter<'p> {
     par_over: HashMap<String, String>,
     /// The `__par_loop_N` whose body changes values in place (docs/DESIGN_V157.md).
     par_in_place: std::collections::HashSet<String>,
+    /// The `__par_loop_N` whose functions take the element's place after the element
+    /// (docs/DESIGN_V166.md).
+    par_indexed: std::collections::HashSet<String>,
     /// For each loop function `par::aot_rewrite` made, the call it stands for.
     par_calls: HashMap<String, Expr>,
     /// The C of this pass's parallel comprehensions: a context type and a function each.
@@ -311,6 +314,8 @@ struct ParSite<'e> {
     /// Whether threads may also read records of plain values: nothing runs between the work
     /// ahead and its use that could change one in place (docs/DESIGN_V157.md).
     deep: bool,
+    /// The functions take the element's place after the element (docs/DESIGN_V166.md).
+    indexed: bool,
 }
 
 /// One step from a variable to the place an argument names (`xs[i]`, `p.items`).
@@ -548,6 +553,7 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         values: par_values,
         over: par_over,
         in_place: par_in_place,
+        indexed: par_indexed,
     } = crate::par::aot_rewrite(program);
     let program = &rewritten;
     if !program.views.is_empty() || !program.routes.is_empty() {
@@ -606,6 +612,7 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         par_values,
         par_over,
         par_in_place,
+        par_indexed,
         par_calls,
         par_fns: String::new(),
         par_sites: 0,
@@ -2269,12 +2276,14 @@ impl<'p> Emitter<'p> {
         // Records of plain values too, where the body changes nothing in place
         // (docs/DESIGN_V157.md).
         let deep = !pairs && !self.par_in_place.contains(name);
+        let indexed = self.par_indexed.contains(name);
         let site = ParSite {
             item: name,
             cond,
-            caps: &args[1..],
+            caps: &args[if indexed { 2 } else { 1 }..],
             dyn_reads,
             deep,
+            indexed,
         };
         let (id, px, guard) = self.emit_par_context(&site, elems)?;
         // As for a comprehension: threads read only numbers, booleans and texts, and an
@@ -3570,6 +3579,7 @@ impl<'p> Emitter<'p> {
             dyn_reads,
             // Nothing runs between a comprehension's work ahead and its use.
             deep: true,
+            indexed: false,
         })
     }
 
@@ -3623,10 +3633,15 @@ impl<'p> Emitter<'p> {
             ParElems::List(_) => Rep::Dyn,
         };
         let fns: Vec<&str> = std::iter::once(site.item).chain(site.cond).collect();
+        // The captured values follow the element, and its place when the functions take it.
+        let skip = if site.indexed { 2 } else { 1 };
         for f in &fns {
             self.found.raise_param(f, 0, elem_rep);
+            if site.indexed {
+                self.found.raise_param(f, 1, Rep::Int);
+            }
             for (i, c) in caps.iter().enumerate() {
-                self.found.raise_param(f, i + 1, c.rep);
+                self.found.raise_param(f, i + skip, c.rep);
             }
         }
         let id = self.par_sites;
@@ -3648,8 +3663,11 @@ impl<'p> Emitter<'p> {
         };
         let call = |em: &Self, f: &str| -> String {
             let mut args = vec![em.coerce(&TV::new(elem.clone(), elem_rep), em.param_rep(f, 0))];
+            if site.indexed {
+                args.push(em.coerce(&TV::new("(int64_t)i", Rep::Int), em.param_rep(f, 1)));
+            }
             for (i, c) in caps.iter().enumerate() {
-                args.push(em.coerce(&TV::new(format!("p->c{i}"), c.rep), em.param_rep(f, i + 1)));
+                args.push(em.coerce(&TV::new(format!("p->c{i}"), c.rep), em.param_rep(f, i + skip)));
             }
             format!("{}({})", fn_ident(f), args.join(", "))
         };

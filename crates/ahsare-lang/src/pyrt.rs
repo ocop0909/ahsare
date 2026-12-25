@@ -120,7 +120,7 @@ pub(crate) const SHR_FN: &str = "__py_shr";
 /// `__py_caught` (habit_calls.rs), as written, can say (docs/DESIGN_V131.md).
 pub(crate) const CATCHQ_FN: &str = "__py_catchq";
 /// The key `@cache` keeps a result of two arguments under: `a * 2^31 + b` when both are
-/// whole numbers in `0..2^31`, the list `[a, b]` otherwise (docs/DESIGN_V166.md).
+/// whole numbers in `0..2^31`, the list `[a, b]` otherwise (docs/DESIGN_V171.md).
 pub(crate) const KEY2_FN: &str = "__py_key2";
 /// The same of three arguments, each in `0..2^20`: `(a * 2^20 + b) * 2^20 + c`.
 pub(crate) const KEY3_FN: &str = "__py_key3";

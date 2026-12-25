@@ -1,47 +1,27 @@
-# DESIGN V166: `@cache` of two or three whole numbers keeps one number per result
+# Ahsare 0.4: calls that read the place on every core
 
-`@lru_cache` over a function of two or three arguments is how a model writes most dynamic
-programming in Python:
+> **Türkçe özet:** Bir listenin sıralarını gezen döngülerde çağrı öğeyle birlikte sırayı da okuyorsa (`for i, x in enumerate(xs): f(i, x)`, `for i in range(len(xs)): f(i, xs[i])`) artık bütün çekirdeklerde önceden hesaplanıyor, yorumlayıcıda da derlenen programlarda da.
+> - **Yapılan.** Sıra her turda değiştiği için böyle bir çağrı önceden hesaplanmıyordu. Artık çağrı için yapılan işlevler öğeyle birlikte onun sırasını da alıyor; `enumerate`'in başlangıç değeri de ekleniyor.
+> - **Ölçülen.** 4 çekirdekli makinede yeni ölçüm programı (`bench/parallel/enum_index.py`): `ahsare run` yaklaşık 57 ms'den 35 ms'ye, derlenmiş halinde 90 ms'den 37 ms'ye (Python yaklaşık 950 ms).
+> - **Sınır.** Gövde `i`'ye yeni bir değer veriyorsa ya da çağrı başka bir sırayı okuyorsa (`xs[i + 1]`) döngü tek çekirdekte kalıyor; Ahsare'nin kendi sayaçlı `enumerate` biçimi henüz alınmıyor.
 
-    @lru_cache(maxsize=None)
-    def ways(n, k):
-        ...
-        return ways(n - k, k) + ways(n, k - 1)
+Not released yet: in `main` after 0.4.0-alpha.13.
 
-Since DESIGN_V34 such a function first looks for the list `[n, k]` in a map of the script.
-So every call made a list, wrote it out as a map key, and looked for that key, and every
-result written wrote the key out again. `bench/pyspeed/cache_ways.py` (about 90,000 kept
-results) took 41 ms, Python 33 to 41 ms on this host.
+## Why
 
-## What changed
+`for i, x in enumerate(xs): out.append(f(i, x))` is as common as the loop without `i`, and `for i in range(len(xs)): f(i, xs[i])` too. A loop over the places of a sequence (docs/DESIGN_V150.md, docs/DESIGN_V156.md) works its calls out from the sequence's elements; a call that read the place as well was refused, since the place changes on every pass.
 
-The key of two arguments is now `__py_key2(n, k)` (three: `__py_key3`), new in `pyrt.rs`, with
-`ahs_f___py_key2` / `ahs_f___py_key3` in built programs:
+## How
 
-- When every argument is a whole number from 0 up to a bound (2^31 for two, 2^20 for three),
-  the key is one number, `n * 2^31 + k` (three: `(a * 2^20 + b) * 2^20 + c`). A map finds a
-  whole-number key by its number (DESIGN_V130), with no list and no text made.
-- `True`, `False` and a `Float` that is a whole number in that range (`2.0`, `-0.0`) give the
-  key of the number they equal, as Python's `lru_cache` finds `f(True, 2.0)` under `f(1, 2)`.
-- Any other argument (a negative number, a larger one, a text, a tuple, `None`) gives the
-  list of the arguments, as before. A number and a list never share a key, so each result
-  still has its own place.
+The place is known for every element worked out: it is where the element stands. So a loop over places may now take a call that reads the name for the place (`LoopFit::index`): `i` of `enumerate`, which must not be set again in the body, with its start if `enumerate` has one (a name the call then reads), or the loop's own name of `range(len(xs))`. In the functions made for the call that name is the place given to them (`__par_pos`), plus the start.
 
-## Measured
+Interpreter: such a loop asks `__par_pre` in mode 5, which works the part out from `[place, element]` pairs and keeps the elements alone for the check, as mode 1 does. Built programs: the made functions take the place after the element (`AotRewrite::indexed`), and a thread gives each the position it works on.
 
-- `bench/pyspeed/cache_ways.py`: 39 / 22 ms (main / new; Python 31 in the same run, 33 to 41
-  in others on this host, whose times move by up to 40%). Instructions 364M / 225M.
-- The `memo` program of this round (the same function and a dictionary-kept Fibonacci):
-  42.8 / 27.1 ms, Python 34.7.
+## Measurements
 
-## Checked
+4-core cloud machine, clang 18, five runs each, ms: `bench/parallel/enum_index.py` `ahsare run` 52 to 64 (previous main; its `range(len(xs))` loop changes nothing in place and was spread already) against 32 to 37; built 68 to 94 against 35 to 42; Python 863 to 1086.
 
-- 200 generated programs: one to three cached functions of two or three arguments, called
-  with whole numbers on both sides of the bounds, negative numbers, `True`/`False`, `2.0`,
-  `0.5`, `-0.0`, `1e300`, `2**40`, texts, tuples and `None`. Each function records its calls,
-  so a miss that Python does not make shows. Half of them also have the recursive `ways`
-  called with `5.0` and `True`. All 200 give Python's output. 31 of them built to machine
-  code give the same output as with the build before. 21 programs with values that fit
-  in 64 bits, built: Python's output.
-- 400 general generated programs: no difference. Survey of the bench programs: same output.
-- Library tests, with `v166_tests.rs`; clippy.
+## Checks
+
+- `v166_tests.rs`: `enumerate` from 0 and from a start held in a name, texts, under an `if`, places read with `xs[i]` and `i`, bodies that change the walked list by another name, an error in order; the interpreter prints what it prints with the analysis off, a built program the same on four threads forced and on one.
+- 200 random `enumerate` programs and 200 random `range(len(S))` programs (calls such as `f(x + i)`, bodies that write `S[i]`, append to the walked list, pop from it): interpreter on one thread, forced on four and with defaults the same; one thread the same as the previous main; built the same as the interpreter; built on one thread, forced on four and the previous main the same.
