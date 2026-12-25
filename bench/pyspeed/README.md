@@ -106,3 +106,12 @@ from this round.
 
 No new program (docs/DESIGN_V134.md): the "after" of `sets` in `dictmake.json` is now from
 this round.
+
+## Grid and graph walks
+
+Two walks written the way Python programmers write them (docs/DESIGN_V158.md):
+
+| Program | What it does |
+| :--- | :--- |
+| `grid_bfs.py` | a breadth-first walk of a 400 by 400 grid: `for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):` and distances under `(x, y)` keys |
+| `neighbours.py` | a breadth-first walk of a graph whose steps from a node are written out: `for w in (a, b, c):` |
