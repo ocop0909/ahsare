@@ -165,6 +165,7 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
         crate::pyrt::BAND_FN,
         crate::pyrt::BXOR_FN,
         crate::pyrt::IXOR_FN,
+        crate::pyrt::IAND_FN,
         crate::pyrt::SET_FN,
         crate::pyrt::TUPLE_FN,
         crate::pyrt::DICTOF_FN,

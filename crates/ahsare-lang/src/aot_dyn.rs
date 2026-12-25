@@ -107,6 +107,7 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (crate::pyrt::SETGENB_FN, &[1]),
     (crate::pyrt::BXOR_FN, &[2]),
     (crate::pyrt::IXOR_FN, &[2]),
+    (crate::pyrt::IAND_FN, &[2]),
     (crate::pyrt::SET_FN, &[1]),
     (crate::pyrt::TUPLE_FN, &[1]),
     (crate::pyrt::DICTOF_FN, &[1]),
