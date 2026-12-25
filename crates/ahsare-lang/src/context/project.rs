@@ -314,7 +314,7 @@ impl<'a> ProjectModule<'a> {
         Ok(delta)
     }
 
-    fn expanded(
+    pub(crate) fn expanded(
         &self,
         name: &str,
         required: Option<(&str, usize)>,

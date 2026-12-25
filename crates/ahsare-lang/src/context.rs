@@ -2,6 +2,7 @@
 //! Standalone operations do not open imports. Project queries resolve imports
 //! only from an explicitly supplied source map. Neither runs user code.
 mod preserve;
+pub use preserve::never;
 pub use preserve::{Rejection, Witness};
 mod project;
 use crate::ast::{BinOp, Expr, FnDecl, Program, TypeAnn};

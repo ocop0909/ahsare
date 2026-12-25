@@ -1,6 +1,7 @@
 //! Exact comparison of a restricted pair of typed Boolean return expressions.
 //! All atoms are constant on each cell of a finite input partition. Compile
 //! every branch first, including branches that short-circuit at evaluation time.
+pub mod never;
 use crate::ast::Program;
 use crate::ast::{BinOp, Expr, FnDecl, Stmt, TypeAnn, UnaryOp};
 use serde::{Deserialize, Serialize};
