@@ -1924,7 +1924,7 @@ fn loop_fit(
     // Python's `for i, x in enumerate(xs):`, which the front end writes as a loop over the
     // places of the sequence `S`: `for k in 0..len(S): i = k (+ start); x = S[k]`. The
     // element is `x`, read from `S` at the pass's place; `k` and `i` change on every pass
-    // (docs/DESIGN_V146.md).
+    // (docs/DESIGN_V150.md).
     // `name = value`, whether it declares the name or sets one the script has.
     fn set(st: &Stmt) -> Option<(&String, &Expr)> {
         match st {
@@ -1961,7 +1961,7 @@ fn loop_fit(
     }
     // `for i, x in enumerate(xs):`, which the front end writes as `for item in xs: i = C;
     // C += 1; x = item` with a hidden counter `C`: the element is `x`, and the count and
-    // `i` change on every pass, so a call that reads them is not taken (docs/DESIGN_V146.md).
+    // `i` change on every pass, so a call that reads them is not taken (docs/DESIGN_V150.md).
     if let (
         Some((index, Expr::Var(counter, _))),
         Some(Stmt::CompoundAssign {

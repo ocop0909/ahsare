@@ -1,4 +1,4 @@
-//! Tests for docs/DESIGN_V146.md: a `for i, x in enumerate(xs):` loop whose call works on `x`
+//! Tests for docs/DESIGN_V150.md: a `for i, x in enumerate(xs):` loop whose call works on `x`
 //! works the call out ahead on every core, in the interpreter and in built programs, in
 //! Python programs and in Ahsare's own; a call that reads `i` is not taken.
 
