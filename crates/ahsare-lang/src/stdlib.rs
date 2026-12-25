@@ -3015,6 +3015,11 @@ fn remove_from(slot: &mut Value, what: &str, args: &[Value]) -> Result<Value, La
     match slot {
         Value::Map(map) => {
             expect_arity(what, args, 1)?;
+            if let Value::Int(n) = args[0] {
+                if crate::value::to_change(map).remove_int(n).is_some() {
+                    return Ok(Value::Unit);
+                }
+            }
             let key = crate::map_keys::key_of(&args[0])?;
             crate::value::to_change(map)
                 .remove(&key)
