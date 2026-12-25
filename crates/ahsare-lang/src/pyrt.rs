@@ -497,6 +497,24 @@ pub(crate) fn call_with_arity(
                 other => {
                     // Each key searched for once; one already there keeps its place.
                     let items = crate::stdlib::iteration_items(other.clone())?;
+                    // Whole numbers that only go up (or only down), as from a `range`: no two
+                    // are the same, so none is searched for.
+                    if items.len() > 1 {
+                        let ns: Option<Vec<i64>> = items
+                            .iter()
+                            .map(|v| match v {
+                                Value::Int(n) => Some(*n),
+                                _ => None,
+                            })
+                            .collect();
+                        if let Some(ns) = ns {
+                            let up = ns.windows(2).all(|w| w[0] < w[1]);
+                            if up || ns.windows(2).all(|w| w[0] > w[1]) {
+                                set.extend_new_ints(&ns, Value::Bool(true));
+                                return Ok(Value::Map(std::sync::Arc::new(set)));
+                            }
+                        }
+                    }
                     set.reserve_empty(items.len());
                     for v in items {
                         match v {
@@ -1417,9 +1435,7 @@ fn bits(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
                 let (few, many) = if x.len() < y.len() { (x, y) } else { (y, x) };
                 if let Some(keys) = few.keys_hashed() {
                     // Each member once, with the hash it already has.
-                    for (k, h) in keys.filter(|&(k, h)| many.contains_hashed(k, h)) {
-                        out.push_absent(k, h, on());
-                    }
+                    out.extend_absent(keys.filter(|&(k, h)| many.contains_hashed(k, h)), on());
                     return Ok(Value::Map(std::sync::Arc::new(out)));
                 }
                 for k in few.keys().filter(|k| many.contains_key(k)) {
@@ -1434,7 +1450,7 @@ fn bits(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
                 if let (Some(ys), Some(xs)) = (y.keys_hashed(), x.keys_hashed()) {
                     // The same steps with the hashes the members already have.
                     out.reserve_empty(x.len() + y.len());
-                    ys.for_each(|(k, h)| out.push_absent(k, h, on()));
+                    out.extend_absent(ys, on());
                     for (k, h) in xs {
                         if out.remove_hashed(k, h).is_none() {
                             out.push_absent(k, h, on());
@@ -1453,15 +1469,13 @@ fn bits(name: &str, a: &Value, b: &Value) -> Result<Value, LangError> {
             out.reserve_empty(x.len() + y.len());
             out.room_for(x);
             match x.keys_hashed() {
-                Some(keys) => keys.for_each(|(k, h)| out.push_absent(k, h, on())),
+                Some(keys) => out.extend_absent(keys, on()),
                 None => x.keys().for_each(|k| out.put(k, on())),
             }
             out.room_for(y);
             match y.keys_hashed() {
                 Some(keys) => {
-                    for (k, h) in keys.filter(|&(k, h)| !x.contains_hashed(k, h)) {
-                        out.push_absent(k, h, on());
-                    }
+                    out.extend_absent(keys.filter(|&(k, h)| !x.contains_hashed(k, h)), on());
                 }
                 None => {
                     for k in y.keys().filter(|k| !x.contains_key(k)) {
@@ -1497,9 +1511,10 @@ pub(crate) fn set_difference(a: &crate::Dict, b: &crate::Dict) -> Value {
     }
     if let Some(keys) = a.keys_hashed() {
         out.reserve_empty(a.len());
-        for (k, h) in keys.filter(|&(k, h)| !b.contains_hashed(k, h)) {
-            out.push_absent(k, h, Value::Bool(true));
-        }
+        out.extend_absent(
+            keys.filter(|&(k, h)| !b.contains_hashed(k, h)),
+            Value::Bool(true),
+        );
         return Value::Map(std::sync::Arc::new(out));
     }
     for k in a.keys().filter(|k| !b.contains_key(k)) {
