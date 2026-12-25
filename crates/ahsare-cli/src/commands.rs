@@ -99,6 +99,9 @@ pub fn print_help() {
     println!("  ahsare intent suggest QUERY FIELD A..B VALUE | contrast LEFT RIGHT | run TARGET INPUT");
     println!("  ahsare intent shadow FILE TARGET INPUT... | risk FILE | shrink FILE | join FILE FILE... [--save]");
     println!("  ahsare intent library TARGET LABEL | complete FILE [--apply REV]");
+    println!("  ahsare agent term @id:ID UNIT LABEL... | terms | unterm @id:ID");
+    println!("  ahsare agent rank QUERY | understand REQUEST | relay REF");
+    println!("  ahsare agent brief REF MODEL | retry REF ANSWER | economy MODEL");
     println!("  ahsare agent sync LABEL TARGET [--known REF] | budget TASK [CAP] | choose MODEL ID SPEC... --learn");
     println!("  ahsare agent judge TRIAL ANSWER EXPECTED | add --task TASK to budget agent operations");
     println!("  ahsare goal @id:ID 'FIELD>=N' [--repair | --strict] [--tests] [--diff] [--save | --apply REV]");

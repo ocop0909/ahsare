@@ -12,7 +12,12 @@ import sys
 from pathlib import Path
 
 BINARY, STATE, *ARGS = sys.argv[1:]
+request_api = globals()["request_api"]
+# The CLI injects the sibling module before executing this adapter.
+REQUEST_MODES = request_api["REQUEST_MODES"]
+request_mode = request_api["request_mode"]
 MODES = (
+    *REQUEST_MODES,
     "dna",
     "context",
     "note",
@@ -124,6 +129,11 @@ def storage():
     require(not path.is_symlink(), "E_MEMORY path")
     db = sqlite3.connect(path, timeout=5)
     db.executescript("""
+      CREATE TABLE IF NOT EXISTS terms(id TEXT PRIMARY KEY, unit TEXT, labels TEXT);
+      CREATE TABLE IF NOT EXISTS proposals(ref TEXT PRIMARY KEY, stamp TEXT, view TEXT,
+          history TEXT DEFAULT '[]', pending TEXT);
+      CREATE TABLE IF NOT EXISTS economy(model TEXT, unit TEXT, style TEXT, calls INTEGER,
+          passed INTEGER, total INTEGER, PRIMARY KEY(model,unit,style));
       CREATE TABLE IF NOT EXISTS views(label TEXT PRIMARY KEY, ref TEXT, records TEXT);
       CREATE TABLE IF NOT EXISTS budgets(task TEXT PRIMARY KEY, unit TEXT, cap INTEGER, spent INTEGER);
       CREATE TABLE IF NOT EXISTS trials(ref TEXT PRIMARY KEY,payload TEXT);
@@ -793,6 +803,9 @@ def execute():
         require(count, "E_NOTE")
         return "forgot " + items[0]
     dna = json.loads(tool("memory", "dna"))
+    if mode in REQUEST_MODES:
+        return request_mode(mode, items, db, tool, dna, require, dump, key, size,
+                            encoder.name if encoder else "bytes")
     nodes = {(n["path"], n["name"]): n for n in dna["nodes"]}
     names = {tuple(loc): "@id:" + i for i, loc in dna["ids"].items()}
     incoming = {}
@@ -847,7 +860,7 @@ try:
     encoder = load_encoder()
     db = storage()
     try:
-        if opt.task or mode in ("sync", "judge"):
+        if opt.task or mode in ("sync", "judge") or mode in REQUEST_MODES:
             db.execute("BEGIN IMMEDIATE")
         if opt.task:
             require(encoder and mode not in ("budget", "cost"), "E_TASK")

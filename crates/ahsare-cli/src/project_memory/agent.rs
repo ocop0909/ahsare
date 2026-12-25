@@ -56,18 +56,23 @@ pub fn command(args: &[String]) -> Result<()> {
     use std::io::Write;
     // Keep the embedded program out of platform-specific argument length limits.
     let mut child = std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
-        .args(["-P", "-c", "import sys;exec(sys.stdin.buffer.read())"])
+        .args([
+            "-P",
+            "-c",
+            "import sys;api={};a,b=sys.stdin.buffer.read().split(b'\\0',1);exec(a,api);exec(b,dict(request_api=api))",
+        ])
         .stdin(std::process::Stdio::piped())
         .arg(std::env::current_exe()?)
         .arg(state)
         .args(args)
         .spawn()
         .map_err(|e| CliError::Diagnostic(format!("E_AGENT Python 3.11+ {e}")))?;
+    let script = concat!(include_str!("request.py"), "\0", include_str!("agent.py"));
     let sent = child
         .stdin
         .take()
         .unwrap()
-        .write_all(include_bytes!("agent.py"));
+        .write_all(script.as_bytes());
     let status = child.wait()?;
     sent?;
     if !status.success() {

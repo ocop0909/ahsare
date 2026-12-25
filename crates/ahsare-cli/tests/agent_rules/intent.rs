@@ -261,3 +261,57 @@ fn adjust_resolves_words_and_checks_arithmetic() {
     }
     s.ok(&["undo"]);
 }
+
+#[test]
+fn bilingual_scope_limits_and_revision_checked_handoff() {
+    let s = Shop::new();
+    s.ok(&["agent", "term", "@id:S", "TRY", "free shipping", "kargo eşiği"]);
+    let tr = output(&s, &["agent", "understand", "kargo eşiği (sadece p) sınırını %40 azalt"]);
+    let en = output(&s, &["agent", "understand", "set free shipping (only p) to 30000 kuruş"]);
+    assert_eq!(tr["goal"], "n>=300");
+    assert_eq!(tr["scope"], "p=true");
+    assert_eq!(tr["revision"], en["revision"]);
+    let query = "set free shipping to 300";
+    assert_eq!(output(&s, &["agent", "understand", query])["reason"], "scope");
+    for q in ["set ship (only p) to 3 hours", "set ship (only p) to 300.5",
+              "do not set ship (only p) to 300","set ship (only p) to 300 or 400"] {
+        assert_eq!(output(&s, &["agent", "understand", q])["hint"], "ask");
+    }
+    s.fail(&["agent", "understand", "set ship (only p) to 1"], "E_NEVER");
+    let ticket = tr["ref"].as_str().unwrap();
+    assert_eq!(output(&s, &["agent", "relay", ticket])["revision"], tr["revision"]);
+    let preview = output(&s, &["goal", "@id:S", "n>=300", "--strict", "--json", "--save"]);
+    assert_eq!(preview["revision"], tr["revision"]);
+    let before = s.read("main.ahs");
+    assert!(before.contains("500"));
+    s.ok(&["change", "--apply", preview["revision"].as_str().unwrap()]);
+    s.fail(&["agent", "relay", ticket], "E_STALE");
+    s.ok(&["undo"]);
+    assert_eq!(s.read("main.ahs"), before);
+    s.ok(&["agent", "unterm", "@id:S"]);
+    s.fail(&["agent", "relay", ticket], "E_STALE");
+}
+
+#[test]
+fn example_search_and_one_counterexample_retry() {
+    let s = Shop::new();
+    s.put("jobs.ahs", "# @id J\nfn jobs(n: Int) -> Bool:\n    return n <= 80\n");
+    s.ok(&["agent", "term", "@id:J", "count", "tasks"]);
+    s.fail(&["agent", "term", "@id:S", "count", "tasks"], "E_COLLISION");
+    let rank = output(&s, &["agent", "rank", "n=81=>false"]);
+    assert_eq!(rank["top"][0]["id"], "@id:J");
+    let plan = output(&s, &["agent", "understand", "reject 101 or more for tasks"]);
+    assert_eq!(plan["new"], 100);
+    let id = plan["ref"].as_str().unwrap();
+    s.ok(&["agent", "brief", id, "mini", "--encoding", "bytes"]);
+    let bad = output(&s, &["agent", "retry", id, "jobs=101", "--encoding", "bytes"]);
+    assert_eq!(bad["input"]["n"], 101);
+    assert_eq!(bad["expected"], false);
+    assert_eq!(bad["actual"], true);
+    s.ok(&["agent", "brief", id, "mini", "--encoding", "bytes"]);
+    s.fail(&["agent", "retry", id, "jobs=101", "--encoding", "bytes"], "E_REPEAT");
+    let ok = output(&s, &["agent", "retry", id, "jobs=100", "--encoding", "bytes"]);
+    assert_eq!(ok["matched"], true);
+    s.fail(&["agent", "brief", id, "mini", "--encoding", "bytes"], "E_CLOSED");
+    assert_eq!(output(&s, &["agent", "relay", id])["failed"], serde_json::json!(["jobs=101"]));
+}
