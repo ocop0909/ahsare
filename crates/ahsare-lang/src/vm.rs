@@ -2182,6 +2182,9 @@ impl<'c> Builder<'c> {
             Ex::Map(entries)
                 if self.map.is_none()
                     && entries.iter().all(|(k, _)| match k {
+                        // A `True` or `2.0` key is written as Python wrote it only while a
+                        // program runs by Python's rules: made into a key then.
+                        Ex::Const(Value::Bool(_) | Value::Float(_)) => false,
                         Ex::Const(k) => crate::interpreter::extract_map_key(k.clone()).is_ok(),
                         _ => false,
                     }) =>

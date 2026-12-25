@@ -8493,6 +8493,14 @@ AHS_FN AV ahs_f_min_max1(AV v, int is_min) {
 }
 
 AHS_FN AV ahs_f_unpack(AV v, int64_t want) {
+    /* Python's `for k, v in ["ab", "cd"]`: a text of as many characters as names. */
+    if (v.tag == AT_STR) {
+        int64_t n = (int64_t)ahs_str_chars(v.u.s);
+        if (n == want) return ahs_iter(v);
+        if (n < want)
+            ahs_fail("ValueError: not enough values to unpack (expected %lld, got %lld)", (long long)want, (long long)n);
+        ahs_fail("ValueError: too many values to unpack (expected %lld)", (long long)want);
+    }
     if (v.tag != AT_LIST) ahs_fail("Cannot unpack a %s value into %lld names", ahs_type_name(v), (long long)want);
     if ((int64_t)v.u.l->len != want)
         ahs_fail("Cannot unpack a list of %zu element(s) into %lld names", v.u.l->len, (long long)want);
