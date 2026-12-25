@@ -201,8 +201,26 @@ fn encode(v: &Value, out: &mut String, depth: usize) -> Result<(), LangError> {
             out.reserve(2 + 19 * items.len());
             out.push(MARK);
             out.push('l');
+            // Whole numbers, as `(x, y)` holds: each written and ended in place, with no
+            // value made for it (docs/DESIGN_V158.md).
+            let ints = match items.items() {
+                crate::list::Items::Int(v) => Some(v.as_slice()),
+                _ => None,
+            };
+            if let Some(ns) = ints {
+                for &n in ns {
+                    int(n, out);
+                    out.push(END);
+                }
+                return Ok(());
+            }
             for item in items.iter() {
-                part(&item, out, depth)?;
+                if let Value::Int(n) = item {
+                    int(n, out);
+                    out.push(END);
+                } else {
+                    part(&item, out, depth)?;
+                }
             }
         }
         // A `frozenset`: its members, in an order of their own.
@@ -320,27 +338,15 @@ fn int(n: i64, out: &mut String) {
 /// it equals: two tuple keys are one key when these are the same (docs/DESIGN_V145.md). The
 /// key itself when it holds none.
 pub(crate) fn canonical(k: &str) -> Cow<'_, str> {
+    let Some(first) = first_form(k) else {
+        return Cow::Borrowed(k);
+    };
     let b = k.as_bytes();
-    if b.len() < 2 || b[0] != MARK as u8 || b[1] != b'l' {
-        return Cow::Borrowed(k);
-    }
-    let form = |i: usize| {
-        i + 18 < b.len()
-            && b[i] == MARK as u8
-            && b[i + 1] == b'i'
-            && matches!(b[i + 18], b't' | b'g' | b'm')
-            && b[i + 2..i + 18]
-                .iter()
-                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
-    };
-    let Some(first) = (2..b.len()).find(|&i| form(i)) else {
-        return Cow::Borrowed(k);
-    };
     let mut out = String::with_capacity(k.len());
     let mut from = 0;
     let mut i = first;
     while i < b.len() {
-        if form(i) {
+        if is_form(b, i) {
             out.push_str(&k[from..i + 18]);
             from = i + 19;
             i += 19;
@@ -350,6 +356,50 @@ pub(crate) fn canonical(k: &str) -> Cow<'_, str> {
     }
     out.push_str(&k[from..]);
     Cow::Owned(out)
+}
+
+/// Whether a `True`, `False` or whole `Float` stands at byte `i` of a tuple key: a whole
+/// number's 18 bytes with a letter after them.
+#[inline]
+fn is_form(b: &[u8], i: usize) -> bool {
+    i + 18 < b.len()
+        && b[i] == MARK as u8
+        && b[i + 1] == b'i'
+        && matches!(b[i + 18], b't' | b'g' | b'm')
+        && b[i + 2..i + 18]
+            .iter()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
+}
+
+/// Where the first `True`, `False` or whole `Float` of a tuple key stands; `None` for any
+/// other key, or a tuple key that holds none. Only the marks that start a part are looked
+/// at, so a key of whole numbers and texts is passed over in one sweep.
+#[inline]
+pub(crate) fn first_form(k: &str) -> Option<usize> {
+    let b = k.as_bytes();
+    if b.len() < 2 || b[0] != MARK as u8 || b[1] != b'l' {
+        return None;
+    }
+    let mut i = 2;
+    // Whole numbers, each its 18 bytes and the end of its part, are stepped over at once.
+    while i + 18 < b.len() && b[i] == MARK as u8 && b[i + 1] == b'i' {
+        match b[i + 18] {
+            c if c == END as u8 => i += 19,
+            b't' | b'g' | b'm' if is_form(b, i) => return Some(i),
+            _ => break,
+        }
+    }
+    if i == b.len() {
+        return None;
+    }
+    while let Some(off) = b[i..].iter().position(|&c| c == MARK as u8) {
+        i += off;
+        if is_form(b, i) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
 }
 
 /// The value a map key stands for.

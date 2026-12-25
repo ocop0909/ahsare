@@ -1352,6 +1352,10 @@ pub(crate) fn walk_program_stmts(program: &mut Program, f: &mut dyn FnMut(&mut S
 /// keys, the same error for anything else), so the names take the same values in the same
 /// order. Only the parser's own form of the loop is changed, and not in a program that has a
 /// function of its own named `enumerate`.
+/// The most items of a written-out list that a loop walks with no list made: each item is
+/// then chosen by comparisons of the place (docs/DESIGN_V158.md).
+const LITERAL_MOST: usize = 8;
+
 fn count_in_loops(program: &mut Program) {
     let own_enumerate = program.functions.iter().any(|f| f.name == "enumerate");
     // The loop over `zip` reads `len` and `min`: a program's own function of any of the three
@@ -1389,6 +1393,31 @@ fn count_in_loops(program: &mut Program) {
         else {
             return None;
         };
+        if let Expr::ListLit(items, _) = iter {
+            if (1..=LITERAL_MOST).contains(&items.len()) {
+                *n += 1;
+                let line = *line;
+                let items = std::mem::take(items);
+                let (before, chain) = literal_parts(items.into_iter().map(|e| vec![e]), *n, line);
+                let index = format!("__lit_at_{n}");
+                let name = std::mem::replace(var, index.clone());
+                *iter = Expr::Range {
+                    start: Box::new(Expr::IntLit(0, line)),
+                    end: Box::new(Expr::IntLit(chain.len() as i64, line)),
+                    line,
+                };
+                body.insert(
+                    0,
+                    Stmt::Let {
+                        name,
+                        ty: None,
+                        value: pick(&index, chain.iter().map(|parts| parts[0].clone()), line),
+                        line,
+                    },
+                );
+                return Some(before);
+            }
+        }
         let inner = match iter {
             Expr::Call { name, args, .. } if name == stdlib::PAIRS_FN && args.len() == 1 => {
                 match &args[0] {
@@ -1425,6 +1454,37 @@ fn count_in_loops(program: &mut Program) {
         }
         if inner.0.is_empty() {
             let pairs = inner.1.into_iter().next().unwrap_or(Expr::UnitLit(line));
+            // A written-out list of pairs is no map: its pairs taken apart before the loop.
+            if let Expr::ListLit(items, _) = &pairs {
+                let all_pairs = items
+                    .iter()
+                    .all(|e| matches!(e, Expr::ListLit(two, _) if two.len() == 2));
+                if all_pairs && (1..=LITERAL_MOST).contains(&items.len()) {
+                    let parts = items.iter().map(|e| match e {
+                        Expr::ListLit(two, _) => two.clone(),
+                        _ => Vec::new(),
+                    });
+                    let (before, chain) = literal_parts(parts, *n, line);
+                    *iter = Expr::Range {
+                        start: Box::new(Expr::IntLit(0, line)),
+                        end: Box::new(Expr::IntLit(chain.len() as i64, line)),
+                        line,
+                    };
+                    body.drain(..2);
+                    for (k, name) in [index_name, item_name].into_iter().enumerate() {
+                        body.insert(
+                            k,
+                            Stmt::Let {
+                                name,
+                                ty: None,
+                                value: pick(var, chain.iter().map(|parts| parts[k].clone()), line),
+                                line,
+                            },
+                        );
+                    }
+                    return Some(before);
+                }
+            }
             return Some(map_loop(st, *n, line, pairs, index_name, item_name));
         }
         let items = inner.1[0].clone();
@@ -1667,6 +1727,69 @@ fn count_in_loops(program: &mut Program) {
             },
         );
         before
+    }
+    /// The parts of the items of a written-out list a loop walks, each worked out before
+    /// the loop in the order Python works them out: a literal stays where it is, anything
+    /// else is held in a hidden name set before the loop. The statements that set them, and
+    /// for each item its parts as they are then read.
+    fn literal_parts(
+        items: impl Iterator<Item = Vec<Expr>>,
+        n: usize,
+        line: usize,
+    ) -> (Vec<Stmt>, Vec<Vec<Expr>>) {
+        let literal = |e: &Expr| match e {
+            Expr::IntLit(..)
+            | Expr::FloatLit(..)
+            | Expr::StrLit(..)
+            | Expr::BoolLit(..)
+            | Expr::UnitLit(..) => true,
+            Expr::Unary {
+                op: crate::ast::UnaryOp::Neg,
+                expr,
+                ..
+            } => matches!(**expr, Expr::IntLit(..) | Expr::FloatLit(..)),
+            _ => false,
+        };
+        let mut before = Vec::new();
+        let mut chain = Vec::new();
+        for (k, parts) in items.enumerate() {
+            let mut read = Vec::new();
+            for (j, e) in parts.into_iter().enumerate() {
+                if literal(&e) {
+                    read.push(e);
+                } else {
+                    let name = format!("__lit_{n}_{k}_{j}");
+                    before.push(Stmt::Let {
+                        name: name.clone(),
+                        ty: None,
+                        value: e,
+                        line,
+                    });
+                    read.push(Expr::Var(name, line));
+                }
+            }
+            chain.push(read);
+        }
+        (before, chain)
+    }
+    /// The value at place `index` of `values`, chosen by comparisons: no list is made.
+    fn pick(index: &str, values: impl DoubleEndedIterator<Item = Expr>, line: usize) -> Expr {
+        let mut values: Vec<Expr> = values.collect();
+        let mut out = values.pop().unwrap_or(Expr::UnitLit(line));
+        for (k, v) in values.into_iter().enumerate().rev() {
+            out = Expr::Cond {
+                cond: Box::new(Expr::Binary {
+                    op: BinOp::Eq,
+                    left: Box::new(Expr::Var(index.to_string(), line)),
+                    right: Box::new(Expr::IntLit(k as i64, line)),
+                    line,
+                }),
+                then_expr: Box::new(v),
+                else_expr: Box::new(out),
+                line,
+            };
+        }
+        out
     }
     fn block(stmts: &mut Vec<Stmt>, n: &mut usize, flags: (bool, bool, bool)) {
         let mut i = 0;
