@@ -29,7 +29,9 @@ fn bundle(
     remaining: &mut usize,
 ) -> Result<modules::SourceBundle, String> {
     fn charge(left: &mut usize, bytes: usize) -> std::io::Result<()> {
-        *left = left.checked_sub(bytes).ok_or(std::io::ErrorKind::FileTooLarge)?;
+        *left = left
+            .checked_sub(bytes)
+            .ok_or(std::io::ErrorKind::FileTooLarge)?;
         Ok(())
     }
     charge(remaining, text.len()).map_err(|_| "E_LIMIT")?;
@@ -55,7 +57,11 @@ impl<'a> ProjectModule<'a> {
         let source = files.get(path).ok_or("E_NAME")?;
         let bundle = bundle(path, source, files, remaining)?;
         let program = checked(&bundle.source)?;
-        Ok(Self { files, bundle, program })
+        Ok(Self {
+            files,
+            bundle,
+            program,
+        })
     }
 
     /// The entry must own this function. A shared import is never a write target.
@@ -69,7 +75,7 @@ impl<'a> ProjectModule<'a> {
 
     /// Keep the standalone revision format. A module revision covers the
     /// closure, including original import lines and dependency boundaries.
-    fn revision(&self) -> String {
+    pub fn revision(&self) -> String {
         if self.bundle.file_texts().nth(1).is_none() {
             return revision(&self.files[self.bundle.entry()]);
         }
@@ -84,7 +90,14 @@ impl<'a> ProjectModule<'a> {
     }
 
     pub fn describe_line(&self, name: &str, limit: usize) -> Result<String, String> {
-        summary(&self.program, self.own(name)?, &self.revision(), limit, 1, |s| self.bundle.demangle(s))
+        summary(
+            &self.program,
+            self.own(name)?,
+            &self.revision(),
+            limit,
+            1,
+            |s| self.bundle.demangle(s),
+        )
     }
 
     pub fn delta(&self, name: &str, key: &str, new: i64) -> Result<Delta, String> {
@@ -137,7 +150,8 @@ mod tests {
         let path = "app/main.ahs";
         let source = "import \"../lib\" as shop\nfn fee(n: Int) -> Bool:\n    return shop.free(n) and n >= 500\n";
         let lib = "fn free(n: Int) -> Bool:\n    return n >= 100\n";
-        let mut files = Sources::from([(path.into(), source.into()), ("lib.ahs".into(), lib.into())]);
+        let mut files =
+            Sources::from([(path.into(), source.into()), ("lib.ahs".into(), lib.into())]);
         let m = ProjectModule::load(path, &files, &mut 4096).unwrap();
         let reply = m.describe_line("fee", 512).unwrap();
         assert!(reply.contains("calls shop.free("), "{reply}");
@@ -158,7 +172,10 @@ mod tests {
     fn missing_imports_and_exhausted_budgets_are_errors() {
         let mut files = Sources::from([("app.ahs".into(), "import \"external\"\n".into())]);
         assert!(ProjectModule::load("app.ahs", &files, &mut 4096).is_err());
-        files.insert("external.ahs".into(), "fn x() -> Int:\n    return 3\n".into());
+        files.insert(
+            "external.ahs".into(),
+            "fn x() -> Int:\n    return 3\n".into(),
+        );
         assert!(ProjectModule::load("app.ahs", &files, &mut 20).is_err());
         assert!(ProjectModule::load("app.ahs", &files, &mut 4096).is_ok());
     }

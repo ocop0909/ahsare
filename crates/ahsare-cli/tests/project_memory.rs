@@ -207,3 +207,93 @@ fn invalid_index_cannot_hide_changes_or_redirect_writes() {
         assert_eq!(std::fs::read_to_string(&state).unwrap(), invalid);
     }
 }
+
+#[test]
+fn explicit_ids_survive_moves_and_renames_and_never_fall_back_to_names() {
+    let p = Project::new("ids");
+    p.put("a/shop.ahs", &format!("# @id F82\n{SOURCE}"));
+    p.put("a/other.ahs", SOURCE);
+    let initial = p.ok(&["context", "@id:F82"]);
+    let old = initial.split_whitespace().next().unwrap();
+    p.ok(&["memory", "save"]);
+    std::fs::remove_file(p.0.join("a/shop.ahs")).unwrap();
+    p.put("a/lib/fee.ahs", &format!("# @id F82\n{}", SOURCE.replace("free", "waive")));
+    let found = p.ok(&["memory", "find", "@id:F82"]);
+    assert!(found.contains("lib/fee.ahs:2 waive"), "{found}");
+    let out = p.run("a", &["delta", "@id:F82", "amount>=500", "300", "--apply", old]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E_STALE"));
+    let reply = p.ok(&["context", "@id:F82"]);
+    let rev = reply.split_whitespace().next().unwrap();
+    p.ok(&["delta", "@id:F82", "amount>=500", "300", "--apply", rev]);
+    assert!(p.ok(&["context", "@id:F82"]).contains("amount>=300"));
+    assert!(p.ok(&["context", "@free"]).contains("amount>=500"));
+    p.ok(&["undo"]);
+    p.put("a/copy.ahs", &format!("# @id F82\n{SOURCE}"));
+    let out = p.run("a", &["delta", "@id:F82", "amount>=500", "300", "--apply", rev]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E_AMBIGUOUS"));
+    p.put("a/copy.ahs", "");
+    p.put("a/lib/fee.ahs", &format!("# @id F82\n\n{SOURCE}"));
+    assert!(!p.run("a", &["context", "@id:F82"]).status.success());
+    assert!(!p.run("a", &["context", "@id:free"]).status.success());
+}
+
+const RATE: &str = "# @id S1\nfn free(n: Int) -> Bool:\n    return n >= 500\n";
+const CHECKOUT: &str = "import \"lib/shop\" as shop\nfn checkout(n: Int) -> Bool:\n    return shop.free(n) and n >= 100\n";
+const ORDER: &str = "import \"cart\" (checkout)\nfn order(n: Int) -> Bool:\n    return checkout(n)\n";
+
+#[test]
+fn impact_is_transitive_across_imports_and_tracks_removed_edges() {
+    let p = Project::new("impact");
+    p.put("a/lib/shop.ahs", RATE);
+    p.put("a/cart.ahs", CHECKOUT);
+    p.put("a/orders.ahs", ORDER);
+    p.put("a/unrelated.ahs", SOURCE);
+    let impact = p.ok(&["memory", "impact", "@id:S1"]);
+    assert!(impact.contains("review=cart.ahs:checkout,orders.ahs:order"), "{impact}");
+    assert!(!impact.contains("unrelated"));
+    p.ok(&["memory", "save"]);
+    p.put("a/lib/shop.ahs", &RATE.replace("500", "300"));
+    let changes = p.diff();
+    assert_eq!(changes["unchecked"], 0);
+    assert_eq!(changes["files"][0]["review"], serde_json::json!(["cart.ahs:checkout", "orders.ahs:order"]));
+    std::fs::remove_file(p.0.join("a/lib/shop.ahs")).unwrap();
+    let changes = p.diff();
+    assert_eq!(changes["unchecked"], 2);
+    assert_eq!(changes["files"][0]["status"], "removed");
+    assert_eq!(changes["files"][0]["review"], serde_json::json!(["cart.ahs:checkout", "orders.ahs:order"]));
+    assert!(!p.run("a", &["context", "@checkout"]).status.success());
+}
+
+#[test]
+fn imported_revisions_and_undo_cover_the_right_file() {
+    let p = Project::new("revisions");
+    p.put("a/lib/shop.ahs", RATE);
+    p.put("a/cart.ahs", CHECKOUT);
+    p.ok(&["memory", "save"]);
+    let initial = p.ok(&["context", "@checkout"]);
+    assert!(initial.contains("calls shop.free("), "{initial}");
+    let old = initial.split_whitespace().next().unwrap();
+    p.put("a/lib/shop.ahs", &RATE.replace("500", "300"));
+    let out = p.run("a", &["delta", "@checkout", "n>=100", "80", "--apply", old]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E_STALE"));
+    let fresh = p.ok(&["context", "@checkout"]);
+    let new = fresh.split_whitespace().next().unwrap();
+    p.ok(&["delta", "@checkout", "n>=100", "80", "--apply", new]);
+    assert_eq!(std::fs::read_to_string(p.0.join("a/cart.ahs")).unwrap(), CHECKOUT.replace("100", "80"));
+    assert_eq!(std::fs::read_to_string(p.0.join("a/lib/shop.ahs")).unwrap(), RATE.replace("500", "300"));
+    p.ok(&["undo"]);
+    assert_eq!(std::fs::read_to_string(p.0.join("a/cart.ahs")).unwrap(), CHECKOUT);
+}
+
+#[test]
+fn imports_cannot_reach_outside_the_walk() {
+    let p = Project::new("excluded");
+    p.put("b/shop.ahs", RATE);
+    p.put("a/cart.ahs", &CHECKOUT.replace("lib/shop", "../b/shop"));
+    p.put("a/hidden/.private.ahs", RATE);
+    p.put("a/hidden/cart.ahs", &CHECKOUT.replace("lib/shop", ".private"));
+    p.ok(&["memory", "save"]);
+    assert_eq!(p.diff()["unchecked"], 2);
+    assert!(!p.run("a", &["context", "@id:S1"]).status.success());
+    assert!(!p.run("a", &["memory", "impact", "@checkout"]).status.success());
+}

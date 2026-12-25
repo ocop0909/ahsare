@@ -2,6 +2,7 @@
 //! are opened. Cached file names are data, never instructions to read files.
 use crate::commands::{write_report_atomically, CliError, Result};
 use crate::{look, way_back};
+use ahsare_lang::context::ProjectModule;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,22 +11,32 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const SCHEMA: &str = "ahsare.memory.v1";
-const USAGE: &str = "memory [save|find NAME] [--json] [--bytes N]";
+const USAGE: &str = "memory [save|find NAME|impact @TARGET] [--json] [--bytes N]";
 const MAX_SNAPSHOT: u64 = 64 << 20;
 const MAX_FILE: u64 = 4 << 20;
 type Calls = BTreeMap<String, BTreeSet<String>>;
 
-#[derive(Serialize, Deserialize)]
+type Node = (String, String);
+type Sources = BTreeMap<String, String>;
+type Reverse = BTreeMap<Node, BTreeSet<Node>>;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Entry {
     hash: String,
     // Same-name definitions (e.g. methods of different classes) stay separate.
     symbols: BTreeMap<String, Vec<(usize, String)>>,
     calls: Option<Calls>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    external: BTreeMap<String, BTreeSet<Node>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    lines: BTreeMap<String, usize>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
     schema: String,
+    #[serde(default)]
+    graph_version: u8,
     project: String,
     files: BTreeMap<String, Entry>,
 }
@@ -82,15 +93,33 @@ fn entry(path: &Path, text: &str, hash: String) -> Entry {
     for (name, line, stamp) in look::symbols(path, text) {
         symbols.entry(name).or_default().push((line, stamp));
     }
-    let calls = if path.extension().is_some_and(|e| e == "ahs") {
-        ahsare_lang::context::local_calls(text).ok()
-    } else {
-        None
-    };
-    Entry {
-        hash,
-        symbols,
-        calls,
+    Entry { hash, symbols, ..Entry::default() }
+}
+
+fn check_sources(files: &mut BTreeMap<String, Entry>, sources: &Sources) {
+    // Limit total processing even when many entry points import a large library.
+    let mut remaining = 256 << 20;
+    for path in sources.keys() {
+        let e = files.get_mut(path).expect("walked source");
+        e.external.clear();
+        e.lines.clear();
+        e.calls = None;
+        if let Ok(module) = ProjectModule::load(path, sources, &mut remaining) {
+            let graph = module.graph();
+            e.lines = graph.lines;
+            let mut local = Calls::new();
+            for (caller, edges) in graph.calls {
+                let targets = local.entry(caller.clone()).or_default();
+                for (file, name) in edges {
+                    if &file == path {
+                        targets.insert(name);
+                    } else {
+                        e.external.entry(caller.clone()).or_default().insert((file, name));
+                    }
+                }
+            }
+            e.calls = Some(local);
+        }
     }
 }
 
@@ -99,7 +128,8 @@ fn scan(
     project: String,
     previous: Option<&Snapshot>,
     ahs_only: bool,
-) -> Result<Snapshot> {
+) -> Result<(Snapshot, Sources)> {
+    let mut sources = Sources::new();
     let mut files = BTreeMap::new();
     let mut folders = vec![root.to_path_buf()];
     let mut total = 0;
@@ -142,48 +172,60 @@ fn scan(
             }
             let hash = digest(&bytes);
             let old = previous.and_then(|s| s.files.get(&key));
+            let text = String::from_utf8(bytes)
+                .map_err(|_| error(&format!("not UTF-8: {key}")))?;
             let value = match old {
-                Some(e) if e.hash == hash => Entry {
-                    hash,
-                    symbols: e.symbols.clone(),
-                    calls: e.calls.clone(),
-                },
-                _ => {
-                    let text = std::str::from_utf8(&bytes)
-                        .map_err(|_| error(&format!("not UTF-8: {key}")))?;
-                    entry(&path, text, hash)
-                }
+                Some(e) if e.hash == hash => e.clone(),
+                _ => entry(&path, &text, hash),
             };
+            if key.ends_with(".ahs") {
+                sources.insert(key.clone(), text);
+            }
             files.insert(key, value);
         }
     }
-    Ok(Snapshot {
-        schema: SCHEMA.into(),
-        project,
-        files,
-    })
+    // A changed dependency can invalidate a caller whose own bytes are unchanged.
+    let reuse = previous.is_some_and(|s| {
+        s.graph_version == 2
+            && s.files.keys().filter(|p| p.ends_with(".ahs")).count() == sources.len()
+            && sources.keys().all(|p| s.files.get(p).is_some_and(|old| old.hash == files[p].hash))
+    });
+    if !reuse {
+        check_sources(&mut files, &sources);
+    }
+    Ok((Snapshot { schema: SCHEMA.into(), graph_version: 2, project, files }, sources))
 }
 
-// Follow incoming edges in both versions. A removed call must not hide its former caller.
-fn review(old: &Entry, new: &Entry, changed: &BTreeSet<&str>) -> BTreeSet<String> {
-    let mut reverse: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for graph in [old.calls.as_ref(), new.calls.as_ref()]
-        .into_iter()
-        .flatten()
-    {
-        for (caller, callees) in graph {
-            for callee in callees {
-                reverse.entry(callee).or_default().push(caller);
+fn incoming(index: &Snapshot, reverse: &mut Reverse) {
+    for (path, file) in &index.files {
+        if let Some(graph) = &file.calls {
+            for (caller, callees) in graph {
+                for callee in callees {
+                    reverse.entry((path.clone(), callee.clone())).or_default()
+                        .insert((path.clone(), caller.clone()));
+                }
+            }
+        }
+        for (caller, targets) in &file.external {
+            for node in targets {
+                reverse.entry(node.clone()).or_default().insert((path.clone(), caller.clone()));
             }
         }
     }
-    let mut pending: Vec<_> = changed.iter().copied().collect();
+}
+
+// Both versions contribute edges. Removing an import must not hide a former caller.
+fn review(reverse: &Reverse, path: &str, changed: &BTreeSet<&str>) -> BTreeSet<String> {
+    let mut pending: Vec<Node> = changed.iter().map(|name| (path.to_owned(), (*name).into())).collect();
+    let mut seen: BTreeSet<_> = pending.iter().cloned().collect();
     let mut result = BTreeSet::new();
-    while let Some(name) = pending.pop() {
-        if let Some(callers) = reverse.get(name) {
-            for &caller in callers {
-                if !changed.contains(caller) && result.insert(caller.to_string()) {
-                    pending.push(caller);
+    while let Some(node) = pending.pop() {
+        if let Some(callers) = reverse.get(&node) {
+            for caller in callers {
+                if seen.insert(caller.clone()) {
+                    let (file,name) = caller;
+                    result.insert(if file == path {name.clone()} else {format!("{file}:{name}")});
+                    pending.push(caller.clone());
                 }
             }
         }
@@ -192,6 +234,9 @@ fn review(old: &Entry, new: &Entry, changed: &BTreeSet<&str>) -> BTreeSet<String
 }
 
 fn diff(before: &Snapshot, now: &Snapshot) -> Vec<Value> {
+    let mut reverse = Reverse::new();
+    incoming(before, &mut reverse);
+    incoming(now, &mut reverse);
     let paths: BTreeSet<_> = before.files.keys().chain(now.files.keys()).collect();
     let mut rows = Vec::new();
     for path in paths {
@@ -214,10 +259,18 @@ fn diff(before: &Snapshot, now: &Snapshot) -> Vec<Value> {
                         changed.insert(name.as_str());
                     }
                 }
-                json!({"status":"modified", "changed":changed, "review": review(a,b,&changed)})
+                // Import-only edits can redirect a call without changing its body.
+                for name in a.external.keys().chain(b.external.keys()) {
+                    if a.external.get(name) != b.external.get(name) {
+                        changed.insert(name);
+                    }
+                }
+                json!({"status":"modified", "changed":changed, "review":review(&reverse,path,&changed)})
             }
-            (Some(_), None) => json!({"status":"removed"}),
-            (None, Some(_)) => json!({"status":"added"}),
+            (Some(e), None) | (None, Some(e)) => {
+                let names = e.lines.keys().map(String::as_str).collect();
+                json!({"status":if old.is_some() {"removed"} else {"added"}, "review":review(&reverse,path,&names)})
+            }
             _ => unreachable!(),
         };
         row["path"] = json!(path);
@@ -253,7 +306,7 @@ fn render(report: &Value, machine: bool) -> String {
         report["unchecked"]
     );
     if let Some(files) = report["files"].as_array() {
-        let label = if report["mode"] == "find" {
+        let label = if report["mode"] != "diff" {
             "matches"
         } else {
             "changed"
@@ -263,12 +316,12 @@ fn render(report: &Value, machine: bool) -> String {
             let path = row["path"].as_str().unwrap_or("");
             if let Some(line) = row["line"].as_u64() {
                 out.push_str(&format!(
-                    "{path}:{line} {}\n",
+                    "{path}:{line} {}",
                     row["name"].as_str().unwrap_or("")
                 ));
-                continue;
+            } else {
+                out.push_str(&format!("{} {path}", row["status"].as_str().unwrap_or("")));
             }
-            out.push_str(&format!("{} {path}", row["status"].as_str().unwrap_or("")));
             for key in ["changed", "review"] {
                 if let Some(names) = row[key].as_array().filter(|a| !a.is_empty()) {
                     let names = names.iter().filter_map(Value::as_str).collect::<Vec<_>>();
@@ -292,27 +345,70 @@ fn project_key(root: &Path) -> String {
     digest(root.as_os_str().as_encoded_bytes())
 }
 
-/// Resolve only a unique named .ahs function, never an arbitrary stored path.
-pub fn resolve(name: &str) -> Result<PathBuf> {
+// IDs are explicit source annotations. Never infer identity from similar bodies.
+// Check every occurrence, even in broken files, before accepting an ID.
+fn locate(now: &Snapshot, sources: &Sources, query: &str) -> Result<Node> {
+    let query = query.strip_prefix('@').unwrap_or(query);
+    let ambiguous = || CliError::Diagnostic("E_AMBIGUOUS use explicit FILE FN".into());
+    let missing = || CliError::Diagnostic("E_NAME".into());
+    if let Some(id) = query.strip_prefix("id:") {
+        if id.is_empty() || id.len() > 64 || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+            return Err(CliError::Diagnostic("E_ID".into()));
+        }
+        let mut found = None;
+        for (path, text) in sources {
+            for (i, line) in text.lines().enumerate() {
+                if line.strip_prefix("# @id ").map(str::trim) == Some(id) {
+                    if found.is_some() {
+                        return Err(ambiguous());
+                    }
+                    found = Some((path, i + 2));
+                }
+            }
+        }
+        let (path, line) = found.ok_or_else(missing)?;
+        // Never trust a saved line number to select a write target.
+        let graph = ProjectModule::load(path, sources, &mut (256 << 20))
+            .map_err(CliError::Diagnostic)?.graph();
+        let name = graph.lines.iter()
+            .find_map(|(name, &start)| (start == line).then_some(name))
+            .ok_or_else(|| CliError::Diagnostic(format!("E_ID {path}:{line} expected checked function")))?;
+        return Ok((path.clone(), name.clone()));
+    }
+    let mut hits = now.files.iter().filter(|(p, e)| p.ends_with(".ahs")
+        && (e.symbols.contains_key(query) || e.lines.contains_key(query)));
+    let (path, _) = hits.next().ok_or_else(missing)?;
+    if hits.next().is_some() {
+        return Err(ambiguous());
+    }
+    Ok((path.clone(), query.into()))
+}
+
+pub struct Address {
+    pub path: PathBuf,
+    pub name: String,
+    key: String,
+    sources: Sources,
+}
+
+impl Address {
+    pub fn module(&self) -> Result<ProjectModule<'_>> {
+        ProjectModule::load(&self.key, &self.sources, &mut (256 << 20)).map_err(CliError::Diagnostic)
+    }
+
+    pub fn source(&self) -> &str {
+        &self.sources[&self.key]
+    }
+}
+
+pub fn resolve(query: &str) -> Result<Address> {
     let root = root()?;
     let key = project_key(&root);
     let path = directory()?.join(format!("{key}.json"));
     let old = load(&path, &key)?;
-    let now = scan(&root, key, old.as_ref(), true)?;
-    let mut hits = now.files.iter().filter(|(p, e)| {
-        p.ends_with(".ahs")
-            && (e.symbols.contains_key(name)
-                || e.calls
-                    .as_ref()
-                    .is_some_and(|graph| graph.contains_key(name)))
-    });
-    let (path, _) = hits
-        .next()
-        .ok_or_else(|| CliError::Diagnostic("E_NAME".into()))?;
-    if hits.next().is_some() {
-        return Err(CliError::Diagnostic("E_AMBIGUOUS use memory find".into()));
-    }
-    Ok(root.join(path))
+    let (now, sources) = scan(&root, key, old.as_ref(), true)?;
+    let (key, name) = locate(&now, &sources, query)?;
+    Ok(Address { path: root.join(&key), name, key, sources })
 }
 
 pub fn command(args: &[String]) -> Result<()> {
@@ -325,8 +421,8 @@ pub fn command(args: &[String]) -> Result<()> {
     while let Some(arg) = args.next() {
         match arg {
             "save" if mode == "diff" => mode = "save",
-            "find" if mode == "diff" => {
-                mode = "find";
+            "find" | "impact" if mode == "diff" => {
+                mode = arg;
                 query = args.next().ok_or_else(usage)?;
             }
             "--json" => machine = true,
@@ -359,7 +455,7 @@ pub fn command(args: &[String]) -> Result<()> {
     if old.is_none() && mode == "diff" {
         return Err(error("no baseline: run ahsare memory save"));
     }
-    let now = scan(&root, key, old.as_ref(), false)?;
+    let (now, sources) = scan(&root, key, old.as_ref(), mode == "impact")?;
     let symbols: usize = now
         .files
         .values()
@@ -377,6 +473,17 @@ pub fn command(args: &[String]) -> Result<()> {
         let rows = diff(old.as_ref().expect("baseline checked"), &now);
         report["changed_files"] = json!(rows.len());
         report["files"] = json!(rows);
+    } else if mode == "impact" || (mode == "find" && query.starts_with("@id:")) {
+        let (path, name) = locate(&now, &sources, query)?;
+        let line = now.files[&path].lines.get(&name)
+            .ok_or_else(|| CliError::Diagnostic("E_UNCHECKED".into()))?;
+        let mut hit = json!({"path":path, "name":name, "line":line});
+        if mode == "impact" {
+            let mut reverse = Reverse::new();
+            incoming(&now, &mut reverse);
+            hit["review"] = json!(review(&reverse, &path, &BTreeSet::from([name.as_str()])));
+        }
+        report["files"] = json!([hit]);
     } else if mode == "find" {
         let hits = locations(&now, query);
         if hits.is_empty() {

@@ -76,7 +76,7 @@ fn kinds(ext: &str) -> &'static [&'static str] {
             "function", "class", "interface", "type", "enum", "const", "let", "var", "namespace",
         ],
         "go" => &["func", "type", "const", "var"],
-        "ahs" => &["fn", "def", "model", "class"],
+        "ahs" => &["fn", "işlev", "def", "model", "yapı", "class"],
         "zig" => &["fn", "const", "var"],
         _ => &[
             "class", "struct", "enum", "interface", "namespace", "record", "protocol", "extension",

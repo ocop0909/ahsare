@@ -13,13 +13,10 @@ pub fn command(args: &[String]) -> Result<()> {
     let [cmd, target, tail @ ..] = args else {
         return Err(usage());
     };
-    let resolved;
-    let (path, name, rest) = if let Some(name) = target
-        .strip_prefix('@')
-        .filter(|_| !target.ends_with(".ahs"))
-    {
-        resolved = crate::project_memory::resolve(name)?;
-        (resolved.as_path(), name, tail)
+    let query = target.strip_prefix('@').filter(|_| !target.ends_with(".ahs"));
+    let address = query.map(crate::project_memory::resolve).transpose()?;
+    let (path, name, rest) = if let Some(addr) = &address {
+        (addr.path.as_path(), addr.name.as_str(), tail)
     } else {
         let [name, rest @ ..] = tail else {
             return Err(usage());
@@ -32,26 +29,42 @@ pub fn command(args: &[String]) -> Result<()> {
     let read =
         || std::fs::read_to_string(path).map_err(|e| CliError::Diagnostic(format!("E_READ {e}")));
     let source = read()?;
+    if address.as_ref().is_some_and(|a| a.source() != source) {
+        return Err(CliError::Diagnostic("E_STALE".into()));
+    }
+    let module = address.as_ref().map(|a| a.module()).transpose()?;
     if cmd == "context" {
         let budget: usize = match rest {
             [] => 1024,
             [n] => n.parse().map_err(|_| usage())?,
             _ => return Err(usage()),
         };
-        let text = context::describe_line(&source, name, budget).map_err(CliError::Diagnostic)?;
+        let text = match &module {
+            Some(m) => m.describe_line(name, budget),
+            None => context::describe_line(&source, name, budget),
+        }.map_err(CliError::Diagnostic)?;
         println!("{text}");
         return Ok(());
     }
     let [key, value, opts @ ..] = rest else {
         return Err(usage());
     };
-    let change = context::delta(&source, name, key, value.parse().map_err(|_| usage())?)
-        .map_err(CliError::Diagnostic)?;
+    let new = value.parse().map_err(|_| usage())?;
+    let change = match &module {
+        Some(m) => m.delta(name, key, new),
+        None => context::delta(&source, name, key, new),
+    }.map_err(CliError::Diagnostic)?;
     match opts {
         [] => println!("{}", change.report),
         [flag, rev] if flag == "--apply" => {
             if rev != &change.revision || read()? != source {
                 return Err(CliError::Diagnostic("E_STALE".into()));
+            }
+            if let Some(query) = query {
+                let fresh = crate::project_memory::resolve(query)?;
+                if fresh.path != path || fresh.name != name || fresh.module()?.revision() != *rev {
+                    return Err(CliError::Diagnostic("E_STALE".into()));
+                }
             }
             if way_back::active() || std::env::var("AHSARE_UNDO").is_ok_and(|s| s == "0") {
                 return Err(CliError::Diagnostic(

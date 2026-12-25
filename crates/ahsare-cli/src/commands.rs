@@ -82,6 +82,8 @@ pub fn print_help() {
     println!("  ahsare look [FILE | DIR | -]..            Say in few lines what a folder, a table, a JSON file or a log holds: every column or key\n                                           with its kinds, ranges and counts, the odd rows with their places; short files whole");
     println!("  ahsare look [DIR].. NAME.. | \"some words\"   The definitions of these names whole and every line that uses them; the functions nearest to the words");
     println!("  ahsare memory [save|find NAME] [--json] [--bytes N]   Project baseline, changes or current locations");
+    println!("  ahsare memory impact @FN                  Show transitive callers across local imports");
+    println!("  ahsare context @id:F82 [BYTES]            Use # @id F82 directly above a function for a stable address");
     println!("  ahsare context @FN [BYTES]                Locate a unique .ahs function in the project and show its checked context");
     println!("  ahsare cost report FILE|- [--json]        Compare paired editing trials, including failed attempts");
     println!("  ahsare look --bytes N [--from LINE] ...   Limit output to N bytes and resume at the indicated report line");
