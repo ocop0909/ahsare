@@ -152,14 +152,17 @@ pub(crate) fn define_in_room(
             .map_err(|e| format!("Compilation error: {}", e.inner))
     })?;
     let code = cctx.compiled_code().ok_or("no code was made")?;
+    let relocs: Vec<cranelift_module::ModuleReloc> = code
+        .buffer
+        .relocs()
+        .iter()
+        .map(|r| cranelift_module::ModuleReloc::from_mach_reloc(r, &cctx.func, id))
+        .collect();
+    let align = u64::from(code.buffer.min_alignment)
+        .max(u64::from(isa.function_alignment().minimum))
+        .max(isa.symbol_alignment());
     module
-        .define_function_bytes(
-            id,
-            &cctx.func,
-            u64::from(code.buffer.alignment),
-            code.code_buffer(),
-            code.buffer.relocs(),
-        )
+        .define_function_bytes(id, align, code.code_buffer(), &relocs)
         .map_err(|e| e.to_string())
 }
 

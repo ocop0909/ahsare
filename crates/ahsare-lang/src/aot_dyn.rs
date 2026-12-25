@@ -106,6 +106,8 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (crate::pyrt::GENB_FN, &[0]),
     (crate::pyrt::SETGENB_FN, &[1]),
     (crate::pyrt::BXOR_FN, &[2]),
+    (crate::pyrt::IXOR_FN, &[2]),
+    (crate::pyrt::IAND_FN, &[2]),
     (crate::pyrt::SET_FN, &[1]),
     (crate::pyrt::TUPLE_FN, &[1]),
     (crate::pyrt::DICTOF_FN, &[1]),
@@ -3136,6 +3138,8 @@ impl<'p> Emitter<'p> {
                 (stdlib::HEAP_PUSH, 1) => format!("ahs_mm_heappush({slot}, {})", vals[0]),
                 (stdlib::HEAP_POP, 0) => format!("ahs_mm_heappop({slot})"),
                 (stdlib::CLEAR, 0) => format!("ahs_mm_clear({slot})"),
+                (stdlib::MERGE, 1) => format!("ahs_mm_merge({slot}, {}, 0)", vals[0]),
+                (stdlib::ASSIGN, 1) => format!("ahs_mm_merge({slot}, {}, 1)", vals[0]),
                 _ => {
                     return Err(LangError::RuntimeError(format!(
                         "Method `.{method}()` expects a different number of arguments"

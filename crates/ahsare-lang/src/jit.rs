@@ -43,7 +43,7 @@ use crate::LangError;
 use ahsare_ast::CapabilityMask;
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
-    types, AbiParam, Block, FuncRef, InstBuilder, MemFlags, SigRef, Signature, Value as CValue,
+    types, AbiParam, Block, FuncRef, InstBuilder, MemFlagsData, SigRef, Signature, Value as CValue,
 };
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::Context;
@@ -854,6 +854,7 @@ enum Body {
 struct Gen<'a, 'p, 'f> {
     sh: &'a Shared<'p>,
     b: FunctionBuilder<'f>,
+    frontend: cranelift_codegen::isa::TargetFrontendConfig,
     func_refs: Vec<FuncRef>,
     sig_str: SigRef,
     sig_int: SigRef,
@@ -884,10 +885,8 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
     }
 
     fn new_var(&mut self) -> Variable {
-        let var = Variable::from_u32(self.next_var as u32);
         self.next_var += 1;
-        self.b.declare_var(var, types::I64);
-        var
+        self.b.declare_var(types::I64)
     }
 
     fn enter(&mut self) {
@@ -938,7 +937,7 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
     /// After a call: propagate a pending error to the caller.
     fn check_err(&mut self) {
         let addr = self.iconst(self.sh.ctx_addr);
-        let err = self.b.ins().load(types::I64, MemFlags::trusted(), addr, 0);
+        let err = self.b.ins().load(types::I64, trusted(), addr, 0);
         let prop = self.prop_block();
         let ok = self.b.create_block();
         self.b.ins().brif(err, prop, &[], ok, &[]);
@@ -954,7 +953,7 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
             },
             Slot::Global(gi, ty) => {
                 let addr = self.iconst(self.sh.globals_addr + 8 * gi as i64);
-                let v = self.b.ins().load(types::I64, MemFlags::trusted(), addr, 0);
+                let v = self.b.ins().load(types::I64, trusted(), addr, 0);
                 Val { v, ty, k: None }
             }
         }
@@ -965,7 +964,7 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
             Slot::Local(var, _) => self.b.def_var(var, v),
             Slot::Global(gi, _) => {
                 let addr = self.iconst(self.sh.globals_addr + 8 * gi as i64);
-                self.b.ins().store(MemFlags::trusted(), v, addr, 0);
+                self.b.ins().store(trusted(), v, addr, 0);
             }
         }
     }
@@ -994,7 +993,7 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
             self.b.switch_to_block(block);
             let addr = self.iconst(self.sh.ctx_addr);
             let code = self.iconst(msg as i64);
-            self.b.ins().store(MemFlags::trusted(), code, addr, 0);
+            self.b.ins().store(trusted(), code, addr, 0);
             let zero = self.iconst(0);
             self.b.ins().return_(&[zero]);
         }
@@ -1003,11 +1002,11 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
             // has no line yet: it belongs to the statement that made the call.
             self.b.switch_to_block(block);
             let addr = self.iconst(self.sh.ctx_addr);
-            let err = self.b.ins().load(types::I64, MemFlags::trusted(), addr, 0);
-            let known = self.b.ins().ushr_imm(err, i64::from(LINE_SHIFT));
-            let here = self.b.ins().bor_imm(err, (line as i64) << LINE_SHIFT);
+            let err = self.b.ins().load(types::I64, trusted(), addr, 0);
+            let known = self.b.ins().ushr_imm_s(err, i64::from(LINE_SHIFT));
+            let here = self.b.ins().bor_imm_s(err, (line as i64) << LINE_SHIFT);
             let code = self.b.ins().select(known, err, here);
-            self.b.ins().store(MemFlags::trusted(), code, addr, 0);
+            self.b.ins().store(trusted(), code, addr, 0);
             let zero = self.iconst(0);
             self.b.ins().return_(&[zero]);
         }
@@ -1017,7 +1016,7 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
             self.max_rel
         );
         self.b.seal_all_blocks();
-        self.b.finalize();
+        self.b.finalize(self.frontend);
     }
 
     // ----- statements -----
@@ -1189,7 +1188,7 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
         let over = self
             .b
             .ins()
-            .icmp_imm(IntCC::SignedGreaterThanOrEqual, c, MAX_LOOP_ITERATIONS);
+            .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, c, MAX_LOOP_ITERATIONS);
         self.fail_if_msg(
             over,
             &format!("Loop iteration limit ({MAX_LOOP_ITERATIONS}) exceeded"),
@@ -1198,7 +1197,7 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
 
     fn bump(&mut self, var: Variable) {
         let c = self.b.use_var(var);
-        let n = self.b.ins().iadd_imm(c, 1);
+        let n = self.b.ins().iadd_imm_s(c, 1);
         self.b.def_var(var, n);
     }
 
@@ -1450,7 +1449,7 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
                         if v.ty != Ty::Bool {
                             return unsup("`not` of a non-boolean");
                         }
-                        let r = self.b.ins().bxor_imm(v.v, 1);
+                        let r = self.b.ins().bxor_imm_s(v.v, 1);
                         Ok(Val {
                             v: r,
                             ty: Ty::Bool,
@@ -1485,16 +1484,16 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
                 let merged = self.b.append_block_param(merge, types::I64);
                 // `and` stops on false, `or` stops on true; the stopping value is `l` itself.
                 if op == BinOp::And {
-                    self.b.ins().brif(l.v, rhs_b, &[], merge, &[l.v]);
+                    self.b.ins().brif(l.v, rhs_b, &[], merge, &[l.v.into()]);
                 } else {
-                    self.b.ins().brif(l.v, merge, &[l.v], rhs_b, &[]);
+                    self.b.ins().brif(l.v, merge, &[l.v.into()], rhs_b, &[]);
                 }
                 self.b.switch_to_block(rhs_b);
                 let r = self.expr(right)?;
                 if r.ty != Ty::Bool {
                     return unsup("`and`/`or` on a non-boolean");
                 }
-                self.b.ins().jump(merge, &[r.v]);
+                self.b.ins().jump(merge, &[r.v.into()]);
                 self.b.switch_to_block(merge);
                 Ok(Val {
                     v: merged,
@@ -1575,7 +1574,7 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
                 return op(self, l.v, r.v);
             }
         }
-        let by_zero = self.b.ins().icmp_imm(IntCC::Equal, r.v, 0);
+        let by_zero = self.b.ins().icmp_imm_s(IntCC::Equal, r.v, 0);
         self.fail_if_msg(
             by_zero,
             if is_rem {
@@ -1588,21 +1587,21 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
         let normal = self.b.create_block();
         let merge = self.b.create_block();
         let result = self.b.append_block_param(merge, types::I64);
-        let is_m1 = self.b.ins().icmp_imm(IntCC::Equal, r.v, -1);
+        let is_m1 = self.b.ins().icmp_imm_s(IntCC::Equal, r.v, -1);
         self.b.ins().brif(is_m1, minus_one, &[], normal, &[]);
         self.b.switch_to_block(normal);
         let q = op(self, l.v, r.v);
-        self.b.ins().jump(merge, &[q]);
+        self.b.ins().jump(merge, &[q.into()]);
         // Dividing by -1: only i64::MIN overflows; otherwise the result is -x (or 0).
         self.b.switch_to_block(minus_one);
-        let is_min = self.b.ins().icmp_imm(IntCC::Equal, l.v, i64::MIN);
+        let is_min = self.b.ins().icmp_imm_s(IntCC::Equal, l.v, i64::MIN);
         self.fail_if_msg(is_min, "Integer overflow");
         let value = if is_rem {
             self.iconst(0)
         } else {
             self.b.ins().ineg(l.v)
         };
-        self.b.ins().jump(merge, &[value]);
+        self.b.ins().jump(merge, &[value.into()]);
         self.b.switch_to_block(merge);
         result
     }
@@ -1616,10 +1615,10 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
         self.b.ins().brif(c, then_b, &[], else_b, &[]);
         self.b.switch_to_block(then_b);
         let t = self.expr(then_expr)?;
-        self.b.ins().jump(merge, &[t.v]);
+        self.b.ins().jump(merge, &[t.v.into()]);
         self.b.switch_to_block(else_b);
         let f = self.expr(else_expr)?;
-        self.b.ins().jump(merge, &[f.v]);
+        self.b.ins().jump(merge, &[f.v.into()]);
         self.b.switch_to_block(merge);
         if t.ty != f.ty {
             return unsup("conditional expression branches of different types");
@@ -1643,7 +1642,7 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
         };
         match (name, vals.as_slice()) {
             ("abs", [a]) if a.ty == Ty::Int => {
-                let is_min = self.b.ins().icmp_imm(IntCC::Equal, a.v, i64::MIN);
+                let is_min = self.b.ins().icmp_imm_s(IntCC::Equal, a.v, i64::MIN);
                 self.fail_if_msg(is_min, "Integer overflow in `abs`");
                 let zero = self.iconst(0);
                 let neg = self.b.ins().ineg(a.v);
@@ -1663,13 +1662,13 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
             }
             ("even" | "odd", [a]) if a.ty == Ty::Int => {
                 // `srem` keeps the sign of `a`, so an odd negative number leaves -1, not 0.
-                let rem = self.b.ins().srem_imm(a.v, 2);
+                let rem = self.b.ins().srem_imm_s(a.v, 2);
                 let cc = if name == "even" {
                     IntCC::Equal
                 } else {
                     IntCC::NotEqual
                 };
-                let c = self.b.ins().icmp_imm(cc, rem, 0);
+                let c = self.b.ins().icmp_imm_s(cc, rem, 0);
                 return Ok(Val {
                     v: self.b.ins().uextend(types::I64, c),
                     ty: Ty::Bool,
@@ -1690,8 +1689,8 @@ impl<'a, 'p, 'f> Gen<'a, 'p, 'f> {
         }
         let ret = res.ret[fi];
         // The callee starts below this call node (which is counted in `rel`).
-        let base = self.b.ins().iadd_imm(self.base, self.rel);
-        let depth = self.b.ins().iadd_imm(self.depth, 1);
+        let base = self.b.ins().iadd_imm_s(self.base, self.rel);
+        let depth = self.b.ins().iadd_imm_s(self.depth, 1);
         let mut call_args = vec![base, depth];
         call_args.extend(vals.iter().map(|v| v.v));
         let call = self.b.ins().call(self.func_refs[fi], &call_args);
@@ -1951,9 +1950,11 @@ impl Compiled<'_> {
         let params: Vec<CValue> = b.block_params(entry).to_vec();
         let (base, depth) = (params[0], params[1]);
         let sh = &self.sh;
+        let frontend = self.module.target_config();
         let mut gen = Gen {
             sh,
             b,
+            frontend,
             func_refs,
             sig_str,
             sig_int,
@@ -1994,7 +1995,7 @@ impl Compiled<'_> {
                 let too_deep =
                     gen.b
                         .ins()
-                        .icmp_imm(IntCC::SignedGreaterThanOrEqual, depth, MAX_CALL_DEPTH);
+                        .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, depth, MAX_CALL_DEPTH);
                 gen.fail_if(too_deep, msg);
                 depth_stmts(&f.body, 0)
             }
@@ -2003,7 +2004,7 @@ impl Compiled<'_> {
         let over = gen
             .b
             .ins()
-            .icmp_imm(IntCC::SignedGreaterThan, base, MAX_EVAL_DEPTH - mf);
+            .icmp_imm_s(IntCC::SignedGreaterThan, base, MAX_EVAL_DEPTH - mf);
         gen.fail_if(over, BAIL_CODE);
 
         match body {
@@ -2100,4 +2101,9 @@ impl Drop for Compiled<'_> {
         // SAFETY: the module is taken exactly once, and nothing runs its code afterwards.
         unsafe { ManuallyDrop::take(&mut self.module).free_memory() }
     }
+}
+
+/// The flags of every load and store: trusted memory.
+fn trusted() -> MemFlagsData {
+    MemFlagsData::trusted()
 }

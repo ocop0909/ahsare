@@ -98,6 +98,120 @@ pub struct Dict {
     /// The whole numbers taken out of a set, each with when it came in and when it went:
     /// the places they leave behind in CPython's table (docs/DESIGN_V135.md).
     ghosts: Vec<Ghost>,
+    /// Where CPython's `set.pop` starts looking next: the place after the member it took.
+    finger: usize,
+    /// CPython's table of this set of whole numbers, kept once a set operation needed it
+    /// and changed in place as members come and go (docs/DESIGN_V139.md).
+    tab: Option<Box<SetTab>>,
+}
+
+/// CPython's hash table of a set of whole numbers: the entry at each place ([`TAB_EMPTY`]
+/// where none ever was, [`TAB_DUMMY`] where a member was taken out), the place of each
+/// entry, the places taken (CPython's `fill`), and the size, count of members taken out
+/// and next arrival number of the set it is the table of.
+#[derive(Clone)]
+struct SetTab {
+    table: Vec<u32>,
+    place: Vec<u32>,
+    fill: usize,
+    stamp: (usize, usize, u64),
+}
+
+const TAB_EMPTY: u32 = u32::MAX;
+const TAB_DUMMY: u32 = u32::MAX - 1;
+
+/// CPython's hash of a whole number: the number modulo 2^61 - 1, and -2 for -1.
+fn py_int_hash(n: i64) -> i64 {
+    const MODULUS: u64 = (1 << 61) - 1;
+    let a = n.unsigned_abs();
+    let h = if a < MODULUS { a } else { a % MODULUS } as i64;
+    let h = if n < 0 { -h } else { h };
+    if h == -1 {
+        -2
+    } else {
+        h
+    }
+}
+
+impl SetTab {
+    /// CPython's `set_insert_clean` of entry `e` with hash `h`: into a table that has no
+    /// place left by a member taken out.
+    fn place_clean(table: &mut [u32], place: &mut [u32], e: u32, h: u64) {
+        let mask = table.len() - 1;
+        let (mut perturb, mut i) = (h, h as usize & mask);
+        loop {
+            let row = if i + 9 <= mask { 9 } else { 0 };
+            if let Some(k) = (i..=i + row).find(|k| table[*k] == TAB_EMPTY) {
+                table[k] = e;
+                place[e as usize] = k as u32;
+                return;
+            }
+            perturb >>= 5;
+            i = (i
+                .wrapping_mul(5)
+                .wrapping_add(1)
+                .wrapping_add(perturb as usize))
+                & mask;
+        }
+    }
+
+    /// CPython's `set_add_entry` of the new entry `e` with hash `h`, `used` members after it,
+    /// `hashes` giving each entry's hash for a table that grows.
+    fn add(&mut self, e: u32, h: u64, used: usize, hashes: &dyn Fn(u32) -> u64) {
+        let mask = self.table.len() - 1;
+        let (mut perturb, mut i) = (h, h as usize & mask);
+        let mut free: Option<usize> = None;
+        let empty = 'search: loop {
+            let row = if i + 9 <= mask { 9 } else { 0 };
+            for (k, slot) in self.table[i..=i + row].iter().enumerate() {
+                match *slot {
+                    TAB_EMPTY => break 'search i + k,
+                    TAB_DUMMY => free = Some(i + k),
+                    _ => {}
+                }
+            }
+            perturb >>= 5;
+            i = (i
+                .wrapping_mul(5)
+                .wrapping_add(1)
+                .wrapping_add(perturb as usize))
+                & mask;
+        };
+        if self.place.len() <= e as usize {
+            self.place.resize(e as usize + 1, 0);
+        }
+        if let Some(k) = free {
+            self.table[k] = e;
+            self.place[e as usize] = k as u32;
+            return;
+        }
+        self.table[empty] = e;
+        self.place[e as usize] = empty as u32;
+        self.fill += 1;
+        if self.fill * 5 >= mask * 3 {
+            let want = if used > 50_000 { used * 2 } else { used * 4 };
+            let old = std::mem::replace(&mut self.table, vec![TAB_EMPTY; Dict::table_for(want)]);
+            for e in old
+                .into_iter()
+                .filter(|e| *e != TAB_EMPTY && *e != TAB_DUMMY)
+            {
+                SetTab::place_clean(&mut self.table, &mut self.place, e, hashes(e));
+            }
+            self.fill = used;
+        }
+    }
+
+    /// Entry `at` taken out, entry `last` moved into its number.
+    fn remove(&mut self, at: usize, last: usize) {
+        let k = self.place[at] as usize;
+        self.table[k] = TAB_DUMMY;
+        if at != last {
+            let moved = self.place[last];
+            self.table[moved as usize] = at as u32;
+            self.place[at] = moved;
+        }
+        self.place.truncate(last);
+    }
 }
 
 /// A member taken out of a set: when it came in, when it went, and the number.
@@ -316,6 +430,7 @@ impl Dict {
             let mut same = self.clone();
             same.kind = kind;
             same.default = None;
+            same.finger = 0;
             return same;
         }
         self.copy_into(out)
@@ -350,18 +465,32 @@ impl Dict {
     /// when the table would be too full, CPython makes one of room for them all and puts
     /// the members it has into it in the order of its table, which is the order it walks.
     pub(crate) fn merge_room(&mut self, more: usize) {
-        let size = if self.is_empty() {
-            8
+        // The size of the table and the places taken in it, members and places left by
+        // members taken out (CPython's `fill`).
+        let (size, fill) = if self.gone == 0 {
+            let size = if self.is_empty() {
+                8
+            } else {
+                self.table_size()
+            };
+            (size, self.len())
         } else {
-            self.table_size()
+            match self.tab_mut() {
+                Some(tab) => (tab.table.len(), tab.fill),
+                None => (self.table_size(), self.len() + self.gone),
+            }
         };
-        if (self.len() + more) * 5 < (size - 1) * 3 {
+        if (fill + more) * 5 < (size - 1) * 3 {
             return;
         }
         let room = Dict::table_for((self.len() + more) * 2);
         if self.is_empty() {
-            self.room = room;
-            self.walk.take();
+            // A new table drops the places members that were taken out left.
+            let mut fresh = Dict::of_kind(self.kind);
+            fresh.room = room;
+            fresh.default = self.default.take();
+            fresh.finger = self.finger;
+            *self = fresh;
             return;
         }
         let mut fresh = Dict::of_kind(self.kind);
@@ -374,7 +503,120 @@ impl Dict {
             }
             None => self.keys().for_each(|k| fresh.put(k, Value::Bool(true))),
         }
+        fresh.finger = self.finger;
         *self = fresh;
+    }
+
+    /// CPython's `set_merge` of the set `other` into this set itself: into an empty one that
+    /// no member was taken out of, a copy of `other` ([`Dict::set_copy`]); else one table for all of them first when this
+    /// one would be too full ([`Dict::merge_room`]), then each member of `other` this one has
+    /// not, in the order `other` is walked.
+    pub(crate) fn merge_set(&mut self, other: &Dict) {
+        if self.is_empty() && self.gone == 0 {
+            let (kind, finger) = (self.kind, self.finger);
+            *self = other.set_copy(kind);
+            self.finger = finger;
+            return;
+        }
+        self.tab_mut();
+        self.merge_room(other.len());
+        if self.is_empty()
+            && self.gone == 0
+            && other.gone == 0
+            && other.all_ints()
+            && self.room.max(8) == other.table_size()
+        {
+            // The places left by members taken out are gone with a new table the size of
+            // `other`'s, which has none of them: CPython copies `other`'s table as it is.
+            let (kind, finger) = (self.kind, self.finger);
+            *self = other.clone();
+            self.set_kind(kind);
+            self.default = None;
+            self.finger = finger;
+            return;
+        }
+        match other.keys_hashed() {
+            Some(keys) => {
+                let absent: Vec<(&Text, u64)> = keys
+                    .filter(|&(k, h)| !self.contains_hashed(k.as_str(), h))
+                    .collect();
+                self.extend_absent(absent.into_iter(), Value::Bool(true));
+            }
+            None => {
+                for k in other.keys() {
+                    if self.find(k.as_str()).is_none() {
+                        self.put(k, Value::Bool(true));
+                    }
+                }
+            }
+        }
+    }
+
+    /// CPython's `set_difference_update` of this set with the set `other` (`same` when it is
+    /// this set): each member of `other` taken out, then, when more than a quarter of the
+    /// table is places members left, a new table without them.
+    pub(crate) fn difference_update(&mut self, other: &Dict, same: bool) {
+        if same {
+            self.clear();
+            return;
+        }
+        // The table is kept from here on, so each member taken out changes it in place.
+        self.tab_mut();
+        match other.keys_hashed() {
+            Some(keys) => keys.for_each(|(k, h)| {
+                self.remove_hashed(k.as_str(), h);
+            }),
+            None => other.keys().for_each(|k| {
+                self.remove(k.as_str());
+            }),
+        }
+        if self.gone == 0 {
+            return;
+        }
+        let Some(tab) = self.tab_mut() else {
+            return;
+        };
+        let (fill, mask) = (tab.fill, tab.table.len() - 1);
+        if fill - self.len() <= mask / 4 {
+            return;
+        }
+        let used = self.len();
+        let want = if used > 50_000 { used * 2 } else { used * 4 };
+        let mut fresh = Dict::of_kind(self.kind);
+        fresh.room = Dict::table_for(want);
+        fresh.default = self.default.clone();
+        match self.keys_hashed() {
+            Some(keys) => {
+                fresh.reserve_empty(used);
+                fresh.extend_absent(keys, Value::Bool(true));
+            }
+            None => self.keys().for_each(|k| fresh.put(k, Value::Bool(true))),
+        }
+        fresh.finger = self.finger;
+        *self = fresh;
+    }
+
+    /// CPython's `set_symmetric_difference_update` of this set with the set `other` (`same`
+    /// when it is this set, which empties it): each member of `other`, in the order it is
+    /// walked, taken out when this set has it, else added.
+    pub(crate) fn symmetric_difference_update(&mut self, other: &Dict, same: bool) {
+        if same {
+            self.clear();
+            return;
+        }
+        self.tab_mut();
+        let keys: Vec<(Text, u64)> = match other.keys_hashed() {
+            Some(keys) => keys.map(|(k, h)| (k.clone(), h)).collect(),
+            None => other
+                .keys()
+                .map(|k| (k.clone(), hash_of(k.as_str())))
+                .collect(),
+        };
+        for (k, h) in keys {
+            if self.remove_hashed(k.as_str(), h).is_none() {
+                self.push_absent(&k, h, Value::Bool(true));
+            }
+        }
     }
 
     pub(crate) fn room_for(&mut self, other: &Dict) {
@@ -400,7 +642,17 @@ impl Dict {
     pub(crate) fn clear(&mut self) {
         let mut fresh = Dict::of_kind(self.kind);
         fresh.default = self.default.take();
+        fresh.finger = self.finger;
         *self = fresh;
+    }
+
+    /// Takes on another set's members and table, keeping its own kind and the place
+    /// `pop` looks from (CPython's `set_swap_bodies` leaves `finger` alone).
+    pub(crate) fn take_body(&mut self, other: &Dict) {
+        let (kind, finger) = (self.kind, self.finger);
+        *self = other.clone();
+        self.set_kind(kind);
+        self.finger = finger;
     }
 
     pub(crate) fn set_default(&mut self, value: Value) {
@@ -668,6 +920,30 @@ impl Dict {
 
     /// [`Dict::push_new`], with the key's hash when it is known.
     fn push_new_hashed(&mut self, key: Text, value: Value, known: Option<u64>) {
+        if self.tab.is_some() {
+            self.push_new_tabbed(key, value, known);
+            return;
+        }
+        self.push_new_plain(key, value, known);
+    }
+
+    /// [`Dict::push_new_hashed`] of a set whose table is kept: the new member placed in it.
+    #[cold]
+    #[inline(never)]
+    fn push_new_tabbed(&mut self, key: Text, value: Value, known: Option<u64>) {
+        let tab = self.take_kept_tab();
+        let at = self.entries.len();
+        self.push_new_plain(key, value, known);
+        if let Some(mut tab) = tab {
+            if self.tab_add(&mut tab, at) {
+                tab.stamp = self.stamp();
+                self.tab = Some(tab);
+            }
+        }
+    }
+
+    #[inline]
+    fn push_new_plain(&mut self, key: Text, value: Value, known: Option<u64>) {
         if self.sorted {
             if let Some((last, _)) = self.entries.last() {
                 if !key_before(last.as_str(), key.as_str()) {
@@ -718,6 +994,40 @@ impl Dict {
         }
     }
 
+    /// Python's `s.pop()` of a set: the member at the first place taken from where the last
+    /// `pop` stopped, as CPython looks for it, going round the table. A set of more than
+    /// 4,096 members, or of members that are not whole numbers, gives the first member its
+    /// walk meets, without working out the table at every `pop`.
+    pub(crate) fn set_pop(&mut self) -> Option<Text> {
+        let n = self.entries.len();
+        if n == 0 {
+            return None;
+        }
+        let finger = self.finger;
+        let found = self.tab_mut().map(|tab| {
+            let mask = tab.table.len() - 1;
+            let mut i = finger & mask;
+            while tab.table[i] as usize >= n {
+                i = (i + 1) & mask;
+            }
+            (i, tab.table[i] as usize)
+        });
+        let at = match found {
+            Some((i, at)) => {
+                self.finger = i + 1;
+                at
+            }
+            None => {
+                // A member that is not a whole number: the first one walked.
+                let key = self.keys().next()?.clone();
+                self.find(key.as_str())?
+            }
+        };
+        let key = self.entries[at].0.clone();
+        self.remove_at(at);
+        Some(key)
+    }
+
     /// [`Dict::remove`] of the key of the whole number `n`, found by its number.
     pub(crate) fn remove_int(&mut self, n: i64) -> Option<Value> {
         let at = self.find_int(n)?;
@@ -742,6 +1052,89 @@ impl Dict {
 
     /// Takes out entry `at`; its value.
     fn remove_at(&mut self, at: usize) -> Value {
+        if self.tab.is_some() {
+            return self.remove_tabbed(at);
+        }
+        self.remove_entry(at)
+    }
+
+    /// [`Dict::remove_at`] in a set whose table is kept: the member's place left taken.
+    #[cold]
+    #[inline(never)]
+    fn remove_tabbed(&mut self, at: usize) -> Value {
+        let tab = self.take_kept_tab();
+        let last = self.entries.len() - 1;
+        let value = self.remove_entry(at);
+        if let Some(mut tab) = tab {
+            tab.remove(at, last);
+            tab.stamp = self.stamp();
+            self.tab = Some(tab);
+        }
+        value
+    }
+
+    /// The set's size, count of members taken out and next arrival number: these change
+    /// with every member that comes or goes, so a table made for one of them is the set's
+    /// while they are the same.
+    fn stamp(&self) -> (usize, usize, u64) {
+        (self.entries.len(), self.gone, self.next_seq)
+    }
+
+    /// The kept table, taken out, when it is this set's as it stands.
+    fn take_kept_tab(&mut self) -> Option<Box<SetTab>> {
+        let stamp = self.stamp();
+        self.tab.take().filter(|t| t.stamp == stamp)
+    }
+
+    /// Entry `at`, the last one, placed in `tab`: `false` when it is not a whole number.
+    fn tab_add(&self, tab: &mut SetTab, at: usize) -> bool {
+        let Some(n) = self.int_at(at) else {
+            return false;
+        };
+        let hashes = |e: u32| self.int_at(e as usize).map_or(0, py_int_hash) as u64;
+        tab.add(at as u32, py_int_hash(n) as u64, at + 1, &hashes);
+        true
+    }
+
+    /// CPython's table of this set of whole numbers, kept with it from now on: made from
+    /// what the set went through when none is kept. `None` for a member of another kind.
+    fn tab_mut(&mut self) -> Option<&mut SetTab> {
+        let stamp = self.stamp();
+        if !self.tab.as_ref().is_some_and(|t| t.stamp == stamp) {
+            self.tab = None;
+            if self
+                .entries
+                .first()
+                .is_some_and(|(k, _)| !int_shaped(k.as_str()))
+            {
+                return None;
+            }
+            let mut table = self.set_table_worked()?;
+            let n = self.entries.len();
+            let mut place = vec![0u32; n];
+            let mut fill = 0;
+            for (k, e) in table.iter_mut().enumerate() {
+                if *e == u32::MAX {
+                    continue;
+                }
+                fill += 1;
+                if (*e as usize) < n {
+                    place[*e as usize] = k as u32;
+                } else {
+                    *e = TAB_DUMMY;
+                }
+            }
+            self.tab = Some(Box::new(SetTab {
+                table,
+                place,
+                fill,
+                stamp,
+            }));
+        }
+        self.tab.as_deref_mut()
+    }
+
+    fn remove_entry(&mut self, at: usize) -> Value {
         self.order.take();
         let last = self.entries.len() - 1;
         if self.is_set() {
@@ -916,6 +1309,29 @@ impl Dict {
         keys: impl Iterator<Item = (&'a Text, u64)>,
         value: Value,
     ) {
+        if self.tab.is_none() {
+            self.extend_absent_plain(keys, value);
+            return;
+        }
+        let tab = self.take_kept_tab();
+        let before = self.entries.len();
+        self.extend_absent_plain(keys, value);
+        if let Some(mut tab) = tab {
+            for at in before..self.entries.len() {
+                if !self.tab_add(&mut tab, at) {
+                    return;
+                }
+            }
+            tab.stamp = self.stamp();
+            self.tab = Some(tab);
+        }
+    }
+
+    fn extend_absent_plain<'a>(
+        &mut self,
+        keys: impl Iterator<Item = (&'a Text, u64)>,
+        value: Value,
+    ) {
         if self.tracked || !self.entries.is_empty() && self.hashes.len() != self.entries.len() {
             keys.for_each(|(k, h)| self.push_absent(k, h, value.clone()));
             return;
@@ -1039,7 +1455,29 @@ impl Dict {
     /// table, filled one by one. `None` when the members came in that order, or are of
     /// another kind (the order of texts differs from run to run there).
     fn set_walk(&self) -> Option<Box<[u32]>> {
-        let mut came: Vec<u32> = if self.out_of_seq {
+        let n = self.entries.len();
+        let came: Vec<u32> = self
+            .set_table()?
+            .into_iter()
+            .filter(|e| (*e as usize) < n)
+            .collect();
+        let same = !self.out_of_seq && came.iter().enumerate().all(|(at, e)| at as u32 == *e);
+        (!same).then(|| came.into_boxed_slice())
+    }
+
+    /// CPython's hash table of a set whose members are all whole numbers: the entry number
+    /// at each place, `u32::MAX` where it is empty, and more than the number of entries
+    /// where a member was taken out. `None` for a member of another kind.
+    fn set_table(&self) -> Option<Vec<u32>> {
+        match self.tab.as_ref().filter(|t| t.stamp == self.stamp()) {
+            Some(tab) => Some(tab.table.clone()),
+            None => self.set_table_worked(),
+        }
+    }
+
+    /// [`Dict::set_table`] worked out from the order the members came and went in.
+    fn set_table_worked(&self) -> Option<Vec<u32>> {
+        let came: Vec<u32> = if self.out_of_seq {
             self.seq_order().to_vec()
         } else {
             (0..self.entries.len() as u32).collect()
@@ -1107,10 +1545,7 @@ impl Dict {
                 table[home] = e;
             }
             if !clash {
-                let came: Vec<u32> = table.into_iter().filter(|e| *e != u32::MAX).collect();
-                let same =
-                    !self.out_of_seq && came.iter().enumerate().all(|(at, e)| at as u32 == *e);
-                return (!same).then(|| came.into_boxed_slice());
+                return Some(table);
             }
         }
         if self.gone > 0 && self.gone == self.ghosts.len() {
@@ -1151,18 +1586,16 @@ impl Dict {
                 }
             }
         }
-        came = table.into_iter().filter(|e| *e != u32::MAX).collect();
-        let same = !self.out_of_seq && came.iter().enumerate().all(|(at, e)| at as u32 == *e);
-        (!same).then(|| came.into_boxed_slice())
+        Some(table)
     }
 
-    /// [`Dict::set_walk`] of a set some of whose members were taken out, every one of them
+    /// [`Dict::set_table`] of a set some of whose members were taken out, every one of them
     /// kept in `ghosts`: CPython's table worked out step by step, members coming in and
     /// going in the order they did, a member that went leaving a place that the search skips
     /// and that a later member takes (the last such place on its way), until the table
     /// grows and drops those places.
     /// `came` are the entries in the order they came in, `hashes` CPython's hashes of them.
-    fn set_walk_with_ghosts(&self, came: &[u32], hashes: &[i64]) -> Option<Box<[u32]>> {
+    fn set_walk_with_ghosts(&self, came: &[u32], hashes: &[i64]) -> Option<Vec<u32>> {
         const EMPTY: u32 = u32::MAX;
         const DUMMY: u32 = u32::MAX - 1;
         let n = self.entries.len();
@@ -1286,9 +1719,7 @@ impl Dict {
                 fill = used;
             }
         }
-        let came: Vec<u32> = table.into_iter().filter(|e| (*e as usize) < n).collect();
-        let same = !self.out_of_seq && came.iter().enumerate().all(|(at, e)| at as u32 == *e);
-        (!same).then(|| came.into_boxed_slice())
+        Some(table)
     }
 
     /// Starts keeping `seqs`: until now the entries were in the order their keys came in.
@@ -1303,6 +1734,9 @@ impl Dict {
     /// Puts the entries themselves in key order.
     fn sort_entries(&mut self) {
         self.track();
+        // Entries get new numbers: what was kept by number is made again.
+        self.tab = None;
+        self.walk.take();
         let mut both: Vec<((Text, Value), u64)> = std::mem::take(&mut self.entries)
             .into_iter()
             .zip(std::mem::take(&mut self.seqs))
@@ -1320,6 +1754,9 @@ impl Dict {
     /// Puts the entries themselves in the order the keys came in.
     fn seq_entries(&mut self) {
         self.track();
+        // Entries get new numbers: what was kept by number is made again.
+        self.tab = None;
+        self.walk.take();
         let mut both: Vec<((Text, Value), u64)> = std::mem::take(&mut self.entries)
             .into_iter()
             .zip(std::mem::take(&mut self.seqs))
