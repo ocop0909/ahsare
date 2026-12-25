@@ -384,6 +384,7 @@ fn cli_main() {
         "guard" => way_back::cmd_guard(&args[2..]),
         "slim" => slim::cmd_slim(&args[2..]),
         "look" => look::cmd_look(&args[2..]),
+        "choices" => context::choices(&args[2..]),
         "context" | "delta" => context::command(&args[1..]),
         "memory" => project_memory::command(&args[2..]),
         "cost" => cost::command(&args[2..]),

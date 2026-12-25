@@ -42,6 +42,7 @@ pub fn print_short_help() {
   ahsare look [--bytes N] PATH [NAME]   data summaries, definitions and uses
   ahsare memory [save|find NAME]  save a source index, see changes or locate names
   ahsare cost report FILE         compare token use, spend and passed tasks
+  ahsare choices FILE             checked expressions for a draft return ?
   ahsare context FILE FN [BYTES]   .ahs signature, contracts, rules and calls
   ahsare delta FILE FN TEST NEW    preview a threshold change, --apply REV writes
   ahsare edit < changes            edit many files at once, see 'ahsare edit'
@@ -84,6 +85,7 @@ pub fn print_help() {
     println!("  ahsare memory [save|find NAME] [--json] [--bytes N]   Project baseline, changes or current locations");
     println!("  ahsare memory cases | test | forget CASE   List, replay or remove a saved regression case");
     println!("  ahsare memory impact @FN                  Show transitive callers across local imports");
+    println!("  ahsare choices FILE|-|@id:ID [--case INPUTS=>BOOL] [--schema] [--bytes N]   Checked return expressions");
     println!("  ahsare context @id:F82 [BYTES]            Use # @id F82 directly above a function for a stable address");
     println!("  ahsare context @FN [BYTES]                Locate a unique .ahs function in the project and show its checked context");
     println!("  ahsare cost report FILE|- [--json]        Compare paired editing trials, including failed attempts");

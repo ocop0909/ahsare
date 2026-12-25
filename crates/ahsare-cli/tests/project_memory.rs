@@ -678,3 +678,28 @@ fn no_case_for_unproven_previews_and_bad_case_data_stops_project_edits() {
     assert_eq!(std::fs::read_to_string(p.0.join("a/rules.ahs")).unwrap(), SHIPPING);
     assert_eq!(std::fs::read_to_string(&state).unwrap(), "{");
 }
+
+#[test]
+fn choices_are_bounded_by_bytes_and_reflect_current_imports_without_writes() {
+    let p = Project::new("choices");
+    let draft = "import \"rules\" as r\n# @id SHIP\nfn ship(total: Int) -> Bool:\n    return ?\n";
+    let rules = "fn high(n: Int) -> Bool:\n    return n >= 500\nfn low(n: Int) -> Bool:\n    return n >= 300\n";
+    p.put("a/main.ahs", draft);
+    p.put("a/rules.ahs", rules);
+    let list = p.ok(&["choices", "@id:SHIP"]);
+    assert_eq!(list, "r.high(total)\nr.low(total)\nask total=300 1=false 2=true\n");
+    let n = list.len();
+    let out = p.run("a", &["choices", "@id:SHIP", "--bytes", &(n-1).to_string()]);
+    assert!(!out.status.success() && out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains(&format!("E_BUDGET need={n}")));
+    assert_eq!(p.ok(&["choices", "@id:SHIP", "--bytes", &n.to_string()]), list);
+    let pick = ["choices", "@id:SHIP", "--case", "total=300=>true", "--schema"];
+    let result: Value = serde_json::from_str(&p.ok(&pick)).unwrap();
+    assert_eq!(result, serde_json::json!({"type":"string","enum":["r.low(total)"]}));
+    p.put("a/rules.ahs", &rules.replace("300", "301"));
+    let out = p.run("a", &pick);
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("E_NO_CHOICE"));
+    assert_eq!(std::fs::read_to_string(p.0.join("a/main.ahs")).unwrap(), draft);
+    p.put("a/duplicate.ahs", draft);
+    assert!(!p.run("a", &pick).status.success());
+}

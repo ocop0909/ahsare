@@ -442,6 +442,12 @@ impl Address {
     }
 }
 
+pub(crate) fn draft_sources() -> Result<BTreeMap<String, String>> {
+    let root = root()?;
+    let (_, sources) = scan(&root, project_key(&root), None, true)?;
+    Ok(sources)
+}
+
 pub fn resolve(query: &str) -> Result<Address> {
     let root = root()?;
     let key = project_key(&root);

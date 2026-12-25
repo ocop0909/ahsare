@@ -369,7 +369,7 @@ fn handle_tools_list(id: Value) -> String {
             },
             {
                 "name": "ahsare_context",
-                "description": "Read a checked function by path and function or by project id. With id, set impact=true to trace callers. Set test and new for a threshold preview. No writes or execution.",
+                "description": "Read a checked function by path and function or by project id. With id, set impact=true to trace callers. Set test and new for a threshold preview. Use choices with id or source for a draft return ? and optional cases. No writes or execution.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -377,6 +377,9 @@ fn handle_tools_list(id: Value) -> String {
                         "function": {"type":"string"},
                         "id": {"type":"string","pattern":"^[A-Za-z0-9_]{1,64}$","description":"Value of # @id above a function"},
                         "impact": {"type":"boolean","description":"Trace project callers by id"},
+                        "choices": {"enum":["list","schema"],"description":"Checked Boolean return expressions or a JSON Schema enum"},
+                        "source": {"type":"string","description":"Standalone draft with one return ? for choices"},
+                        "cases": {"type":"array","maxItems":32,"items":{"type":"string"},"description":"Required examples, e.g. total=300=>true"},
                         "bytes": {"type":"integer","minimum":1,"maximum":65536,"default":1024},
                         "callers": {"type":"array","minItems":1,"maxItems":8,
                             "items":{"type":"object","properties":{"id":{"type":"string"},"preserve":{"type":"string"}},
@@ -386,7 +389,7 @@ fn handle_tools_list(id: Value) -> String {
                         "test": {"type":"string","description":"Use the whole rule, e.g. premium&amount>=500"},
                         "new": {"type":"integer","minimum":0}
                     },
-                    "oneOf":[{"required":["path","function"]},{"required":["id"]}],
+                    "oneOf":[{"required":["path","function"]},{"required":["id"]},{"required":["source","choices"]}],
                     "additionalProperties":false
                 }
             },
@@ -718,7 +721,7 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
         obj.keys().any(|key| {
             !matches!(
                 key.as_str(),
-                "id" | "impact"
+                "id" | "impact" | "choices" | "source" | "cases"
                     | "path"
                     | "function"
                     | "test"
@@ -738,6 +741,42 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
             .filter(|n| (1..=65536).contains(n))
             .ok_or("E_BYTES")? as usize,
     };
+    if let Some(kind) = args.get("choices") {
+        let schema = match kind.as_str() {
+            Some("schema") => true,
+            Some("list") => false,
+            _ => return Err("E_ARGS".into()),
+        };
+        if ["path", "function", "test", "new", "impact", "callers", "preserve"]
+            .iter().any(|key| args.get(*key).is_some())
+        {
+            return Err("E_ARGS".into());
+        }
+        let mut cases = Vec::new();
+        if let Some(items) = args.get("cases") {
+            for item in items.as_array().filter(|v| v.len() <= 32).ok_or("E_CASE")? {
+                cases.push(item.as_str().ok_or("E_CASE")?);
+            }
+        }
+        let text = match (args.get("id"), args.get("source")) {
+            (Some(id), None) => ahsare_lang::context::project_choices(
+                context_sources(root)?, id.as_str().ok_or("E_ID")?, &cases, schema,
+            )?,
+            (None, Some(source)) => {
+                let source = source.as_str().ok_or("E_ARGS")?;
+                check_source_size(source)?;
+                ahsare_lang::context::choices(source, &cases, schema)?
+            }
+            _ => return Err("E_ARGS".into()),
+        };
+        if text.len() > budget {
+            return Err(format!("E_BUDGET need={}", text.len()));
+        }
+        return Ok(text);
+    }
+    if args.get("source").is_some() || args.get("cases").is_some() {
+        return Err("E_ARGS".into());
+    }
     let policy = args
         .get("preserve")
         .map(|v| v.as_str().ok_or("E_POLICY"))

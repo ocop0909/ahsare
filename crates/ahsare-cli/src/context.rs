@@ -157,3 +157,55 @@ pub fn command(args: &[String]) -> Result<()> {
     }
     Ok(())
 }
+
+/// A draft is intentionally incomplete, so do not resolve it as a checked
+/// function before the language layer fills its single return hole.
+pub fn choices(args: &[String]) -> Result<()> {
+    use std::io::Read;
+    let usage = || {
+        CliError::InvalidArgs(
+            "choices FILE.ahs|-|@id:ID [--case INPUTS=>BOOL] [--schema] [--bytes N]".into(),
+        )
+    };
+    let mut args = args.iter().map(String::as_str);
+    let target = args.next().ok_or_else(usage)?;
+    let mut cases = Vec::new();
+    let mut schema = false;
+    let mut limit = None;
+    while let Some(flag) = args.next() {
+        match flag {
+            "--case" => cases.push(args.next().ok_or_else(usage)?),
+            "--schema" if !schema => schema = true,
+            "--bytes" if limit.is_none() => {
+                let n = args.next().and_then(|v| v.parse::<usize>().ok())
+                    .filter(|n| (1..=65536).contains(n)).ok_or_else(usage)?;
+                limit = Some(n);
+            }
+            _ => return Err(usage()),
+        }
+    }
+    let text = if let Some(id) = target.strip_prefix("@id:") {
+        context::project_choices(crate::project_memory::draft_sources()?, id, &cases, schema)
+    } else {
+        let input: Box<dyn Read> = if target == "-" {
+            Box::new(std::io::stdin())
+        } else if target.ends_with(".ahs") {
+            Box::new(std::fs::File::open(target)?)
+        } else {
+            return Err(usage());
+        };
+        let mut source = String::new();
+        const MAX: u64 = 4 << 20;
+        input.take(MAX + 1).read_to_string(&mut source)?;
+        if source.len() as u64 > MAX {
+            return Err(CliError::Diagnostic("E_LIMIT draft".into()));
+        }
+        context::choices(&source, &cases, schema)
+    }.map_err(CliError::Diagnostic)?;
+    let need = text.len() + 1;
+    if need > limit.unwrap_or(1024) {
+        return Err(CliError::Diagnostic(format!("E_BUDGET need={need}")));
+    }
+    println!("{text}");
+    Ok(())
+}
