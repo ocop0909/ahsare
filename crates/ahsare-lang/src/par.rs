@@ -1459,7 +1459,7 @@ fn rewrite_loops(
                                 Expr::ListLit(captured.iter().map(|c| v(c)).collect(), line),
                                 // Plain values only: the body changes values in place.
                                 // `zip`'s own lists lead the captured values and need
-                                // not be plain (docs/DESIGN_V145.md).
+                                // not be plain (docs/DESIGN_V151.md).
                                 match captured.iter().take_while(|c| c.starts_with("__zip_")).count() {
                                     n if in_place && n > 0 => Expr::IntLit(n as i64, line),
                                     _ => Expr::BoolLit(in_place, line),
@@ -1930,7 +1930,7 @@ fn loop_fit(
     // `for a, b in zip(xs, ys):`, which the front end writes as a loop over the places of
     // two lists it made for the loop alone: `for k in 0..min(len(L), len(R)): a = L[k];
     // b = R[k]`. The element is the place; `a` and `b` are read from the two lists, which
-    // nothing changes, in the functions made for the call (docs/DESIGN_V145.md).
+    // nothing changes, in the functions made for the call (docs/DESIGN_V151.md).
     if let (Expr::Range { start, end, .. }, Some((a, ea)), Some((b, eb)), Some(after)) =
         (iter, inner.first().and_then(set), inner.get(1).and_then(set), inner.get(2..))
     {

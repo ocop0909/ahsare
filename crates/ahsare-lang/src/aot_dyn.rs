@@ -3616,7 +3616,7 @@ impl<'p> Emitter<'p> {
         let mut fit: Vec<String> = Vec::new();
         for (c, e) in caps.iter().zip(site.caps) {
             // `zip`'s own lists, which nothing changes: every element a thread may read
-            // (docs/DESIGN_V145.md).
+            // (docs/DESIGN_V151.md).
             if matches!(e, Expr::Var(n, _) if n.starts_with("__zip_")) {
                 fit.push(format!("{}.tag == AT_LIST && ahs_par_ready_items({})", c.av(), c.av()));
             } else if !c.rep.is_scalar() {

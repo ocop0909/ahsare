@@ -1802,7 +1802,7 @@ impl AhsareInterpreter {
         let checked = mode != 0;
         // Plain values only, but for the first `n` captured values when `plain` is a number:
         // lists the front end made for the loop alone (`zip`'s), which nothing changes
-        // (docs/DESIGN_V145.md).
+        // (docs/DESIGN_V151.md).
         let plain_from = match plain {
             Value::Bool(true) => Some(0),
             Value::Int(n) => usize::try_from(*n).ok(),
