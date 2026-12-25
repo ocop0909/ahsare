@@ -515,3 +515,6 @@ fn complement_transfers_between_modules() {
     assert!(s.read("main.ahs").contains("n < -2 or n >= 11"));
     s.ok(&["compare", "@id:OLD", "@id:S"]);
 }
+
+#[path = "agent_rules/change.rs"]
+mod change;

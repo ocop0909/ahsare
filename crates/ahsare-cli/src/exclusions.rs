@@ -190,3 +190,10 @@ pub fn compare(args: &[String]) -> Result<()> {
     println!("{report}");
     Ok(())
 }
+
+pub fn check_root(root: &Path, path: &Path) -> Result<()> {
+    if file_policy(&path.canonicalize()?)?.is_some_and(|p| p != root) {
+        return Err(error("E_NEVER nested policy"));
+    }
+    Ok(())
+}

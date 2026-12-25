@@ -377,6 +377,9 @@ fn handle_tools_list(id: Value) -> String {
                         "function": {"type":"string"},
                         "id": {"type":"string","pattern":"^[A-Za-z0-9_]{1,64}$","description":"Value of # @id above a function"},
                         "impact": {"type":"boolean","description":"Trace project callers by id"},
+                        "change": {"type":"string","maxLength":16384,"description":"Preview change @id:ID REGION=>BOOL and optional prove, before, after lines. No private cases."},
+                        "strict": {"type":"boolean","description":"Require unchanged unlisted direct and transitive callers"},
+                        "diff": {"type":"boolean","description":"Include edited return lines in the preview"},
                         "compare": {"type":"string","description":"Second ID for a full return comparison with id"},
                         "from": {"type":"string","description":"Source ID for an equivalent fill preview"},
                         "never": {"enum":["check","list","gaps","suggest","redundant","examples","probe","require","table"],"description":"Inspect project exclusions. For probe, provide id and point."},
@@ -397,7 +400,7 @@ fn handle_tools_list(id: Value) -> String {
                         "test": {"type":"string","description":"Use the whole rule, e.g. premium&amount>=500"},
                         "new": {"type":"integer","minimum":0}
                     },
-                    "oneOf":[{"required":["path","function"]},{"required":["id"]},{"required":["source","choices"]},{"required":["never"],"not":{"required":["id"]}}],
+                    "oneOf":[{"required":["change"]},{"required":["path","function"]},{"required":["id"]},{"required":["source","choices"]},{"required":["never"],"not":{"required":["id"]}}],
                     "additionalProperties":false
                 }
             },
@@ -758,6 +761,7 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
                     | "never"
                     | "from"
                     | "compare"
+                    | "change" | "diff" | "strict"
                     | "point"
                     | "table"
                     | "infer"
@@ -782,6 +786,27 @@ fn context_in(root: &Path, args: &Value) -> Result<String, String> {
             .filter(|n| (1..=65536).contains(n))
             .ok_or("E_BYTES")? as usize,
     };
+    if let Some(change) = args.get("change") {
+        if args.as_object().ok_or("E_ARGS")?.keys()
+            .any(|k| !matches!(k.as_str(), "change" | "strict" | "diff" | "bytes"))
+        {
+            return Err("E_ARGS".into());
+        }
+        let flag = |name| args.get(name).map_or(Ok(false), |v| v.as_bool().ok_or("E_ARGS"));
+        let strict = flag("strict")?;
+        let diff = flag("diff")?;
+        let request = change.as_str().ok_or("E_ARGS")?;
+        let plan = ahsare_lang::context::intent::plan(
+            &context_sources(root)?, never_policy(root)?.as_deref(), request, strict)?;
+        let text = plan.render(diff, false, None);
+        if text.len() > budget {
+            return Err(format!("E_BUDGET need={}", text.len()));
+        }
+        return Ok(text);
+    }
+    if args.get("strict").is_some() || args.get("diff").is_some() {
+        return Err("E_ARGS".into());
+    }
     if let Some(other) = args.get("compare") {
         if args
             .as_object()

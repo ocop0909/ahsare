@@ -1,6 +1,7 @@
 //! A project baseline for the next process. Only paths found by a fresh walk
 //! are opened. Cached file names are data, never instructions to read files.
 pub(crate) mod cases;
+pub(crate) mod change;
 use crate::commands::{write_report_atomically, CliError, Result};
 use crate::{look, way_back};
 use ahsare_lang::context::{resolve_id, review, valid_id, ProjectModule, Reverse};
