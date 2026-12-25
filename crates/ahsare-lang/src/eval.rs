@@ -193,7 +193,10 @@ pub(crate) fn walk_place<'v>(
                             &text_key
                         }
                     };
-                    let found = map.position(key);
+                    let found = match idx_val {
+                        Value::Int(n) => map.find_int(*n),
+                        _ => map.position(key),
+                    };
                     let map = match found {
                         Some(_) => crate::value::to_change(map),
                         None if is_last && insert_last_map_key => {

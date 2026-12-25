@@ -151,9 +151,66 @@ fn key_before(a: &str, b: &str) -> bool {
     false
 }
 
-/// The hash of a key: 8 bytes at a time, folded multiplications.
+/// The hash of a key: 8 bytes at a time, folded multiplications. A whole-number key
+/// ([`crate::map_keys::IntKey`]) hashes as its number ([`int_hash`]), so that a number is
+/// looked up with no key written, and read back from its hash.
 #[inline]
 fn hash_of(key: &str) -> u64 {
+    if let Some(n) = crate::map_keys::int_key(key) {
+        return int_hash(n);
+    }
+    text_hash(key)
+}
+
+/// A whole number's hash: the last steps of splitmix64, each of which can be undone, so two
+/// numbers never share one and [`int_of_hash`] gives the number back.
+#[inline]
+pub(crate) fn int_hash(n: i64) -> u64 {
+    let mut x = n as u64;
+    x ^= x >> 30;
+    x = x.wrapping_mul(MIX1);
+    x ^= x >> 27;
+    x = x.wrapping_mul(MIX2);
+    x ^ (x >> 31)
+}
+
+/// The number whose [`int_hash`] is `h`.
+#[inline]
+fn int_of_hash(h: u64) -> i64 {
+    let mut x = h ^ (h >> 31) ^ (h >> 62);
+    x = x.wrapping_mul(MIX2_INV);
+    x ^= (x >> 27) ^ (x >> 54);
+    x = x.wrapping_mul(MIX1_INV);
+    x ^= (x >> 30) ^ (x >> 60);
+    x as i64
+}
+
+const MIX1: u64 = 0xbf58_476d_1ce4_e5b9;
+const MIX2: u64 = 0x94d0_49bb_1331_11eb;
+const MIX1_INV: u64 = inverse(MIX1);
+const MIX2_INV: u64 = inverse(MIX2);
+
+/// The number that multiplied by the odd `c` gives 1, counting modulo 2^64.
+const fn inverse(c: u64) -> u64 {
+    let mut x = c;
+    let mut i = 0;
+    while i < 6 {
+        x = x.wrapping_mul(2u64.wrapping_sub(c.wrapping_mul(x)));
+        i += 1;
+    }
+    x
+}
+
+/// Whether a key a map holds is written as a whole number (its hash is then the number's).
+#[inline(always)]
+fn int_shaped(key: &str) -> bool {
+    let b = key.as_bytes();
+    b.len() == 18 && b[0] == crate::map_keys::MARK as u8 && b[1] == b'i'
+}
+
+/// [`hash_of`] of any key that is no whole number.
+#[inline]
+fn text_hash(key: &str) -> u64 {
     #[inline]
     fn fold(a: u64, b: u64) -> u64 {
         let m = (a as u128).wrapping_mul(b as u128);
@@ -344,6 +401,71 @@ impl Dict {
                 return Some(at);
             }
             slot = (slot + 1) & mask;
+        }
+    }
+
+    /// The entry number of the whole-number key `n`: no key is written, and the number's hash,
+    /// which no other number shares, settles it.
+    #[inline]
+    pub(crate) fn find_int(&self, n: i64) -> Option<usize> {
+        if self.index.is_empty() {
+            let key = crate::map_keys::IntKey::new(n);
+            return self
+                .entries
+                .iter()
+                .position(|(k, _)| same_key(k.as_str(), key.as_str()));
+        }
+        let h = int_hash(n);
+        let mask = self.index.len() - 1;
+        let mut slot = (h >> 32) as usize & mask;
+        loop {
+            let e = self.index[slot];
+            if e == 0 {
+                return None;
+            }
+            let at = e as usize - 1;
+            if self.hashes[at] == h && int_shaped(self.entries[at].0.as_str()) {
+                return Some(at);
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    /// The value at the whole-number key `n`.
+    #[inline]
+    pub(crate) fn get_int(&self, n: i64) -> Option<&Value> {
+        self.find_int(n).map(|at| &self.entries[at].1)
+    }
+
+    /// The value at the whole-number key `n`, to change in place.
+    #[inline]
+    pub(crate) fn get_int_mut(&mut self, n: i64) -> Option<&mut Value> {
+        self.find_int(n).map(move |at| &mut self.entries[at].1)
+    }
+
+    /// Puts `value` at the whole-number key `n`; its key is written only when it is new.
+    pub(crate) fn put_int(&mut self, n: i64, value: Value) {
+        match self.find_int(n) {
+            Some(at) => self.entries[at].1 = value,
+            None => {
+                let key = crate::Text::from(crate::map_keys::IntKey::new(n).as_str());
+                let h = int_hash(n);
+                self.push_new_hashed(key, value, Some(h));
+            }
+        }
+    }
+
+    /// The whole number the key of entry `at` stands for, if it is one: read from its hash
+    /// where the map keeps hashes, with no digits read.
+    #[inline]
+    pub(crate) fn int_at(&self, at: usize) -> Option<i64> {
+        let key = self.entries[at].0.as_str();
+        if !int_shaped(key) {
+            return None;
+        }
+        match self.hashes.get(at) {
+            Some(h) if self.hashes.len() == self.entries.len() => Some(int_of_hash(*h)),
+            _ => crate::map_keys::int_key(key),
         }
     }
 
@@ -649,10 +771,7 @@ impl Dict {
     /// when every key is one: for an answer the order cannot change, such as the largest
     /// key, a sum or a sorted list, with no walk made.
     pub(crate) fn int_keys_kept(&self) -> Option<Vec<i64>> {
-        self.entries
-            .iter()
-            .map(|(k, _)| crate::map_keys::int_key(k))
-            .collect()
+        (0..self.entries.len()).map(|at| self.int_at(at)).collect()
     }
 
     /// Whether `key`, whose hash is `h`, is there.
@@ -706,10 +825,10 @@ impl Dict {
             (0..self.entries.len() as u32).collect()
         };
         let mut hashes: Vec<i64> = Vec::with_capacity(came.len());
-        for (k, _) in &self.entries {
+        for at in 0..self.entries.len() {
             // The hash of a whole number is the number modulo 2^61 - 1, and -2 for -1.
             const MODULUS: u64 = (1 << 61) - 1;
-            let n = crate::map_keys::int_of_key(k)?;
+            let n = self.int_at(at)?;
             let a = n.unsigned_abs();
             let h = if a < MODULUS { a } else { a % MODULUS } as i64;
             let h = if n < 0 { -h } else { h };
@@ -969,6 +1088,45 @@ mod tests {
 
     fn keys(d: &Dict) -> Vec<String> {
         d.keys().map(|k| k.to_string()).collect()
+    }
+
+    #[test]
+    fn a_whole_number_comes_back_from_its_hash_and_is_found_by_it() {
+        for n in [
+            0i64,
+            1,
+            -1,
+            2,
+            -2,
+            255,
+            1 << 40,
+            i64::MAX,
+            i64::MIN,
+            -123_456_789,
+        ] {
+            assert_eq!(int_of_hash(int_hash(n)), n);
+        }
+        let mut m = Dict::new();
+        for n in -50i64..50 {
+            m.put_int(n * 7, Value::Int(n));
+            m.insert("t".to_string() + &n.to_string(), Value::Int(-n));
+        }
+        for n in -50i64..50 {
+            let key = crate::map_keys::IntKey::new(n * 7);
+            let at = m.find_int(n * 7).unwrap();
+            assert_eq!(m.find(key.as_str()), Some(at));
+            assert_eq!(m.int_at(at), Some(n * 7));
+            assert_eq!(m.get_int(n * 7), Some(&Value::Int(n)));
+            assert!(m.find_int(n * 7 + 1).is_none() || (n * 7 + 1) % 7 == 0);
+        }
+        // A map too small for a table finds them as well.
+        let mut small = Dict::new();
+        small.put_int(5, Value::Int(1));
+        small.insert("x", Value::Int(2));
+        assert_eq!(small.get_int(5), Some(&Value::Int(1)));
+        assert!(small.get_int(6).is_none());
+        assert_eq!(small.int_at(0), Some(5));
+        assert_eq!(small.int_at(1), None);
     }
 
     #[test]
