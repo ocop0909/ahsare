@@ -75,8 +75,8 @@
     },
     "closures": {
       "before": 101.7,
-      "after": 58.8,
-      "python": 48.9
+      "after": 40.2,
+      "python": 47.7
     },
     "try_loop": {
       "before": 63.5,
