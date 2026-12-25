@@ -536,3 +536,18 @@ fn comprehensions_over_lists_and_keys_in_machine_code() {
         &["1 20001 a"],
     );
 }
+
+/// docs/DESIGN_V132.md: a loop whose pass may `raise` gets machine code (the `raise` is
+/// handed to the interpreter, and its handler too), and `raise K("...")` or `raise K(f"...")`
+/// makes its text without the helper.
+#[test]
+fn loops_that_raise_get_machine_code() {
+    prints(
+        &py("s = 0\nfor i in range(3000):\n    try:\n        if i % 10 == 0:\n            raise ValueError(\"x\" + str(i))\n        s += i\n    except:\n        s -= 1\nprint(s)\n"),
+        &["4049700"],
+    );
+    prints(
+        &py("out = []\nfor i in range(4000):\n    try:\n        if i % 1000 == 0:\n            raise ValueError(f\"v{i}\")\n        if i % 1000 == 1:\n            raise KeyError(\"k\")\n        if i % 1000 == 2:\n            raise RuntimeError(\"\")\n        out.append(i % 3)\n    except ValueError as e:\n        out.append(str(e))\n    except LookupError as e:\n        out.append(repr(e))\n    except Exception as e:\n        out.append(type(e).__name__)\nprint(len(out), out[:4], out[1000:1003], sum(x for x in out if isinstance(x, int)))\n"),
+        &["4000 ['v0', \"KeyError('k')\", 'RuntimeError', 0] ['v1000', \"KeyError('k')\", 'RuntimeError'] 3987"],
+    );
+}
