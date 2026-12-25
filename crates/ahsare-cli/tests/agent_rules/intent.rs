@@ -376,7 +376,14 @@ fn explicit_starting_value_and_guard_are_preconditions() {
     let s = Shop::new();
     s.put("main.ahs", "# @id S\nfn shipping(premium: Bool, total: Int) -> Bool:\n    return premium and total >= 500\n");
     s.put("ahsare.never", "never @id:S premium=false=>true\n");
-    s.ok(&["agent", "term", "@id:S", "TRY", "ücretsiz kargo", "free shipping"]);
+    s.ok(&[
+        "agent",
+        "term",
+        "@id:S",
+        "TRY",
+        "ücretsiz kargo",
+        "free shipping",
+    ]);
     let query = "Premium müşterilerin ücretsiz kargo sınırını 500 TL’den 300 TL’ye indir. Diğer hiçbir şeyi değiştirme.";
     let plan = output(&s, &["agent", "understand", query]);
     assert_eq!(plan["goal"], "total>=300");
@@ -384,9 +391,12 @@ fn explicit_starting_value_and_guard_are_preconditions() {
     let other = "only for premium customers, reduce free shipping from 500 TL to 300 TL";
     let eng = output(&s, &["agent", "understand", other]);
     assert_eq!(eng["revision"], plan["revision"]);
-    for (q, why) in [(query.replace("500", "450"), "stale"), (query.replace("300", "600"), "verb"),
-        (query.replace("Premium", "Normal"), "scope")] {
-        assert_eq!(output(&s, &["agent", "understand", &q])["reason"],why);
+    for (q, why) in [
+        (query.replace("500", "450"), "stale"),
+        (query.replace("300", "600"), "verb"),
+        (query.replace("Premium", "Normal"), "scope"),
+    ] {
+        assert_eq!(output(&s, &["agent", "understand", &q])["reason"], why);
     }
     let small = output(&s, &["agent", "understand", query, "--tokens", "96"]);
     assert_eq!(small["scope"], plan["scope"]);

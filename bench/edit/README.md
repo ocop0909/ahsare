@@ -104,3 +104,31 @@ python3 bench/edit/session.py "$AHSARE"
 ```
 
 Use the prebuilt binary from GitHub Actions for replay. The model logs are scored as data. The separate replay and undo checks use independently generated reference edits. The session audit needs tiktoken with cl100k_base and o200k_base cached. The cross-language execution fixture in `maintenance_verify.py` runs only on GitHub Actions via [the Dev Linux test](../../crates/ahsare-cli/tests/project_limits.rs). It renders the initial version and 30 reference versions, runs all five language implementations and compares each at the same 642 points. The same job also checks 30 pairs of exact and relative edits against each other and restores the original module after every application. The relative edits receive the reference noun phrase and signed adjustment as inputs.
+
+### Bilingual requests
+
+Use the GitHub portable CLI from `82191c3` for BASE and `4c322d5` for ASSISTED. Use the latest development CLI for AHSARE. See [the report](../../docs/REQUEST_CHECKS.md) for what each arm measures. Keep weights and the four log files outside version control in a private directory. The trial resumes after the last complete row. Use a fresh directory for a new run.
+
+Both arms use local llama.cpp b6500 with a single slot, CPU only, context 2048, greedy decoding, seed 117 and a limit of 48 generated tokens per call. Prefix caching is disabled in the request. Both use the ChatML envelope in the driver. Set PORT to the loopback server port. Use the following GGUF files from pinned repository revisions.
+
+| Model | Repository | Revision | File | Threads |
+| --- | --- | --- | --- | ---: |
+| Qwen | Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF | ebb2015119c907b064c512bf053e945850b5875f | qwen2.5-coder-0.5b-instruct-q4_k_m.gguf | 2 |
+| SmolLM | bartowski/SmolLM2-135M-Instruct-GGUF | 09816acd5d99df7be770d85ea30822623dab342c | SmolLM2-135M-Instruct-Q4_K_M.gguf | 1 |
+
+Run this block for each model with a different LOG prefix.
+
+```sh
+python3 bench/edit/request_trial.py "$BASE" "$LOG-base.jsonl" base "$PORT"
+python3 bench/edit/request_trial.py "$ASSISTED" "$LOG-assisted.jsonl" assisted "$PORT"
+python3 bench/edit/request_report.py "$LOG-base.jsonl" "$LOG-assisted.jsonl"
+```
+
+The independent checks below require no local model. The last one needs tiktoken with cl100k_base and o200k_base available. Run with assertions enabled.
+
+```sh
+python3 bench/edit/request_edges.py
+python3 bench/edit/request_replay.py "$AHSARE"
+python3 bench/edit/request_transfer.py "$AHSARE"
+python3 bench/edit/request_cost.py "$AHSARE"
+```

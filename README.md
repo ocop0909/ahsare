@@ -55,6 +55,9 @@ Ahsare is also a language of its own, with static checks Python does not have, p
 
 **In development for [0.4.0-alpha.14](docs/releases/0.4.0-alpha.14.md)**
 
+- [Preview a Turkish or English request](docs/REQUESTS.md) with `ahsare agent understand 'reduce shipping (only premium) by 40%'`. A marked threshold can be checked without a model. [24 checks](docs/REQUEST_CHECKS.md) include 120 verified template changes and 30 clarifications. On 12 additional phrasings six needed clarification.
+- In the [paired model experiment](docs/REQUEST_CHECKS.md#measured-results), replacing the four-rule list with the **complete computed suggestion** reduced prompt and reply tokens by 73.4% and 69.7% on those 150 synthetic tasks. Both small models still ignored some correct suggestions. These measurements exclude setup and local tool traffic.
+
 - [Find a target, ask about ambiguity and preview the result](docs/INTENT.md) with `ahsare intent find shipping`, `ahsare intent solve Build 'x=3,7=>false'` and `ahsare intent shadow job.txt Build x=4`. `intent mask` constrains the response vocabulary and `intent pick` checks the resulting edit.
 - [Check a task budget](docs/INTENT.md#paying-for-context-once) and refresh only changed context records with `agent sync`. The native `ahsare tokens o200k_base` counts standard input without Python. [Twenty checks](docs/INTENT_CHECKS.md) include tool traffic measurements. Qwen2.5-Coder-0.5B solved 0/30 maintenance tasks in each of five languages. A follow-up with constrained replies solved 5/30 in Ahsare, 6 in Go and Python and 7 in Rust and TypeScript. This trial showed no overall token advantage for Ahsare.
 - [Compile a threshold goal](docs/GOALS.md) with `ahsare goal @id:SHIP 'total>=300' --strict --tests --diff`. Review caller failures, record decision versions and compare the old and new results. Four native agent commands run without Python.

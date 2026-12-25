@@ -4,6 +4,8 @@ Ahsare can keep decisions between sessions, return a small checked interface, an
 
 [Task budgets, incremental views and feedback](INTENT.md#paying-for-context-once) can share the same project-local store.
 
+[Bilingual requests](REQUESTS.md) use the same local store for business terms, checked threshold previews, handoff and response accounting.
+
 ## Start a session
 
 Inside a project with a `.git` directory, mark functions with a unique `# @id NAME` immediately before the definition. See [project memory](PROJECT_MEMORY.md) for root and scan rules.
