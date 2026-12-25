@@ -97,6 +97,9 @@ pub(crate) const BXOR_FN: &str = "__py_bxor";
 /// `a ^= b`: of two sets, `a` itself changed (CPython's `set_symmetric_difference_update`;
 /// docs/DESIGN_V136.md) and given back; anything else is `a ^ b`.
 pub(crate) const IXOR_FN: &str = "__py_ixor";
+/// `a &= b`: of two sets, `a` itself given the members both have (CPython's
+/// `set_intersection_update`); anything else is `a & b`.
+pub(crate) const IAND_FN: &str = "__py_iand";
 /// `a << n`, `a >> n` on whole numbers.
 pub(crate) const SHL_FN: &str = "__py_shl";
 /// What a generator that never ends was asked for: taken by the generator (`pylib.rs`).
@@ -208,7 +211,7 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         ARGV_FN | NOW_FN | ORDER_FN | GENB_FN => 0,
         ZIPDICT_FN => 2,
         DDICT_FN | DDNEW_FN | APPEND_FN | FILL_FN | IS_FN | BOR_FN | BAND_FN | BXOR_FN
-        | IXOR_FN | SHL_FN | SHR_FN | MARK_FN | WHY_FN | MOD_FN => 2,
+        | IXOR_FN | IAND_FN | SHL_FN | SHR_FN | MARK_FN | WHY_FN | MOD_FN => 2,
         SET_FN | TUPLE_FN | WHAT_FN | SETGENB_FN | DICTOF_FN => 1,
         SETSLICE_FN => 4,
         RX_ESCAPE => 1,
@@ -483,6 +486,17 @@ pub(crate) fn call_with_arity(
                 Ok(held)
             }
             _ => bits(BXOR_FN, &args[0], &args[1]),
+        },
+        IAND_FN => match (&args[0], &args[1]) {
+            (Value::Map(a), Value::Map(b)) if a.is_set() && b.is_set() => {
+                let both = bits(BAND_FN, &args[0], &args[1])?;
+                let mut held = args[0].clone();
+                if let (Value::Map(m), Value::Map(both)) = (&mut held, &both) {
+                    crate::value::to_change(m).take_body(both);
+                }
+                Ok(held)
+            }
+            _ => bits(BAND_FN, &args[0], &args[1]),
         },
         WHY_FN => Ok(crate::why::take(args, logs.len())),
         WHAT_FN => Ok(Value::Str(crate::Text::from(kind_name(&args[0])))),

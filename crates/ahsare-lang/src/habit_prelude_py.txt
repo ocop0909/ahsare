@@ -107,10 +107,22 @@ fn __py_union(a, b):
 fn __py_intersection(a, b):
     if __py_is(a, b):
         return __py_band(a, a)
-    return __py_band(a, __py_set(b))
+    w = __py_what(b)
+    if w == "set" or w == "frozenset":
+        return __py_band(a, b)
+    out = __py_set([])
+    for v in __py_list(b):
+        if v in a:
+            out[v] = true
+    return out
 
 fn __py_difference(a, b):
-    return a - __py_set(b)
+    w = __py_what(b)
+    if w == "set" or w == "frozenset":
+        return a - b
+    out = __py_set(a)
+    out -= __py_set(b)
+    return out
 
 fn __py_symdiff(a, b):
     return __py_bxor(a, __py_set(b))

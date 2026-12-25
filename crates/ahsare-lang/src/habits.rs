@@ -931,10 +931,18 @@ fn bit_assignments(tokens: &[Token], python: bool) -> Option<Vec<Token>> {
                 let bar =
                     matches!(&tokens[at].kind, TokenKind::Ident(w) if w == crate::lexer::BAR_MARK);
                 let caret = matches!(&tokens[at].kind, TokenKind::Ident(w) if w == crate::lexer::CARET_MARK);
-                if python && (bar || caret) {
-                    // `seen |= more` changes the set or the map itself; so does `s ^= t` of
-                    // two sets.
-                    let name = if bar { "__py_ior" } else { "__py_ixor" };
+                let amp =
+                    matches!(&tokens[at].kind, TokenKind::Ident(w) if w == crate::lexer::AMP_MARK);
+                if python && (bar || caret || amp) {
+                    // `seen |= more` changes the set or the map itself; so do `s ^= t` and
+                    // `s &= t` of two sets.
+                    let name = if bar {
+                        "__py_ior"
+                    } else if caret {
+                        "__py_ixor"
+                    } else {
+                        "__py_iand"
+                    };
                     out.push(tok(TokenKind::Ident(name.into()), line));
                     out.push(tok(TokenKind::LParen, line));
                     out.extend_from_slice(target);
