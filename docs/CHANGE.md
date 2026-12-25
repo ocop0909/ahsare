@@ -36,11 +36,28 @@ prove @id:REG same
 - A region joins named fields with commas for logical AND. Omitted fields cover their full domain. Boolean fields take `true` or `false`. Signed 64-bit integers accept a point, `lo..hi`, `..hi` or `lo..`. At least one field is required. `=>false` requires true to become false.
 - `--strict` follows named static callers through local imports transitively. Every unlisted reachable caller must have an unchanged supported return. It rejects modules that fail to load in the admitted project, unsupported reachable bodies and excessive traversal. An explicit `prove` can authorize a different precise transition. Without this flag the proof covers the explicit targets plus separate manifest and case checks.
 
+## Multiple regions, scalar values and simplification
+
+Use a vertical bar between disjoint regions on one line. The proof checks their union and every remaining input. Any intersection is rejected, even when both requested results match. There is a limit of eight regions per target.
+
+```text
+change @id:SHIP premium=true,total=300..349=>true|premium=true,total=700..799=>false
+change @id:FEE total=300..499=>5
+change @id:LABEL total=300..499=>"express"
+simplify @id:REDUNDANT same
+```
+
+For `Int` and `Str` outputs the verifier accepts single returns with constant leaves and conditional expressions over the supported Boolean guards. No calls, contracts or arithmetic are supported in these scalar returns. A scalar change requires the old value to differ everywhere inside each region. It generates an explicit conditional, rechecks its types and compares both trees over the complete partition. A string result is a JSON-quoted label of at most 256 UTF-8 bytes containing letters, digits, dot, underscore or hyphen. Use signed integers representable by the language parser. `before`, `after`, private Boolean cases and `never` remain Boolean-only. A caller that cannot be expanded stops a strict change.
+
+`simplify @id:ID same` recognizes a pure Boolean expression with at most one integer and one flag. It derives contiguous integer intervals, merges equivalent branches and proposes a shorter expression only if the full original return proof succeeds. This can inline a supported helper. Review the diff before applying. Shorter here means fewer source bytes. Token savings depend on the vocabulary.
+
+The [agent client](AGENT.md) can ask for a distinguishing input, preview checked alternatives, emit a grammar or combine two agents’ requests.
+
 ## How a preview is checked
 
 The compiler resolves IDs in the original snapshot, prefers a single verified comparison literal replacement and falls back to adding a typed guard to a single-line `return`. An island of new true inputs uses `(old) or (region)`. A new false region uses `(old) and not (region)`. Terms come from checked parameter names and parsed values. Duplicate fields, invalid intervals and unsupported expressions fail closed. The compiler reparses the combined edits, checks surrounding structure and proves the final returns with the [partition verifier](PRESERVE.md). A batch may fail even when each edit would pass in isolation.
 
-The proof covers pure Boolean return values for the supported combination of typed flags, integer comparisons, logical expressions and expandable calls. It excludes effects, recursion, contracts, arbitrary arithmetic, dynamic dispatch and top-level behavior. Discovery is limited to the admitted project sources. It makes no claim about external consumers. Guard synthesis can grow the expression and eventually exhaust the proof limit. There is no model call or execution of the project during planning.
+The Boolean proof covers pure Boolean return values for the supported combination of typed flags, integer comparisons, logical expressions and expandable calls. It excludes effects, recursion, contracts, arbitrary arithmetic, dynamic dispatch and top-level behavior. Discovery is limited to the admitted project sources. It makes no claim about external consumers. Guard synthesis can grow the expression and eventually exhaust the proof limit. There is no model call or execution of the project during planning.
 
 The CLI checks [project exclusions](NEVER.md) and replays private [regression cases](CALLER_CHECKS.md) on the final candidate. It rejects targets under a nested policy. With `--diff` the preview includes only changed return lines, which can include comments. The default CLI success reply cap is 4096 bytes including the final newline. Set `--bytes N` between 1 and 65536. An over-budget reply prevents saving, applying or forgetting. Diagnostics are separate. Requests are limited to 16384 bytes, 64 statements and 16 changed functions. Strict traversal admits up to 128 functions including the changed roots. Project, expansion and 4096-cell proof limits also apply.
 

@@ -1,11 +1,12 @@
 """Measure exact BPE budgets, reference reuse, metering and project isolation."""
+
 import json
 import os
-from pathlib import Path
 import shlex
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 import tiktoken
 
@@ -17,31 +18,46 @@ def trial(binary, name):
         return len(enc.encode_ordinary(text))
 
     with tempfile.TemporaryDirectory() as work:
-        root = Path(work)/"app"
-        (root/".git").mkdir(parents=True)
-        other = Path(work)/"other"
-        (other/".git").mkdir(parents=True)
-        env = dict(os.environ, AHSARE_MEMORY_DIR=str(Path(work)/"memory"),
-                   AHSARE_UNDO_DIR=str(Path(work)/"undo"))
-        source = ("# @id S\nfn ship(p: Bool, n: Int) -> Bool:\n    return p and n >= 500\n"
-                  "# @id VIP\nfn vip(n: Int) -> Bool:\n    return ship(true,n)\n")
-        source += "".join(f"fn buyer{i}(n: Int) -> Bool:\n    return ship(false,n)\n" for i in range(24))
+        root = Path(work) / "app"
+        (root / ".git").mkdir(parents=True)
+        other = Path(work) / "other"
+        (other / ".git").mkdir(parents=True)
+        env = dict(
+            os.environ,
+            AHSARE_MEMORY_DIR=str(Path(work) / "memory"),
+            AHSARE_UNDO_DIR=str(Path(work) / "undo"),
+        )
+        source = (
+            "# @id S\nfn ship(p: Bool, n: Int) -> Bool:\n    return p and n >= 500\n"
+            "# @id VIP\nfn vip(n: Int) -> Bool:\n    return ship(true,n)\n"
+        )
+        source += "".join(
+            f"fn buyer{i}(n: Int) -> Bool:\n    return ship(false,n)\n" for i in range(24)
+        )
         for folder in [root, other]:
-            (folder/"app.ahs").write_text(source, encoding="utf-8")
-            (folder/"ahsare.never").write_text("never @id:VIP n=..299=>true\n", encoding="utf-8")
+            (folder / "app.ahs").write_text(source, encoding="utf-8")
+            (folder / "ahsare.never").write_text("never @id:VIP n=..299=>true\n", encoding="utf-8")
         sent = received = failures = calls = 0
 
         def call(*args, error=None, cwd=root):
             nonlocal sent, received, failures, calls
             words = ["agent", "--encoding", name, *args]
-            p = subprocess.run([binary, *words], cwd=cwd, env=env, text=True, timeout=60, capture_output=True)
+            p = subprocess.run(
+                [binary, *words],
+                cwd=cwd,
+                env=env,
+                text=True,
+                timeout=60,
+                check=False,
+                capture_output=True,
+            )
             if error:
                 assert p.returncode and error in p.stderr and not p.stdout, p
             else:
                 assert not p.returncode and not p.stderr, p
             if cwd == root and args[0] != "cost":
                 sent += cost(shlex.join(["ahsare", *words]))
-                received += cost(p.stdout+p.stderr)
+                received += cost(p.stdout + p.stderr)
                 calls += 1
                 failures += int(p.returncode != 0)
             return p.stdout if not error else p.stderr
@@ -67,9 +83,24 @@ def trial(binary, name):
         rows = json.loads(call("cost"))
         assert all(r["unit"] == name for r in rows)
         observed = [sum(r[f] for r in rows) for f in ("request", "reply", "failed", "calls")]
-        assert observed == [sent, received, failures, calls], (observed, sent, received, failures, calls)
-        print(name, "full", cost(full), "budgeted", cost(short), "same", cost(repeated),
-              "ledger", *observed)
+        assert observed == [sent, received, failures, calls], (
+            observed,
+            sent,
+            received,
+            failures,
+            calls,
+        )
+        print(
+            name,
+            "full",
+            cost(full),
+            "budgeted",
+            cost(short),
+            "same",
+            cost(repeated),
+            "ledger",
+            *observed,
+        )
 
 
 if __name__ == "__main__":

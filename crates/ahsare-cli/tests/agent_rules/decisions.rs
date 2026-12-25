@@ -19,8 +19,8 @@ fn scalar_regions_match_interpreter_and_restore() {
     // The test driver prints the changed answers. It cannot satisfy strict
     // preservation for unlisted callers. Check that refusal independently.
     s.fail(&["change", "plan.txt", "--strict"], "fees.ahs:main");
-    assert_eq!(s.read("fees.ahs"),source);
-    s.apply(&["change","plan.txt"]);
+    assert_eq!(s.read("fees.ahs"), source);
+    s.apply(&["change", "plan.txt"]);
     assert_eq!(
         s.ok(&args).split_whitespace().collect::<Vec<_>>().join(" "),
         "20 small -7 small -7 small 20 new 20 new 20 new 5 new 5 small 0 large"
@@ -34,7 +34,7 @@ fn scalar_regions_match_interpreter_and_restore() {
 fn scalar_overlaps_unsupported_terms_and_bad_types_fail_closed() {
     let s = Shop::new();
     s.put("fees.ahs", FEES);
-    s.ok(&["change","@id:F","n=300..499=>5","--strict"]);
+    s.ok(&["change", "@id:F", "n=300..499=>5", "--strict"]);
     for (id, spec, code) in [
         ("F", "n=100..200=>5|n=200..300=>8", "E_OVERLAP"),
         ("F", "n=499..501=>0", "E_PRESERVE"),
@@ -217,14 +217,23 @@ fn agent_merge_detects_conflicting_intentions_without_writing() {
 #[test]
 fn metered_queries_are_read_only_and_include_inherited_rules() {
     let s = Shop::new();
-    s.put("vip.ahs", "import \"main\" as r\n# @id V\nfn vip(n: Int) -> Bool:\n    return r.ship(true,n)\n");
+    s.put(
+        "vip.ahs",
+        "import \"main\" as r\n# @id V\nfn vip(n: Int) -> Bool:\n    return r.ship(true,n)\n",
+    );
     s.put("ahsare.never", "never @id:V n=..299=>true\n");
     let text = s.ok(&["agent", "context", "ship", "--encoding", "bytes"]);
-    assert!(text.contains("\"never\"") && text.contains("\"id\":\"V\""), "{text}");
+    assert!(
+        text.contains("\"never\"") && text.contains("\"id\":\"V\""),
+        "{text}"
+    );
     let meter = ["agent", "meter", "--encoding", "bytes", "--"];
     let args = ["context", "@id:S"];
     assert_eq!(s.ok(&[&meter[..], &args].concat()), s.ok(&args));
-    s.fail(&[&meter[..], &["change", "@id:S", "n=1=>true", "--save"]].concat(), "E_READ_ONLY");
+    s.fail(
+        &[&meter[..], &["change", "@id:S", "n=1=>true", "--save"]].concat(),
+        "E_READ_ONLY",
+    );
 }
 
 #[test]
@@ -232,24 +241,64 @@ fn short_keys_bind_the_reviewed_menu_to_current_sources() {
     let s = Shop::new();
     let a = "p=true,n=310..320=>true";
     let b = "p=true,n=330..340=>true";
-    let out = s.ok(&["agent","grammar","@id:S",a,b,"--keys","--encoding","bytes"]);
-    let menu:Value = serde_json::from_str(&out).unwrap();
+    let out = s.ok(&[
+        "agent",
+        "grammar",
+        "@id:S",
+        a,
+        b,
+        "--keys",
+        "--encoding",
+        "bytes",
+    ]);
+    let menu: Value = serde_json::from_str(&out).unwrap();
     let id = menu["ref"].as_str().unwrap();
-    assert_eq!(menu["options"]["A"],a);
-    assert_eq!(menu["grammar"],"root ::= \"A\" | \"B\"");
-    let args = ["agent","select",id,"B","--encoding","bytes"];
+    assert_eq!(menu["options"]["A"], a);
+    assert_eq!(menu["grammar"], "root ::= \"A\" | \"B\"");
+    let args = ["agent", "select", id, "B", "--encoding", "bytes"];
     assert!(s.ok(&args).contains(b));
-    s.fail(&["agent","select",id,"C","--encoding","bytes"],"E_CHOICE");
-    s.put("main.ahs",&s.read("main.ahs").replace("500","501"));
-    s.fail(&args,"E_STALE");
+    s.fail(
+        &["agent", "select", id, "C", "--encoding", "bytes"],
+        "E_CHOICE",
+    );
+    s.put("main.ahs", &s.read("main.ahs").replace("500", "501"));
+    s.fail(&args, "E_STALE");
 }
 
 #[test]
 fn short_diagnostic_keeps_id_and_counterexample_or_expected_type() {
-    let s=Shop::new();
-    s.fail(&["agent","preview","@id:S","p=true,n=300..500=>true","--encoding","bytes"],
-           "E_PRESERVE @id:S p=true,n=500");
-    s.put("fees.ahs",FEES);
-    s.fail(&["agent","preview","@id:F","n=4=>true","--encoding","bytes"],
-           "E_REGION @id:F want=Int");
+    let s = Shop::new();
+    s.fail(
+        &[
+            "agent",
+            "preview",
+            "@id:S",
+            "p=true,n=300..500=>true",
+            "--encoding",
+            "bytes",
+        ],
+        "E_PRESERVE @id:S p=true,n=500",
+    );
+    s.put("fees.ahs", FEES);
+    s.fail(
+        &[
+            "agent",
+            "preview",
+            "@id:F",
+            "n=4=>true",
+            "--encoding",
+            "bytes",
+        ],
+        "E_REGION @id:F want=Int",
+    );
+}
+
+#[test]
+fn region_grammar_keeps_the_goal_and_drops_the_shared_prefix() {
+    let s = Shop::new();
+    let good = "p=true,n=310..320=>true";
+    let args = ["agent", "grammar", "@id:S", good, "n=600=>true", "--regions", "--encoding", "bytes"];
+    let result:Value = serde_json::from_str(&s.ok(&args)).unwrap();
+    assert_eq!(result["enum"],json!([good]));
+    assert_eq!(s.ok(&[&args[..], &["--gbnf"]].concat()),format!("root ::= \"{good}\""));
 }

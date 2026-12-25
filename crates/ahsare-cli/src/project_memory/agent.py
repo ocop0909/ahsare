@@ -1,18 +1,35 @@
 """Optional Python 3.11+ adapter embedded in the CLI. No user source is executed."""
+
 import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shlex
 import sqlite3
 import subprocess
 import sys
+from pathlib import Path
 
 BINARY, STATE, *ARGS = sys.argv[1:]
-MODES = ("dna", "context", "note", "failed", "history", "handoff", "resume", "forget",
-         "cost", "meter", "preview", "repair", "ask", "grammar", "select", "merge")
+MODES = (
+    "dna",
+    "context",
+    "note",
+    "failed",
+    "history",
+    "handoff",
+    "resume",
+    "forget",
+    "cost",
+    "meter",
+    "preview",
+    "repair",
+    "ask",
+    "grammar",
+    "select",
+    "merge",
+)
 parser = argparse.ArgumentParser(prog="ahsare agent", allow_abbrev=False)
 parser.add_argument("mode", choices=MODES)
 parser.add_argument("items", nargs="*")
@@ -22,9 +39,10 @@ parser.add_argument("--known")
 parser.add_argument("--strict", action="store_true")
 parser.add_argument("--gbnf", action="store_true")
 parser.add_argument("--keys", action="store_true")
+parser.add_argument("--regions", action="store_true")
 split = ARGS.index("--") if "--" in ARGS else len(ARGS)
 opt = parser.parse_intermixed_args(ARGS[:split])
-forward = ARGS[split+1:]
+forward = ARGS[split + 1 :]
 mode, items = opt.mode, opt.items
 os.umask(0o077)
 
@@ -68,8 +86,9 @@ def size(text):
 
 
 def tool(*args, stdin=""):
-    p = subprocess.run([BINARY, *args], input=stdin, encoding="utf-8", capture_output=True,
-                       timeout=60, check=False)
+    p = subprocess.run(
+        [BINARY, *args], input=stdin, encoding="utf-8", capture_output=True, timeout=60, check=False
+    )
     if p.returncode:
         raise Refused(p.stderr.strip()[:1024] or "E_TOOL")
     return p.stdout.rstrip("\n")
@@ -98,11 +117,18 @@ def storage():
 def remember_cost(ok, reply):
     unit = encoder.name if encoder else "bytes"
     request = shlex.join(["ahsare", "agent", *ARGS])
-    db.execute("""INSERT INTO traffic VALUES (?,?,?,1,?,?)
+    db.execute(
+        """INSERT INTO traffic VALUES (?,?,?,1,?,?)
                   ON CONFLICT(mode,unit,failed) DO UPDATE SET calls=calls+1,
                   sent=sent+excluded.sent,received=received+excluded.received""",
-               (mode if mode != "meter" or not forward or not ok else "meter/"+forward[0],
-                unit, int(not ok), size(request), size(reply+"\n")))
+        (
+            mode if mode != "meter" or not forward or not ok else "meter/" + forward[0],
+            unit,
+            int(not ok),
+            size(request),
+            size(reply + "\n"),
+        ),
+    )
     db.commit()
 
 
@@ -110,8 +136,12 @@ def accounting():
     require(not items)
     rows = db.execute("""SELECT mode,unit, SUM(calls),SUM(calls*failed),SUM(sent),SUM(received)
                          FROM traffic GROUP BY unit,mode ORDER BY unit,mode""")
-    return dump([dict(zip(("operation", "unit", "calls", "failed", "request", "reply"), row))
-                 for row in rows])
+    return dump(
+        [
+            dict(zip(("operation", "unit", "calls", "failed", "request", "reply"), row))
+            for row in rows
+        ]
+    )
 
 
 def address(name):
@@ -120,14 +150,18 @@ def address(name):
 
 
 def history(target, since=0):
-    return [dict(seq=i, kind=k, text=t, at=r) for i, k, t, r in db.execute(
-        "SELECT seq,kind,content,revision FROM notes WHERE target=? AND seq>? ORDER BY seq DESC",
-        (target, since))]
+    return [
+        {"seq": i, "kind": k, "text": t, "at": r}
+        for i, k, t, r in db.execute(
+            "SELECT seq,kind,content,revision FROM notes WHERE target=? AND seq>? ORDER BY seq DESC",
+            (target, since),
+        )
+    ]
 
 
 def snapshot():
-    data = {"module:"+p: m["hash"] for p, m in dna["modules"].items()}
-    data.update({"id:"+i: dump(loc) for i, loc in dna["ids"].items()})
+    data = {"module:" + p: m["hash"] for p, m in dna["modules"].items()}
+    data.update({"id:" + i: dump(loc) for i, loc in dna["ids"].items()})
     data["rules"] = key(dump(dna["rules"]))
     return data
 
@@ -137,17 +171,22 @@ def session():
     label = items[0]
     if mode == "handoff":
         require(len(items) == 2 and 0 < len(items[1]) <= 2048)
-        db.execute("""INSERT OR REPLACE INTO saves VALUES(?,?,?,
+        db.execute(
+            """INSERT OR REPLACE INTO saves VALUES(?,?,?,
                       (SELECT COALESCE(max(seq),0) FROM notes))""",
-                   (label, items[1], dump(snapshot())))
-        return "saved "+label+" "+dna["revision"]
+            (label, items[1], dump(snapshot())),
+        )
+        return "saved " + label + " " + dna["revision"]
     require(len(items) == 1)
     row = db.execute("SELECT summary,snapshot,seq FROM saves WHERE label=?", (label,)).fetchone()
     require(row, "E_HANDOFF")
     summary, old, seq = row
     old, now = json.loads(old), snapshot()
-    delta = {k: ("removed" if k not in now else "added" if k not in old else "changed")
-             for k in old.keys() | now.keys() if old.get(k) != now.get(k)}
+    delta = {
+        k: ("removed" if k not in now else "added" if k not in old else "changed")
+        for k in old.keys() | now.keys()
+        if old.get(k) != now.get(k)
+    }
     changed = {k[7:] for k in delta if k.startswith("module:")}
     affected = {loc for loc in nodes if loc[0] in changed}
     pending = list(affected)
@@ -156,11 +195,21 @@ def session():
             if caller not in affected:
                 affected.add(caller)
                 pending.append(caller)
-    notes = [dict(target=t, kind=k, text=c) for t, k, c in db.execute(
-        "SELECT target,kind,content FROM notes WHERE seq>? ORDER BY seq", (seq,))]
-    return dump(dict(next=summary, delta=delta, notes=notes, review=sorted(
-        names.get(loc, list(loc)) for loc in affected if loc in names),
-        unchecked=[p for p, m in dna["modules"].items() if "unchecked" in m]))
+    notes = [
+        {"target": t, "kind": k, "text": c}
+        for t, k, c in db.execute(
+            "SELECT target,kind,content FROM notes WHERE seq>? ORDER BY seq", (seq,)
+        )
+    ]
+    return dump(
+        {
+            "next": summary,
+            "delta": delta,
+            "notes": notes,
+            "review": sorted(names.get(loc, list(loc)) for loc in affected if loc in names),
+            "unchecked": [p for p, m in dna["modules"].items() if "unchecked" in m],
+        }
+    )
 
 
 def context():
@@ -169,19 +218,25 @@ def context():
     if items[0].startswith("@id:"):
         first = address(items[0])
     else:
+
         def score(loc):
             name = loc[1].casefold()
-            return sum(5 if w == name else 3 if w in name else 1 if w in loc[0].casefold()
-                       else 0 for w in words)
+            return sum(
+                5 if w == name else 3 if w in name else 1 if w in loc[0].casefold() else 0
+                for w in words
+            )
+
         require(nodes, "E_NAME")
         ranked = sorted(nodes, key=lambda x: (-score(x), x))
         require(score(ranked[0]), "E_NAME")
         tied = [loc for loc in ranked if score(loc) == score(ranked[0])]
-        require(len(tied) == 1, "E_AMBIGUOUS "+dump([names.get(x, x) for x in tied[:8]]))
+        require(len(tied) == 1, "E_AMBIGUOUS " + dump([names.get(x, x) for x in tied[:8]]))
         first = ranked[0]
     target = names.get(first)
+
     def line(loc):
-        return dump({"id":names.get(loc), "path":loc[0], "interface":nodes[loc]["signature"]})
+        return dump({"id": names.get(loc), "path": loc[0], "interface": nodes[loc]["signature"]})
+
     mandatory = [line(first)]
     protected = {first}
     frontier = [first]
@@ -193,37 +248,46 @@ def context():
     for rule in dna["rules"]:
         owner = dna["ids"].get(rule["id"])
         if owner is None or tuple(owner) in protected:
-            mandatory.append(dump({"never":rule}))
+            mandatory.append(dump({"never": rule}))
     optional = [dump(n) for n in history(target)] if target else []
+
     # Keep direct dependencies before callers. Nearby keyword hits break ties.
     def priority(loc):
         return (-sum(w in loc[1].casefold() for w in words), loc)
-    for relation, linked in (("calls", [tuple(x) for x in nodes[first]["calls"]]),
-                             ("caller", incoming.get(first, []))):
+
+    for relation, linked in (
+        ("calls", [tuple(x) for x in nodes[first]["calls"]]),
+        ("caller", incoming.get(first, [])),
+    ):
         for loc in sorted(set(linked), key=priority):
             if loc in nodes:
-                optional.append(relation+" "+line(loc))
+                optional.append(relation + " " + line(loc))
             else:
-                mandatory.append("unchecked "+dump(loc))
+                mandatory.append("unchecked " + dump(loc))
     # Bind the reference to the complete records, project revision and budget.
-    ref = key(dump([dna["revision"], mandatory, optional, opt.tokens,
-                    encoder.name if encoder else "bytes"]))
+    ref = key(
+        dump(
+            [dna["revision"], mandatory, optional, opt.tokens, encoder.name if encoder else "bytes"]
+        )
+    )
     if opt.known == ref:
-        return "same "+ref
+        return "same " + ref
+
     def render(count):
-        head = f"ref={ref} omitted={len(optional)-count}"
+        head = f"ref={ref} omitted={len(optional) - count}"
         return "\n".join([head, *mandatory, *optional[:count]])
+
     if opt.tokens is None:
         return render(len(optional))
     # Check the final joined text, since BPE lengths need not be additive.
     best = None
-    for i in range(len(optional)+1):
+    for i in range(len(optional) + 1):
         text = render(i)
-        if size(text+"\n") <= opt.tokens:
+        if size(text + "\n") <= opt.tokens:
             best = text
         elif i or len(optional) > 1:
             break
-    require(best is not None, f"E_BUDGET need={size(render(0)+chr(10))}")
+    require(best is not None, f"E_BUDGET need={size(render(0) + chr(10))}")
     return best
 
 
@@ -243,11 +307,16 @@ def short_failure(exc):
 def candidate(target, spec):
     require(not re.search(r"\s", spec))
     if mode == "preview":
-        require(not any(n["kind"] == "failed" and n["text"] == spec and n["at"] == dna["revision"]
-                        for n in history(target)), "E_REPEATED "+target)
+        require(
+            not any(
+                n["kind"] == "failed" and n["text"] == spec and n["at"] == dna["revision"]
+                for n in history(target)
+            ),
+            "E_REPEATED " + target,
+        )
     request = f"change {target} {spec}"
     result = preview(request)
-    return {"request":request, "revision":result["revision"], "proved":result["proofs"]}
+    return {"request": request, "revision": result["revision"], "proved": result["proofs"]}
 
 
 def repairs(target, spec, error):
@@ -255,12 +324,12 @@ def repairs(target, spec, error):
     # surviving option against the whole project. Never silently change intent.
     options = set()
     for match in re.finditer(r"(?:^|,)(\w+)=(-?\d+)\.\.(-?\d+)(?=,|=>)", spec):
-        name, first, last = match.groups()
+        _name, first, last = match.groups()
         lo, hi = int(first), int(last)
         if lo >= hi:
             continue
-        for a,b in [(lo+1,hi),(lo,hi-1)]:
-            alt = spec[:match.start(2)]+f"{a}..{b}"+spec[match.end(3):]
+        for a, b in [(lo + 1, hi), (lo, hi - 1)]:
+            alt = spec[: match.start(2)] + f"{a}..{b}" + spec[match.end(3) :]
             options.add(alt)
         if len(options) >= 8:
             break
@@ -271,7 +340,7 @@ def repairs(target, spec, error):
         except Refused:
             pass
     require(valid, error)
-    return dump({"rejected":error, "review":valid})
+    return dump({"rejected": error, "review": valid})
 
 
 def plans():
@@ -305,16 +374,28 @@ def plans():
     if opt.keys:
         require(not opt.gbnf)
         letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"
-        options = {letters[i]:cmd.split(" ", 2)[2] for i,cmd in enumerate(accepted)}
-        payload = dump(dict(options=options, target=target, strict=opt.strict, at=dna["revision"]))
+        options = {letters[i]: cmd.split(" ", 2)[2] for i, cmd in enumerate(accepted)}
+        payload = dump(
+            {"options": options, "target": target, "strict": opt.strict, "at": dna["revision"]}
+        )
         ref = key(payload)
-        db.execute("INSERT OR REPLACE INTO menus VALUES(?,?)", (ref,payload))
-        db.execute("DELETE FROM menus WHERE rowid NOT IN (SELECT rowid FROM menus ORDER BY rowid DESC LIMIT 32)")
-        return dump(dict(options=options, target=target, ref=ref,
-                         grammar="root ::= "+" | ".join(dump(k) for k in options)))
+        db.execute("INSERT OR REPLACE INTO menus VALUES(?,?)", (ref, payload))
+        db.execute(
+            "DELETE FROM menus WHERE rowid NOT IN (SELECT rowid FROM menus ORDER BY rowid DESC LIMIT 32)"
+        )
+        return dump(
+            {
+                "options": options,
+                "target": target,
+                "ref": ref,
+                "grammar": "root ::= " + " | ".join(dump(k) for k in options),
+            }
+        )
+    if opt.regions:
+        accepted = [cmd.split(" ", 2)[2] for cmd in accepted]
     if opt.gbnf:
-        return "root ::= "+" | ".join(json.dumps(s, ensure_ascii=False) for s in accepted)
-    return dump({"type":"string","enum":accepted})
+        return "root ::= " + " | ".join(json.dumps(s, ensure_ascii=False) for s in accepted)
+    return dump({"type": "string", "enum": accepted})
 
 
 def merge():
@@ -329,7 +410,7 @@ def merge():
         try:
             preview(text)
         except Refused as exc:
-            raise Refused("E_PART "+short_failure(exc)) from exc
+            raise Refused("E_PART " + short_failure(exc)) from exc
         for row in text.splitlines():
             if not row.strip() or row.lstrip().startswith("#"):
                 continue
@@ -338,24 +419,25 @@ def merge():
                 groups.setdefault(target, []).append(spec)
             elif row not in extras:
                 extras.append(row)
-    combined = "\n".join([f"change {t} {'|'.join(parts)}" for t, parts in groups.items()]+extras)
+    combined = "\n".join([f"change {t} {'|'.join(parts)}" for t, parts in groups.items()] + extras)
     try:
         result = preview(combined)
     except Refused as exc:
-        raise Refused("E_CONFLICT "+short_failure(exc)) from exc
-    return dump(dict(request=combined, revision=result["revision"], proved=result["proofs"]))
+        raise Refused("E_CONFLICT " + short_failure(exc)) from exc
+    return dump({"request": combined, "revision": result["revision"], "proved": result["proofs"]})
 
 
 def ask():
     """Find a concrete disagreement between two verified changes."""
     import itertools
+
     require(len(items) == 3)
     target, left, right = items
     loc = address(target)
     signature = nodes[loc]["signature"].split("(", 1)[1].split(")", 1)[0]
     params = [field.split(":", 1) for field in signature.split(",") if field]
     require(all(len(p) == 2 and p[1] in ("Bool", "Int") for p in params), "E_SIGNATURE")
-    cuts = {name: {False,True} if ty == "Bool" else {-(2**63), 0} for name, ty in params}
+    cuts = {name: {False, True} if ty == "Bool" else {-(2**63), 0} for name, ty in params}
 
     def parse(spec):
         candidate(target, spec)
@@ -369,16 +451,22 @@ def ask():
                     lo = hi = value == "true"
                 elif ".." in value:
                     a, b = value.split("..")
-                    lo, hi = int(a or -(2**63)), int(b or 2**63-1)
+                    lo, hi = int(a or -(2**63)), int(b or 2**63 - 1)
                 else:
                     lo = hi = int(value)
                 if type(lo) is int:
                     cuts[name].add(lo)
-                    if hi < 2**63-1:
-                        cuts[name].add(hi+1)
+                    if hi < 2**63 - 1:
+                        cuts[name].add(hi + 1)
                 limits[name] = (lo, hi)
-            regions.append((limits, json.loads(result) if result.startswith('"') else (
-                json.loads(result) if result in ("true", "false") else int(result))))
+            regions.append(
+                (
+                    limits,
+                    json.loads(result)
+                    if result.startswith('"')
+                    else (json.loads(result) if result in ("true", "false") else int(result)),
+                )
+            )
         return regions
 
     def outcome(regions, point):
@@ -388,12 +476,14 @@ def ask():
         return ("keep", None)
 
     a, b = parse(left), parse(right)
-    for i, values in enumerate(itertools.product(*(sorted(v, key=lambda x:(abs(x), x)) for v in cuts.values()))):
+    for i, values in enumerate(
+        itertools.product(*(sorted(v, key=lambda x: (abs(x), x)) for v in cuts.values()))
+    ):
         require(i < 4096, "E_LIMIT")
         point = dict(zip(cuts, values))
         x, y = outcome(a, point), outcome(b, point)
         if x != y:
-            return dump({"ask":point, "left":x, "right":y})
+            return dump({"ask": point, "left": x, "right": y})
     return "same"
 
 
@@ -401,13 +491,23 @@ def execute():
     global dna, nodes, names, incoming
     require(not forward or mode == "meter")
     require(not opt.keys or mode == "grammar")
+    require(not opt.regions or (mode == "grammar" and not opt.keys))
     require(opt.tokens is None or 1 <= opt.tokens <= 65536, "E_BUDGET")
     if mode == "meter":
         require(not opt.strict and not opt.gbnf and opt.known is None)
-        require(not items and forward and forward[0] in
-                ("context", "look", "never", "choices", "compare", "delta", "fill", "change"))
-        require(not any(word in forward for word in
-                    ("--apply", "--remember", "--save", "--forget", "--show", "-")), "E_READ_ONLY")
+        require(
+            not items
+            and forward
+            and forward[0]
+            in ("context", "look", "never", "choices", "compare", "delta", "fill", "change")
+        )
+        require(
+            not any(
+                word in forward
+                for word in ("--apply", "--remember", "--save", "--forget", "--show", "-")
+            ),
+            "E_READ_ONLY",
+        )
         return tool(*forward)
     require(not opt.gbnf or mode == "grammar")
     require(opt.known is None or mode == "context")
@@ -418,10 +518,10 @@ def execute():
         require(len(items) == 1 and items[0].isdecimal())
         count = db.execute("DELETE FROM notes WHERE seq=?", (int(items[0]),)).rowcount
         require(count, "E_NOTE")
-        return "forgot "+items[0]
+        return "forgot " + items[0]
     dna = json.loads(tool("memory", "dna"))
-    nodes = {(n["path"], n["name"]):n for n in dna["nodes"]}
-    names = {tuple(loc):"@id:"+i for i, loc in dna["ids"].items()}
+    nodes = {(n["path"], n["name"]): n for n in dna["nodes"]}
+    names = {tuple(loc): "@id:" + i for i, loc in dna["ids"].items()}
     incoming = {}
     for loc, node in nodes.items():
         for dest in node["calls"]:
@@ -440,15 +540,17 @@ def execute():
         if mode == "history":
             return dump(history(target))
         require(0 < len(items[1]) <= 2048)
-        row = db.execute("INSERT OR IGNORE INTO notes(target,kind,content,revision) VALUES(?,?,?,?)",
-                         (target,mode,items[1],dna["revision"]))
+        row = db.execute(
+            "INSERT OR IGNORE INTO notes(target,kind,content,revision) VALUES(?,?,?,?)",
+            (target, mode, items[1], dna["revision"]),
+        )
         require(row.rowcount, "E_DUPLICATE")
-        return "recorded "+str(row.lastrowid)
+        return "recorded " + str(row.lastrowid)
     if mode == "select":
-        require(len(items)==2)
+        require(len(items) == 2)
         ref, choice = items
         row = db.execute("SELECT payload FROM menus WHERE ref=?", (ref,)).fetchone()
-        require(row and key(row[0])==ref, "E_MENU")
+        require(row and key(row[0]) == ref, "E_MENU")
         menu = json.loads(row[0])
         require(menu["at"] == dna["revision"], "E_STALE")
         require(choice in menu["options"], "E_CHOICE")
@@ -468,15 +570,15 @@ try:
     try:
         answer = execute()
         if opt.tokens is not None:
-            need = size(answer+"\n")
+            need = size(answer + "\n")
             require(need <= opt.tokens, f"E_BUDGET need={need}")
         if mode != "cost":
             remember_cost(True, answer)
         print(answer)
     except (Refused, OSError, ValueError, OverflowError, subprocess.TimeoutExpired) as exc:
         db.rollback()
-        reason = short_failure(exc) if isinstance(exc, Refused) else "E_INPUT "+type(exc).__name__
+        reason = short_failure(exc) if isinstance(exc, Refused) else "E_INPUT " + type(exc).__name__
         remember_cost(False, reason)
         sys.exit(reason)
 except (Refused, sqlite3.Error, OSError) as exc:
-    sys.exit(str(exc) if isinstance(exc, Refused) else "E_MEMORY "+type(exc).__name__)
+    sys.exit(str(exc) if isinstance(exc, Refused) else "E_MEMORY " + type(exc).__name__)

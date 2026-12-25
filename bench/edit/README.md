@@ -51,3 +51,24 @@ python3 bench/edit/never.py /path/to/ahsare
 ```
 
 The matrix compares probes with Python Boolean and integer operators. The transfer fixture uses `tiktoken` to count complete command and reply strings. Both use temporary projects and keep policy files separate from the caller's repository. See [the workflow and its limits](../../docs/NEVER.md).
+
+## Local decision trial
+
+The [agent check record](../../docs/AGENT_CHECKS.md) describes the 30 synthetic tasks and results. Use Python 3.11+, a portable GitHub build of Ahsare, tiktoken for the context check and a local llama.cpp server. The measured server used build 6500, a single CPU thread and `Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF` at revision `ebb2015119c907b064c512bf053e945850b5875f`. The file was `qwen2.5-coder-0.5b-instruct-q4_k_m.gguf` with SHA-256 `1d9614638d18024d0fbb36575a15f1302a3adf044df10345688ec4f6e1c4ff32`.
+
+```sh
+llama-server -m /path/to/coder.gguf -ngl 0 -c 2048 -t 1 -tb 1 --threads-http 1 -np 1 --host 127.0.0.1 --port 19473
+```
+
+From the repository root in another terminal, with the binary path assigned to `A`, use a fresh directory for model replies.
+
+```sh
+work=$(mktemp -d)
+python3 bench/edit/agent_context.py "$A"
+python3 bench/edit/agent_trial.py "$A" "$work/paired.jsonl"
+python3 bench/edit/agent_trial.py "$A" "$work/keys.jsonl" --keys
+python3 bench/edit/agent_trial.py "$A" "$work/regions.jsonl" --regions
+python3 bench/edit/agent_replay.py "$A" "$work/paired.jsonl" "$work/keys.jsonl" "$work/regions.jsonl"
+```
+
+The trial records raw model outputs under the selected work directory. Keep them out of source control. Replay revalidates the options and all answer classifications against the supplied CLI. It sums the original token measurements without calling the model again.

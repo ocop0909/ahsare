@@ -55,6 +55,8 @@ Ahsare is also a language of its own, with static checks Python does not have, p
 
 **In development for [0.4.0-alpha.14](docs/releases/0.4.0-alpha.14.md)**
 
+- [Test results on 30 synthetic choices](docs/AGENT_CHECKS.md#model-experiment) with a 0.5B model gave 27 correct and 4781 tokens for full commands. Adding a grammar gave 27 and 4785. An exploratory region-only prompt gave 28 and 3878. One-letter choices fell to 11 and 6307. These counts include retries.
+- [Work across sessions](docs/AGENT.md) with `ahsare memory dna`, `ahsare agent handoff` and `ahsare agent resume`. Ask for a ranked interface with `ahsare agent context @id:SHIP --tokens 180`. The optional agent client requires Python 3.11+ and exact token budgets use tiktoken. [Checks and model measurements](docs/AGENT_CHECKS.md) separate tool traffic from model usage.
 - [Describe the return change](docs/CHANGE.md) with `ahsare change @id:SHIP 'premium=true,total=300..499=>true' --diff --save`. Inspect the proposed line, then use `ahsare change --apply REV`. The compiler verifies the exact difference for supported Boolean functions. [Checks and tool token counts](docs/CHANGE_CHECKS.md) cover single and multi-file edits.
 - Leave a [project baseline](docs/PROJECT_MEMORY.md) with `ahsare memory save`. In the next session, `ahsare memory` shows changes and Ahsare callers across local imports. Mark a function with `# @id F82` and use `ahsare memory impact @id:F82` even after a rename.
 - Declare [forbidden outcomes](docs/NEVER.md) in `ahsare.never`, audit with `ahsare never check` and ask `never gaps @id:SHIP` for missing decisions. [Fill a draft](docs/FILL.md) with a unique rule or use `ahsare fill @id:NEW --from @id:OLD` to preview a proven equivalent expression.
