@@ -125,3 +125,9 @@ Two walks written the way Python programmers write them (docs/DESIGN_V158.md):
 
 `gen_take.py` (docs/DESIGN_V165.md): `take(primes(), 3000)` with `primes` a `while True:`
 generator and `take` a function that walks its parameter with `for` and `break`.
+
+## Classes that take operators
+
+`ops_beside.py` (docs/DESIGN_V169.md): a class with `__add__` beside a loop of a million
+sums of plain numbers. `vec_ops.py`: 200 bodies moved 500 times by vectors with `__add__`
+and `__mul__`.

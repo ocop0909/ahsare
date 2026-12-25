@@ -1397,6 +1397,7 @@ impl<'a> Cg<'a> {
                 read(hit, b);
             }
             Op::Call { base, dst, .. }
+            | Op::OCall { base, dst, .. }
             | Op::CallVal { base, dst, .. }
             | Op::CallB { base, dst, .. } => {
                 *calls = true;
@@ -2758,6 +2759,10 @@ impl<'a> Cg<'a> {
                 }
             }
             Op::Bin { op, dst, a, b } => self.bin(st, op, dst as usize, a, b),
+            // Two numbers as `Bin` does; anything else is the call, in the instruction list.
+            Op::OCall { op, base, dst, .. } => {
+                self.bin(st, op, dst as usize, Src::temp(base), Src::temp(base + 1))
+            }
             Op::BinK { op, dst, a, b, .. } => self.bin(st, op, dst as usize, a, b),
             Op::ModK { dst, a, k } => {
                 let Read::Val(Ty::I, va) = self.read(st, a, 0) else {
