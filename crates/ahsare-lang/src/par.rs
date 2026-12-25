@@ -1757,6 +1757,7 @@ pub(crate) fn aot_rewrite(program: &Program) -> AotRewrite {
         calls: loops.calls,
         values: loops.values,
         over: loops.over,
+        in_place: loops.in_place,
     }
 }
 
@@ -1777,6 +1778,9 @@ pub(crate) struct AotRewrite {
     pub(crate) values: HashMap<String, ValuesFrom>,
     /// The `__par_loop_N` of a loop over the places of a sequence, and its name.
     pub(crate) over: HashMap<String, String>,
+    /// The `__par_loop_N` whose body changes values in place: their threads read only
+    /// plain values (docs/DESIGN_V157.md).
+    pub(crate) in_place: HashSet<String>,
 }
 
 /// The loops `aot_rewrite` took and the functions it made for them.
@@ -1787,6 +1791,7 @@ struct AotLoops {
     calls: HashMap<String, Expr>,
     values: HashMap<String, ValuesFrom>,
     over: HashMap<String, String>,
+    in_place: HashSet<String>,
     count: usize,
 }
 
@@ -1863,6 +1868,9 @@ fn aot_loops(body: &mut [Stmt], effects: &Effects<'_>, loops: &mut AotLoops) {
                 }
                 if let Some(seq) = &fit.over {
                     loops.over.insert(name.clone(), seq.clone());
+                }
+                if fit.in_place {
+                    loops.in_place.insert(name.clone());
                 }
                 loops.made.push(element_function(
                     name.clone(),

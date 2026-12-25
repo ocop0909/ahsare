@@ -12095,6 +12095,12 @@ static inline __attribute__((unused)) int ahs_par_same(AV a, AV b) {
     default: return 0;
     }
 }
+/* The same where records may be elements and nothing changes one in place: a record is the
+   same element while it is the same record (DESIGN_V157). */
+static inline __attribute__((unused)) int ahs_par_same_deep(AV a, AV b) {
+    if (a.tag == AT_MODEL && b.tag == AT_MODEL) return a.u.d == b.u.d;
+    return ahs_par_same(a, b);
+}
 /* The same for a pair, part by part (strings by content: the copy is not the object). */
 static inline __attribute__((unused)) int ahs_par_same_pair(AV a, AV b) {
     size_t k;
@@ -12109,6 +12115,26 @@ static inline __attribute__((unused)) int ahs_par_same_pair(AV a, AV b) {
     }
     return 1;
 }
+/* Whether threads may read `v` and all it holds: plain values, and records whose fields are
+   plain values or such records, `depth` levels down. Only where nothing changes a record in
+   place between the work ahead and its use (DESIGN_V157). */
+AHS_FN int ahs_par_ready_deep(AV v, int depth) {
+    size_t k;
+    if (ahs_par_ready(v)) return 1;
+    if (v.tag != AT_MODEL || depth <= 0) return 0;
+    for (k = 0; k < v.u.d->n; k++)
+        if (!ahs_par_ready_deep(v.u.d->vals[k], depth - 1)) return 0;
+    return 1;
+}
+
+AHS_FN int ahs_par_ready_items_deep(AV l) {
+    size_t k;
+    if (ahs_par_threads() < 2) return 0;
+    for (k = 0; k < l.u.l->len; k++)
+        if (!ahs_par_ready_deep(l.u.l->items[k], 3)) return 0;
+    return 1;
+}
+
 /* How far a loop over the places of a list may work ahead from `from`: to the list's end and
    to the first element a thread may not read, both as they are at this refill, since the
    body may change the list (DESIGN_V156). */
