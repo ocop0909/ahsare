@@ -1702,7 +1702,7 @@ impl AhsareInterpreter {
         // from (`[values, elements]`, for `__par_ok`), or 2 for that over the second of each
         // pair the loop walks (docs/DESIGN_V129.md), 3 over the pairs whole
         // (docs/DESIGN_V133.md), 4 over the values of a map walked by its keys
-        // (docs/DESIGN_V141.md).
+        // (docs/DESIGN_V143.md).
         let (items, item, cond, caps, plain, from, mode) = match args {
             [items, item, cond, caps, plain, from] => (items, item, cond, caps, plain, from, 0),
             [items, item, cond, caps, plain, from, mode] => {
@@ -1743,7 +1743,7 @@ impl AhsareInterpreter {
         let Ok(from) = usize::try_from(*from) else {
             return none();
         };
-        // A map walked by its keys (mode 4, docs/DESIGN_V141.md): the part is the values at
+        // A map walked by its keys (mode 4, docs/DESIGN_V143.md): the part is the values at
         // those places in the map's order. A value is taken only while the loop's value is
         // the one it was worked out from, so a map the body changes stays right.
         let n = match (items, mode) {

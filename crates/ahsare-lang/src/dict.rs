@@ -102,7 +102,7 @@ pub struct Dict {
     finger: usize,
     /// CPython's table of this set of whole numbers, kept once a set operation needed it
     /// and changed in place as members come and go (docs/DESIGN_V139.md).
-    tab: Option<Box<SetTab>>,
+    tab: OnceLock<Box<SetTab>>,
 }
 
 /// CPython's hash table of a set of whole numbers: the entry at each place ([`TAB_EMPTY`]
@@ -920,7 +920,7 @@ impl Dict {
 
     /// [`Dict::push_new`], with the key's hash when it is known.
     fn push_new_hashed(&mut self, key: Text, value: Value, known: Option<u64>) {
-        if self.tab.is_some() {
+        if self.tab.get().is_some() {
             self.push_new_tabbed(key, value, known);
             return;
         }
@@ -937,7 +937,7 @@ impl Dict {
         if let Some(mut tab) = tab {
             if self.tab_add(&mut tab, at) {
                 tab.stamp = self.stamp();
-                self.tab = Some(tab);
+                self.tab = OnceLock::from(tab);
             }
         }
     }
@@ -1028,6 +1028,22 @@ impl Dict {
         Some(key)
     }
 
+    /// The first key walked: for a set whose table is kept, the first taken place of it,
+    /// with no walk made (docs/DESIGN_V141.md).
+    pub(crate) fn first_walked(&self) -> Option<&Text> {
+        let n = self.entries.len();
+        if self.is_set() && self.tab.get().is_none() {
+            if let Some(tab) = self.tab_made() {
+                let _ = self.tab.set(Box::new(tab));
+            }
+        }
+        if let Some(tab) = self.tab.get().filter(|t| t.stamp == self.stamp()) {
+            let at = tab.table.iter().find(|e| (**e as usize) < n)?;
+            return Some(&self.entries[*at as usize].0);
+        }
+        self.keys().next()
+    }
+
     /// [`Dict::remove`] of the key of the whole number `n`, found by its number.
     pub(crate) fn remove_int(&mut self, n: i64) -> Option<Value> {
         let at = self.find_int(n)?;
@@ -1052,7 +1068,7 @@ impl Dict {
 
     /// Takes out entry `at`; its value.
     fn remove_at(&mut self, at: usize) -> Value {
-        if self.tab.is_some() {
+        if self.tab.get().is_some() {
             return self.remove_tabbed(at);
         }
         self.remove_entry(at)
@@ -1068,7 +1084,7 @@ impl Dict {
         if let Some(mut tab) = tab {
             tab.remove(at, last);
             tab.stamp = self.stamp();
-            self.tab = Some(tab);
+            self.tab = OnceLock::from(tab);
         }
         value
     }
@@ -1100,38 +1116,45 @@ impl Dict {
     /// what the set went through when none is kept. `None` for a member of another kind.
     fn tab_mut(&mut self) -> Option<&mut SetTab> {
         let stamp = self.stamp();
-        if !self.tab.as_ref().is_some_and(|t| t.stamp == stamp) {
-            self.tab = None;
-            if self
-                .entries
-                .first()
-                .is_some_and(|(k, _)| !int_shaped(k.as_str()))
-            {
-                return None;
-            }
-            let mut table = self.set_table_worked()?;
-            let n = self.entries.len();
-            let mut place = vec![0u32; n];
-            let mut fill = 0;
-            for (k, e) in table.iter_mut().enumerate() {
-                if *e == u32::MAX {
-                    continue;
-                }
-                fill += 1;
-                if (*e as usize) < n {
-                    place[*e as usize] = k as u32;
-                } else {
-                    *e = TAB_DUMMY;
-                }
-            }
-            self.tab = Some(Box::new(SetTab {
-                table,
-                place,
-                fill,
-                stamp,
-            }));
+        if !self.tab.get().is_some_and(|t| t.stamp == stamp) {
+            self.tab.take();
+            let tab = self.tab_made()?;
+            self.tab = OnceLock::from(Box::new(tab));
         }
-        self.tab.as_deref_mut()
+        self.tab.get_mut().map(|t| &mut **t)
+    }
+
+    /// CPython's table of this set of whole numbers as it stands, worked out from what the
+    /// set went through. `None` for a member of another kind.
+    fn tab_made(&self) -> Option<SetTab> {
+        if self
+            .entries
+            .first()
+            .is_some_and(|(k, _)| !int_shaped(k.as_str()))
+        {
+            return None;
+        }
+        let mut table = self.set_table_worked()?;
+        let n = self.entries.len();
+        let mut place = vec![0u32; n];
+        let mut fill = 0;
+        for (k, e) in table.iter_mut().enumerate() {
+            if *e == u32::MAX {
+                continue;
+            }
+            fill += 1;
+            if (*e as usize) < n {
+                place[*e as usize] = k as u32;
+            } else {
+                *e = TAB_DUMMY;
+            }
+        }
+        Some(SetTab {
+            table,
+            place,
+            fill,
+            stamp: self.stamp(),
+        })
     }
 
     fn remove_entry(&mut self, at: usize) -> Value {
@@ -1309,7 +1332,7 @@ impl Dict {
         keys: impl Iterator<Item = (&'a Text, u64)>,
         value: Value,
     ) {
-        if self.tab.is_none() {
+        if self.tab.get().is_none() {
             self.extend_absent_plain(keys, value);
             return;
         }
@@ -1323,7 +1346,7 @@ impl Dict {
                 }
             }
             tab.stamp = self.stamp();
-            self.tab = Some(tab);
+            self.tab = OnceLock::from(tab);
         }
     }
 
@@ -1392,6 +1415,8 @@ impl Dict {
     /// Whole numbers, no two the same, as keys of a map with no entries yet, every one with
     /// `value`: in one pass, the table built once at the end.
     pub(crate) fn extend_new_ints(&mut self, ns: &[i64], value: Value) {
+        // Not kept through a change in one pass: made again when it is next needed.
+        self.tab.take();
         if !self.entries.is_empty() || self.tracked {
             ns.iter().for_each(|n| self.put_int(*n, value.clone()));
             return;
@@ -1469,7 +1494,7 @@ impl Dict {
     /// at each place, `u32::MAX` where it is empty, and more than the number of entries
     /// where a member was taken out. `None` for a member of another kind.
     fn set_table(&self) -> Option<Vec<u32>> {
-        match self.tab.as_ref().filter(|t| t.stamp == self.stamp()) {
+        match self.tab.get().filter(|t| t.stamp == self.stamp()) {
             Some(tab) => Some(tab.table.clone()),
             None => self.set_table_worked(),
         }
@@ -1735,7 +1760,7 @@ impl Dict {
     fn sort_entries(&mut self) {
         self.track();
         // Entries get new numbers: what was kept by number is made again.
-        self.tab = None;
+        self.tab.take();
         self.walk.take();
         let mut both: Vec<((Text, Value), u64)> = std::mem::take(&mut self.entries)
             .into_iter()
@@ -1755,7 +1780,7 @@ impl Dict {
     fn seq_entries(&mut self) {
         self.track();
         // Entries get new numbers: what was kept by number is made again.
-        self.tab = None;
+        self.tab.take();
         self.walk.take();
         let mut both: Vec<((Text, Value), u64)> = std::mem::take(&mut self.entries)
             .into_iter()

@@ -893,6 +893,8 @@ AHS_FN AV ahs_f___py_mod(AV a, AV b) {
 AHS_FN AV ahs_f___py_bxor(AV a, AV b) { return ahs_py_bits('^', a, b); }
 AHS_FN AV ahs_f___py_ixor(AV a, AV b) { return ahs_py_bits('^', a, b); }
 AHS_FN AV ahs_f___py_iand(AV a, AV b) { return ahs_py_bits('&', a, b); }
+AHS_FN AV ahs_m_keys(AV t);
+AHS_FN AV ahs_f___py_first_key(AV m) { return ahs_m_keys(m); }
 
 static AV ahs_py_set_minus(AV a, AV b) {
     AV out = ahs_map_new();
