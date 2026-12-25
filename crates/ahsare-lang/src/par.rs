@@ -1738,6 +1738,7 @@ pub(crate) fn aot_rewrite(program: &Program) -> AotRewrite {
         reads,
         calls: loops.calls,
         values: loops.values,
+        over: loops.over,
     }
 }
 
@@ -1756,6 +1757,8 @@ pub(crate) struct AotRewrite {
     pub(crate) calls: HashMap<String, Expr>,
     /// The `__par_loop_N` whose element is a value of the pairs the loop walks.
     pub(crate) values: HashMap<String, ValuesFrom>,
+    /// The `__par_loop_N` of a loop over the places of a sequence, and its name.
+    pub(crate) over: HashMap<String, String>,
 }
 
 /// The loops `aot_rewrite` took and the functions it made for them.
@@ -1765,6 +1768,7 @@ struct AotLoops {
     reads: HashMap<String, Vec<String>>,
     calls: HashMap<String, Expr>,
     values: HashMap<String, ValuesFrom>,
+    over: HashMap<String, String>,
     count: usize,
 }
 
@@ -1801,10 +1805,6 @@ fn aot_loops(body: &mut [Stmt], effects: &Effects<'_>, loops: &mut AotLoops) {
                 let Some(fit) = loop_fit(var, iter, inner, effects, true, true) else {
                     continue;
                 };
-                // Python's `enumerate` loops are the interpreter's for now (DESIGN_V142).
-                if fit.over.is_some() {
-                    continue;
-                }
                 if !fit.captured.iter().all(|c| !c.starts_with("__")) {
                     continue;
                 }
@@ -1832,6 +1832,9 @@ fn aot_loops(body: &mut [Stmt], effects: &Effects<'_>, loops: &mut AotLoops) {
                 loops.calls.insert(name.clone(), fit.call.clone());
                 if let Some(from) = fit.values {
                     loops.values.insert(name.clone(), from);
+                }
+                if let Some(seq) = &fit.over {
+                    loops.over.insert(name.clone(), seq.clone());
                 }
                 loops.made.push(element_function(
                     name.clone(),
