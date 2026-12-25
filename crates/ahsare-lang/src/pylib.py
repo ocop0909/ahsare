@@ -1032,6 +1032,16 @@ def __pl_itertools_groupby(iterable, key=None):
         out.append(tuple([last, group]))
     return out
 
+def __pl_is_gen(it):
+    return type(it) == "Map" and "__py_gen" in it
+
+def __pl_gen_or_next(it, default, has_default):
+    if __pl_is_gen(it):
+        return __pl_gen_next(it, default, has_default)
+    if has_default:
+        return next(it, default)
+    return next(it)
+
 def __pl_gen_next(it, default, has_default):
     if it["at"] >= len(it["items"]) and not it["done"]:
         budget = max(16, it["budget"] * 2)
