@@ -12109,6 +12109,18 @@ static inline __attribute__((unused)) int ahs_par_same_pair(AV a, AV b) {
     }
     return 1;
 }
+/* How far a loop over the places of a list may work ahead from `from`: to the list's end and
+   to the first element a thread may not read, both as they are at this refill, since the
+   body may change the list (DESIGN_V156). */
+AHS_FN size_t ahs_par_upto(size_t n, AV l, size_t from) {
+    size_t k;
+    if (l.tag != AT_LIST) return 0;
+    if (n > l.u.l->len) n = l.u.l->len;
+    for (k = from; k < n; k++)
+        if (!ahs_par_ready(l.u.l->items[k])) return k;
+    return n;
+}
+
 AHS_FN int ahs_par_ready_items(AV l) {
     size_t k;
     if (ahs_par_threads() < 2) return 0;
