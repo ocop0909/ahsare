@@ -263,7 +263,7 @@ struct Emitter<'p> {
     /// The `__par_loop_N` whose element is a value of the pairs the loop walks.
     par_values: HashMap<String, crate::par::ValuesFrom>,
     /// The `__par_loop_N` of a loop over the places of a sequence (Python's `enumerate`), and
-    /// the name holding the sequence (docs/DESIGN_V142.md).
+    /// the name holding the sequence (docs/DESIGN_V144.md).
     par_over: HashMap<String, String>,
     /// For each loop function `par::aot_rewrite` made, the call it stands for.
     par_calls: HashMap<String, Expr>,
@@ -2112,7 +2112,7 @@ impl<'p> Emitter<'p> {
             self.close();
             let k = self.fresh("k");
             // Over the places of a sequence from 0 (Python's `enumerate`): the elements are the
-            // sequence's values, checked as a list loop's are (docs/DESIGN_V142.md).
+            // sequence's values, checked as a list loop's are (docs/DESIGN_V144.md).
             let over = find_par_loop(body).and_then(|(n, _)| self.par_over.get(n).cloned());
             let ahead = match over {
                 Some(seq) => {
