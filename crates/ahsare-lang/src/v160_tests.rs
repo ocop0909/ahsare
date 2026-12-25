@@ -1,4 +1,4 @@
-//! Tests for docs/DESIGN_V158.md: a loop whose body changes values in place only straight in
+//! Tests for docs/DESIGN_V160.md: a loop whose body changes values in place only straight in
 //! a list or map the block made just before it (`out = []` ... `out.append(f(x))`) is worked
 //! out as one that changes nothing in place: its elements and captured values need not be
 //! plain, in the interpreter and in built programs.
