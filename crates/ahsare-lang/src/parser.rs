@@ -3970,7 +3970,22 @@ impl<'a> Parser<'a> {
                 return Ok(vec![Stmt::Expr { expr, line }]);
             }
         };
-        let value = self.parse_expr()?;
+        let mut value = self.parse_expr()?;
+        // Python's `t = a, b` and `t = a,`: the values as one tuple.
+        if self.python && op.is_none() && matches!(self.peek_kind(), TokenKind::Comma) {
+            let mut items = vec![value];
+            while matches!(self.peek_kind(), TokenKind::Comma) {
+                self.advance();
+                if matches!(
+                    self.peek_kind(),
+                    TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof | TokenKind::Semicolon
+                ) {
+                    break;
+                }
+                items.push(self.parse_expr()?);
+            }
+            value = Expr::ListLit(items, self.tuple_at(line));
+        }
         // `a = b = 0`: every name gets the value, which is worked out once.
         if op.is_none() && matches!(self.peek_kind(), TokenKind::Eq) {
             return self.parse_chained_assign(lhs, value, line);
