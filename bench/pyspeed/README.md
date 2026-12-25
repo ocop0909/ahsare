@@ -126,6 +126,11 @@ Two walks written the way Python programmers write them (docs/DESIGN_V158.md):
 `gen_take.py` (docs/DESIGN_V165.md): `take(primes(), 3000)` with `primes` a `while True:`
 generator and `take` a function that walks its parameter with `for` and `break`.
 
+## Objects made by their own methods
+
+`made_objects.py` (docs/DESIGN_V168.md): a `plus` method that returns a new object, and a
+method that sets a field to a new object, each run 200,000 times.
+
 ## `@lru_cache` of two whole numbers
 
 `cache_ways.py` (docs/DESIGN_V166.md): the partitions of 300 counted by a function of two
