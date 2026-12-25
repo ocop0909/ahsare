@@ -352,6 +352,22 @@ fn __py_next(it):
         raise "StopIteration"
     return it.pop(0)
 
+fn __py_first(x):
+    if type(x) == "Map":
+        f = __py_first_key(x)
+        if len(f) == 0:
+            raise "StopIteration"
+        return f[0]
+    return __py_next(__py_list(x))
+
+fn __py_first_or(x, d):
+    if type(x) == "Map":
+        f = __py_first_key(x)
+        if len(f) == 0:
+            return d
+        return f[0]
+    return __py_next_or(__py_list(x), d)
+
 fn __py_next_or(it, d):
     if type(it) != "List":
         raise "TypeError: `next` needs an iterator (`iter(xs)`), found " + type(it)

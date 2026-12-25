@@ -554,6 +554,22 @@ pub(crate) fn as_spread(e: &Expr) -> Option<(&Expr, bool)> {
 }
 
 /// Whether a call has an argument written with `*` or `**`.
+/// The `x` of `iter(x)` (or of the list `iter` was already turned into), when `iter` is
+/// Python's own: `next` of it is the first item of `x`.
+fn fresh_iter(e: &Expr, r: &Rewriter<'_>) -> Option<Expr> {
+    match e {
+        Expr::Call { name, args, .. }
+            if (name == "iter" && !r.user.contains_key("iter") || name == LIST_FN)
+                && args.len() == 1
+                && !has_spread(args)
+                && as_named(&args[0]).is_none() =>
+        {
+            Some(args[0].clone())
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn has_spread(args: &[Expr]) -> bool {
     args.iter().any(|a| as_spread(a).is_some())
 }
@@ -2057,12 +2073,15 @@ impl Rewriter<'_> {
                         Some(call(pyrt::FMT_FN, vec![v.clone(), spec.clone()], line))
                     }
                     ("iter", [v]) if named.is_empty() => Some(call(LIST_FN, vec![v.clone()], line)),
-                    ("next", [v]) if named.is_empty() => {
-                        Some(call("__py_next", vec![v.clone()], line))
-                    }
-                    ("next", [v, d]) if named.is_empty() => {
-                        Some(call("__py_next_or", vec![v.clone(), d.clone()], line))
-                    }
+                    // `next(iter(s))`: the first member, without a list of them all.
+                    ("next", [v]) if named.is_empty() => Some(match fresh_iter(v, self) {
+                        Some(x) => call("__py_first", vec![x], line),
+                        None => call("__py_next", vec![v.clone()], line),
+                    }),
+                    ("next", [v, d]) if named.is_empty() => Some(match fresh_iter(v, self) {
+                        Some(x) => call("__py_first_or", vec![x, d.clone()], line),
+                        None => call("__py_next_or", vec![v.clone(), d.clone()], line),
+                    }),
                     ("hex", [v]) if named.is_empty() => Some(call(
                         pyrt::FMT_FN,
                         vec![v.clone(), Expr::StrLit("#x".into(), line)],
