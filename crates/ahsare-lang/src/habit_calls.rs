@@ -1629,6 +1629,10 @@ impl Rewriter<'_> {
             ("union", [o]) => helper("__py_union", &[o]),
             ("intersection", [o]) => helper("__py_intersection", &[o]),
             ("difference", [o]) => helper("__py_difference", &[o]),
+            // The forms that change the set itself.
+            ("difference_update", [o]) => helper("__py_isub_upd", &[o]),
+            ("intersection_update", [o]) => helper("__py_iand_upd", &[o]),
+            ("symmetric_difference_update", [o]) => helper("__py_ixor_upd", &[o]),
             ("setdefault", [k]) => helper("__py_setdefault", &[k, &unit]),
             ("setdefault", [k, d]) => helper("__py_setdefault", &[k, d]),
             // `groups.setdefault(key, []).append(v)`: the list that is in the map grows.
