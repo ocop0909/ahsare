@@ -1924,15 +1924,20 @@ fn loop_fit(
     // Python's `for i, x in enumerate(xs):`, which the front end writes as a loop over the
     // places of the sequence `S`: `for k in 0..len(S): i = k (+ start); x = S[k]`. The
     // element is `x`, read from `S` at the pass's place; `k` and `i` change on every pass
-    // (docs/DESIGN_V142.md).
+    // (docs/DESIGN_V144.md).
+    // `name = value`, whether it declares the name or sets one the script has.
+    fn set(st: &Stmt) -> Option<(&String, &Expr)> {
+        match st {
+            Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. } => Some((name, value)),
+            _ => None,
+        }
+    }
     if let (
         Expr::Range { start, end, .. },
-        [Stmt::Let { name: index, value: at, .. }, Stmt::Let {
-            name: x,
-            value: Expr::Index { target, index: place, .. },
-            ..
-        }, after @ ..],
-    ) = (iter, inner)
+        Some((index, at)),
+        Some((x, Expr::Index { target, index: place, .. })),
+        Some(after),
+    ) = (iter, inner.first().and_then(set), inner.get(1).and_then(set), inner.get(2..))
     {
         let is_var = |e: &Expr| matches!(e, Expr::Var(n, _) if n == var);
         let at_ok = is_var(at)
@@ -1956,21 +1961,18 @@ fn loop_fit(
     }
     // `for i, x in enumerate(xs):`, which the front end writes as `for item in xs: i = C;
     // C += 1; x = item` with a hidden counter `C`: the element is `x`, and the count and
-    // `i` change on every pass, so a call that reads them is not taken (docs/DESIGN_V142.md).
-    if let [Stmt::Let {
-        name: index,
-        value: Expr::Var(counter, _),
-        ..
-    }, Stmt::CompoundAssign {
-        name: bumped,
-        op: crate::ast::CompoundOp::AddAssign,
-        value: Expr::IntLit(1, _),
-        ..
-    }, Stmt::Let {
-        name: x,
-        value: Expr::Var(item, _),
-        ..
-    }, after @ ..] = inner
+    // `i` change on every pass, so a call that reads them is not taken (docs/DESIGN_V144.md).
+    if let (
+        Some((index, Expr::Var(counter, _))),
+        Some(Stmt::CompoundAssign {
+            name: bumped,
+            op: crate::ast::CompoundOp::AddAssign,
+            value: Expr::IntLit(1, _),
+            ..
+        }),
+        Some((x, Expr::Var(item, _))),
+        Some(after),
+    ) = (inner.first().and_then(set), inner.get(1), inner.get(2).and_then(set), inner.get(3..))
     {
         if counter.starts_with("__enum_count_") && bumped == counter && item == var {
             let varying = [index.clone(), counter.clone()];
