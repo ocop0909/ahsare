@@ -3201,6 +3201,10 @@ pub(crate) fn compile_all(code: &mut Compiled) {
 
 impl VmCode {
     /// Whether the statement `Op::TreeSt { x }` runs is a `raise`.
+    #[cfg_attr(
+        not(all(feature = "jit", not(target_arch = "wasm32"))),
+        allow(dead_code)
+    )]
     pub(crate) fn st_raises(&self, x: u32) -> bool {
         matches!(self.sts[x as usize].0.kind, StKind::Raise(_))
     }
