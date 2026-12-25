@@ -39,7 +39,7 @@ A change is done only when its place is plain: a line that is there twice, or li
 
 ## Three editing trials
 
-Each arm made three attempts on each of six tasks. Costs include failed attempts. The intervals cover the middle 90% of cost changes on resampling. These Python and JavaScript tasks exercise source search and editing. The [function summaries](FUNCTION_CONTEXT.md) are measured separately on Ahsare programs.
+Each arm made three attempts on each of six tasks. Pass counts below come from the original run logs. Costs include failed attempts. The intervals cover the middle 90% of cost changes on resampling. These Python and JavaScript tasks exercise source search and editing. The [function summaries](FUNCTION_CONTEXT.md) are measured separately on Ahsare programs.
 
 | Trial | Plain passed | With skill passed | Input tokens | Output tokens | Cost change | 90% interval |
 |---|---:|---:|---:|---:|---:|---:|
@@ -48,6 +48,10 @@ Each arm made three attempts on each of six tasks. Costs include failed attempts
 | Fresh | 18/18 | 18/18 | +16.3% | −11.4% | −3.3% | −9.5% to +2.8% |
 
 The skill lost the first comparison. The second includes both savings and a small increase and one fewer passing attempt. On the fresh set both arms passed all checks. More input outweighed the smaller output. Including cache reads, total tokens rose 15.9%. No trial establishes a reliable reduction in end-to-end cost.
+
+### Rechecking saved solutions
+
+On 25 December we reran the repository checks on temporary copies of all 72 saved solutions from Libraries and Mixed. Both arms passed 18/18 on each set in that replay. The original Libraries log marked all attempts on `strict` and `long` as failures. The saved JSON now flags those attempts as passed, despite retaining the original failure messages. Mixed still records one failed `level` attempt in the skill arm. We cannot establish that the saved files and checks are identical to the ones at the time of scoring. Keep the original outcomes separate from the replay. The reported spend is unchanged. The cost command reads the recorded `ok` flags without rerunning checks.
 
 ### Fresh set, 25 December 2026
 
