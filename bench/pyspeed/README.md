@@ -101,3 +101,8 @@ No new program (docs/DESIGN_V130.md): the "after" of `memo_clear`, `dict_comp`, 
 
 No new program (docs/DESIGN_V131.md): the "after" of `try_loop` in `dictmake.json` is now
 from this round.
+
+## Sets built in one pass
+
+No new program (docs/DESIGN_V133.md): the "after" of `sets` in `dictmake.json` is now from
+this round.
