@@ -2043,7 +2043,7 @@ impl AhsareInterpreter {
             .collect();
         let made = std::sync::atomic::AtomicUsize::new(0);
         // Each kept thread takes one worker, as a new thread took it before
-        // (docs/DESIGN_V152.md).
+        // (docs/DESIGN_V155.md).
         let job = |i: usize| {
             let Some(mut w) = workers
                 .get(i)
@@ -2095,7 +2095,7 @@ impl AhsareInterpreter {
     }
 }
 
-/// Worker threads kept between parallel jobs (docs/DESIGN_V152.md): a job hands its calls to
+/// Worker threads kept between parallel jobs (docs/DESIGN_V155.md): a job hands its calls to
 /// threads already there instead of starting new ones, which cost a program that spreads
 /// many small jobs (a row of a table at a time) more than the work.
 mod keep {

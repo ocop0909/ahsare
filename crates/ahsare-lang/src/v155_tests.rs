@@ -1,4 +1,4 @@
-//! Tests for docs/DESIGN_V152.md: worker threads are kept between parallel jobs, in the
+//! Tests for docs/DESIGN_V155.md: worker threads are kept between parallel jobs, in the
 //! interpreter and in built programs, so a program that spreads many small jobs gives the
 //! same output as on one thread, also when some of the jobs stop with an error.
 
