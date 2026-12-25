@@ -623,12 +623,7 @@ fn spawn_prover(source: &str) {
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: no console of its own.
-        cmd.creation_flags(0x0800_0000);
-    }
+    in_background(&mut cmd);
     if let Ok(mut child) = cmd.spawn() {
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(source.as_bytes());
@@ -651,13 +646,38 @@ fn spawn_builder(exe: &Path, file_path: &str) -> Option<Child> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    in_background(&mut cmd);
+    cmd.spawn().ok()
+}
+
+/// A process that works for a later run (building, proving) runs at the lowest priority,
+/// and so does the C compiler it starts: while the interpreter answers this run on every
+/// core, it does not wait for them (docs/DESIGN_V146.md).
+fn in_background(cmd: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        extern "C" {
+            fn setpriority(which: std::os::raw::c_int, who: u32, prio: std::os::raw::c_int)
+                -> std::os::raw::c_int;
+        }
+        // SAFETY: between fork and exec only `setpriority`, a plain system call, runs; on
+        // its failure the process keeps the priority it has.
+        unsafe {
+            cmd.pre_exec(|| {
+                // PRIO_PROCESS, this process (its one thread), the lowest priority.
+                setpriority(0, 0, 19);
+                Ok(())
+            });
+        }
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: no console of its own.
-        cmd.creation_flags(0x0800_0000);
+        // CREATE_NO_WINDOW: no console of its own; IDLE_PRIORITY_CLASS, which the processes
+        // it starts take too.
+        cmd.creation_flags(0x0800_0000 | 0x0000_0040);
     }
-    cmd.spawn().ok()
 }
 
 // -------------------------------------------------------------------------- built programs
