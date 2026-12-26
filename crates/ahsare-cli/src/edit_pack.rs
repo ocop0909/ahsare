@@ -55,8 +55,8 @@ pub(super) fn run(name: &str) -> Result<()> {
     {
         return Err(error("input"));
     }
-    let before: Vec<_> = file.lines.iter().map(|(line, _)| line.as_str()).collect();
-    let after: Vec<_> = wanted
+    let mut before: Vec<_> = file.lines.iter().map(|(line, _)| line.as_str()).collect();
+    let mut after: Vec<_> = wanted
         .split('\n')
         .map(|s| s.strip_suffix('\r').unwrap_or(s))
         .collect();
@@ -66,6 +66,10 @@ pub(super) fn run(name: &str) -> Result<()> {
     // The edit engine keeps a trailing newline as a sentinel outside its search range.
     if file.was.as_ref().is_some_and(|s| s.ends_with('\n')) != wanted.ends_with('\n') {
         return Err(error("line ending"));
+    }
+    if wanted.ends_with('\n') {
+        before.pop();
+        after.pop();
     }
     let start = before.iter().zip(&after).take_while(|(a, b)| a == b).count();
     let suffix = before[start..]

@@ -311,6 +311,8 @@ fn pack_round_trips_insertions_deletions_and_resized_replacements() {
     let p = Place::new("pack-resize");
     for (before, after) in [
         ("a\nb\n", "head\na\nb\n"),
+        ("a\nb\n", "a\nb\n\n"),
+        ("a\n\nb\n", "a\nb\n"),
         ("a\nb\n", "a\nx\n\ny\nb\n"),
         ("a\nb\n", "a\nb\nson\n"),
         ("a\nb", "a\nb\nlast"),
