@@ -78,8 +78,10 @@ mod on {
     use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
     use std::sync::{Mutex, OnceLock};
 
-    /// A list is never compiled more often than this.
+    /// A list is never compiled more often than this to start at one place.
     const MAX_COMPILES: u32 = 6;
+    /// Nor more often than this in all (docs/DESIGN_V204.md).
+    const MAX_COMPILES_IN_ALL: u32 = 24;
     /// Machine code is entered only with this much native stack left: a body it runs may
     /// call, through `vm.rs`, another body as machine code, and so on down to the limit on
     /// calls. With less left, `vm.rs` runs the lists itself and uses no native stack for
@@ -1217,7 +1219,7 @@ mod on {
             return old;
         }
         let meta = module.metas.entry(key).or_default();
-        if meta.compiles >= MAX_COMPILES {
+        if meta.spent(pc as u32, MAX_COMPILES, MAX_COMPILES_IN_ALL) {
             if !old.is_null() {
                 // The last machine code stays; its wrong guesses leave to the list.
                 // SAFETY: machine code a list points to lives as long as the program.
@@ -1230,7 +1232,7 @@ mod on {
             }
             return old;
         }
-        meta.compiles += 1;
+        meta.tried(pc as u32);
         let started = config().trace.then(std::time::Instant::now);
         // What the frame and the script hold is read here, on the running thread.
         meta.root(vc, slots, &interp.script, info, pc as u32);
@@ -1325,7 +1327,7 @@ mod on {
                 } else if old.is_null() {
                     // Once more from another start, unless the list has had its tries.
                     match module.metas.get_mut(&key) {
-                        Some(meta) if meta.compiles < MAX_COMPILES => {
+                        Some(meta) if !meta.spent(pc as u32, MAX_COMPILES, MAX_COMPILES_IN_ALL) => {
                             meta.nothing_at.push(pc as u32);
                             // It asks again only once it is hot again.
                             cell.state.store(0, Ordering::Relaxed);

@@ -401,6 +401,9 @@ pub(crate) struct Native {
 #[derive(Default)]
 pub(crate) struct Meta {
     pub(crate) compiles: u32,
+    /// How often the list was compiled to start at each place: each loop of a script has
+    /// tries of its own (docs/DESIGN_V204.md).
+    pub(crate) tries_at: Vec<(u32, u32)>,
     /// Where compilations that made nothing were asked to start: the list is not compiled
     /// again for those, but may be for another place (a loop the run had not reached then).
     pub(crate) nothing_at: Vec<u32>,
@@ -443,6 +446,25 @@ impl Meta {
             None => Ty::Unk,
         };
         self.guesses.insert(site, next);
+    }
+
+    /// Whether the list has had its tries for a start at `pc`: `per_start` there, or
+    /// `in_all` over all its starts.
+    pub(crate) fn spent(&self, pc: u32, per_start: u32, in_all: u32) -> bool {
+        self.compiles >= in_all
+            || self
+                .tries_at
+                .iter()
+                .any(|&(at, n)| at == pc && n >= per_start)
+    }
+
+    /// One more try for a start at `pc`.
+    pub(crate) fn tried(&mut self, pc: u32) {
+        self.compiles += 1;
+        match self.tries_at.iter_mut().find(|(at, _)| *at == pc) {
+            Some((_, n)) => *n += 1,
+            None => self.tries_at.push((pc, 1)),
+        }
     }
 
     /// Notes that the list should start at `pc`, with the frame and the names as they are.
