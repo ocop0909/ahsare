@@ -24,6 +24,18 @@ jobs:
           cli=target/release/ahsare
           if [[ -f "$cli.exe" ]]; then cli="$cli.exe"; fi
           node scripts/check_codegen.mjs "$cli" ai-results
+      - name: Verify ordered operands, lists, thresholds and external cases
+        shell: bash
+        run: |
+          cli=target/release/ahsare
+          if [[ -f "$cli.exe" ]]; then cli="$cli.exe"; fi
+          node scripts/check_extended.mjs "$cli" ai-results
+      - name: Propose a checked change, race two writers and restore the target
+        shell: bash
+        run: |
+          cli=target/release/ahsare
+          if [[ -f "$cli.exe" ]]; then cli="$cli.exe"; fi
+          node scripts/check_guarded_change.mjs "$cli"
       - name: Compare forward, reverse and AdamW step with Ahsare
         shell: bash
         run: |
@@ -74,4 +86,5 @@ jobs:
           path: results
           merge-multiple: true
       - run: node scripts/check_codegen.mjs compare results
+      - run: node scripts/check_extended.mjs compare results
       - run: node scripts/ai_portability.mjs compare results/linux.json results/darwin.json results/win32.json

@@ -1,0 +1,7 @@
+import "@ai/structured"
+fn main() uses FS:
+    let args = sys.argv
+    assert len(args)==6, "expected order model, stable ID, field, phrase and cutoff"
+    let saved = order_load(file_read(args[1]))
+    assert saved["ordered"], "E_MODEL"
+    print(threshold_goal(saved,args[2],args[3],args[4],code_number(args[5])))

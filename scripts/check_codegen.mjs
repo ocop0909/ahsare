@@ -1,3 +1,5 @@
+import {session} from './code_session.mjs';
+import {codeCost} from './code_cost.mjs';
 import {mkdirSync,readFileSync,writeFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -19,6 +21,7 @@ if(process.argv[2]==='compare') {
   process.exit(0);
 }
 const reports=[];
+const cost=codeCost(resolve(process.argv[2]));
 const cli=resolve(process.argv[2]);
 const dir=mkdtempSync(join(tmpdir(),'ahsare-cases-'));
 const training=join(examples,'train.txt');
@@ -102,6 +105,7 @@ try {
           !!decision.firstMatch&&evaluate(decision.firstMatch,t.kind,more).match;
         decisions.push([options[0],decision.source,decision.witness,passed]);
         for(const s of [total,groups[t.group]]) record(s,first,decision,passed);
+        let followup;
         if(decision.witness.length) {
           // Explicitly separate simulated user help from autonomous results.
           // Reveal one target, then grade on the other 59 inputs.
@@ -109,10 +113,13 @@ try {
           const answer=more.find(([x])=>x===question);
           assert.ok(answer);
           const next=choose(options,t.kind,[...t.examples,answer]);
+          const correct=!!next.source&&evaluate(next.source,t.kind,more.filter(([x])=>x!==question)).match;
+          followup={answer,next,passed:correct};
           if(!next.source) oneAnswer.unresolved++;
-          else if(evaluate(next.source,t.kind,more.filter(([x])=>x!==question)).match) oneAnswer.correct++;
+          else if(correct) oneAnswer.correct++;
           else oneAnswer.wrong++;
         }
+        if(seed===789) cost.record(t,options,first,decision,passed,followup);
         if(!passed) errors.push({index:i,prompt:t.prompt,first:options[0],selected:decision.source,witness:decision.witness});
       }
     });
@@ -141,7 +148,14 @@ try {
       }
     });
     assert.equal(extra.strictCorrect+extra.strictWrong+extra.ambiguous+extra.rejected,24);
-    reports.push({seed,total,groups,oneAnswer,extra,decisions});
+    const result={seed,total,groups,oneAnswer,extra,decisions,errors,extraErrors};
+    if(seed===789) {
+      result.tokens=cost.report();
+      assert.equal(result.tokens.raw.correct,total.first);
+      assert.equal(result.tokens.brief.correct,total.strictCorrect+oneAnswer.correct);
+      console.log('Code token report',JSON.stringify(result.tokens));
+    }
+    reports.push(result);
     const data=JSON.parse(raw);
     console.log(JSON.stringify({seed,before:data.before,after:data.after,total,groups,oneAnswer,errors,extra,extraErrors}));
     assert.deepEqual(groups.map(g=>g.tasks),[50,50]);
@@ -199,6 +213,18 @@ try {
     assert.deepEqual(ambiguous.witness,[0,[1,0]]);
     assert.equal(choose(candidates,'Int',[[1,2],[0,1]]).source,candidates[0]);
   });
+  const dialog=session(cli,model,'--dialog');
+  const ask=['3 ekle','Int',[[0,3]]];
+  assert.deepEqual(dialog(ask),{ask:[-1,[2,4]]});
+  assert.throws(()=>dialog([4,7]),/E_ANSWER/);
+  assert.throws(()=>dialog([-1,true]),/E_ANSWER/);
+  assert.deepEqual(dialog([-1,2]),{code:test+'(x + 3)'});
+  assert.deepEqual(dialog(ask),{ask:[-1,[2,4]]});
+  assert.deepEqual(dialog(null),{cancelled:true});
+  assert.deepEqual(dialog(['3 ekle','Int',[[0,9999]]]),{error:'E_NO_MATCH'});
+  const trace=session(cli,model,'--trace')(ask);
+  assert.equal(trace.trace.length,3);
+  assert.deepEqual(trace.ask,[-1,[2,4]]);
   const bad=join(dir,'invalid.ahs');
   writeFileSync(bad,'fn apply(x: Int) -> Int:\n    return (x +\n');
   const syntax=invoke(cli,['check','--json',bad]);

@@ -90,13 +90,16 @@ fn order_int(n: Int) -> Int:
     assert type(n)=="Int" and n>=-999 and n<=999, "E_RANGE"
     return n
 
-fn threshold_code(saved, prompt: String, cutoff: Int, yes: Int, no: Int) -> String:
+fn threshold_op(saved, prompt: String) -> String:
     let words = prompt.split()
     for word in words:
         assert not ["first","second"].contains(word), "E_PHRASE"
     let id = order_predict(saved,words)
     assert id>=6, "E_TYPE_CONFLICT"
-    let op = [">","<",">=","<="][id-6]
+    return [">","<",">=","<="][id-6]
+
+fn threshold_code(saved, prompt: String, cutoff: Int, yes: Int, no: Int) -> String:
+    let op = threshold_op(saved,prompt)
     let n = order_int(cutoff)
     let hit = order_int(yes)
     let miss = order_int(no)
@@ -111,3 +114,22 @@ fn structured_code(saved, base, req: List) -> String:
     if len(req)==5 and req[0]=="if": return threshold_code(saved,req[1],req[2],req[3],req[4])
     if len(req)==2 and req[0]=="map": return list_code(base,req[1])
     raise "E_REQUEST"
+
+# A model may propose a goal. Only the native change verifier can apply it.
+fn goal_name(name: String) -> String:
+    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+    assert len(name)>0 and len(name)<=48 and letters.contains(name[0]), "E_NAME"
+    let allowed = letters+"0123456789"
+    for i in 1..len(name):
+        assert allowed.contains(name[i]), "E_NAME"
+    return name
+
+fn threshold_goal(saved, target: String, field: String, prompt: String, cutoff: Int) -> String:
+    let id = goal_name(target)
+    let name = goal_name(field)
+    let allowed = ["üstünde","altında","en az","en çok"]
+    assert allowed.contains(prompt), "E_PHRASE"
+    let op = threshold_op(saved,prompt)
+    let n = order_int(cutoff)
+    assert n>=0, "E_RANGE"
+    return "goal @id:{id} {name}{op}{n}"

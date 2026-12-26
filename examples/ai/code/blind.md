@@ -16,3 +16,18 @@ Report every mismatch. No replacement data or model tuning after scoring.
 
 This is a blind check of examples from two external APIs, with familiar
 operator names. It cannot measure free-form requests written by new users.
+
+## Frozen predictions and sources
+
+The normalized JSONL hashes for the six requests at b87d9cc are
+`201be8f79b923b01b265fc2a0a3814b5c124a6928dcefb4c8b3c5678fcab6fe0` (order)
+and `17f0fd56c4f017bc9bec339fa95b006cc3cf3d111f59036db71d071247531794` (bag).
+
+[Ramda subtract](https://github.com/ramda/ramda/blob/v0.30.1/source/subtract.js#L15-L24)
+has one direct example and two partial applications. [gt](https://github.com/ramda/ramda/blob/v0.30.1/source/gt.js#L16-L22)
+and [lt](https://github.com/ramda/ramda/blob/v0.30.1/source/lt.js#L16-L22)
+each have three integer cases and two excluded string cases.
+All seven Lodash cases qualify for [subtract](https://github.com/lodash/lodash/blob/4.17.21/lodash.js#L15720-L15724),
+[gt](https://github.com/lodash/lodash/blob/4.17.21/lodash.js#L10641-L10649)
+and [lt](https://github.com/lodash/lodash/blob/4.17.21/lodash.js#L11658-L11666).
+The numeric triples in external.json are first operand, second operand and result.
