@@ -9,6 +9,7 @@
 
 #define AHS_INLINE static inline __attribute__((always_inline, unused))
 #define AHS_RARE(x) __builtin_expect(!!(x), 0)
+#define AHS_LIKELY(x) __builtin_expect(!!(x), 1)
 
 /* `ahs_retain`, `ahs_release` and `ahs_store`: nothing to count for a number, a Bool or Unit. */
 AHS_INLINE AV ahs_q_retain(AV v) {
