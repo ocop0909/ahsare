@@ -913,7 +913,7 @@ pub(crate) fn parallelize(program: &mut Program) {
 /// own functions that change nothing (`return f(a) + f(b)`, `return merge(sort(l),
 /// sort(r))`) gets them from one `__par_fork` just before it (see [`PAR_FORK`]).
 fn fork_stmts(
-    body: &mut Vec<Stmt>,
+    body: &mut [Stmt],
     effects: &Effects<'_>,
     made: &mut Vec<FnDecl>,
     count: &mut usize,
