@@ -124,6 +124,9 @@ pub struct AhsareInterpreter {
     pub(crate) jit_calls: usize,
     /// What a loop's tick adds to its list's heat (`vmjit::tick_heat`).
     pub(crate) jit_heat: usize,
+    /// The method an operator of a class calls, found once for each operator function,
+    /// class and running program (`vm::ocall_method`, docs/DESIGN_V188.md).
+    pub(crate) ocall_cache: Vec<crate::vm::OCallHit>,
 }
 
 /// Makes room for a host's frame of `nslots` values at the start of the value stack.
@@ -276,6 +279,7 @@ impl AhsareInterpreter {
             jit_tick: crate::vmjit::tick(),
             jit_calls: crate::vmjit::hot(),
             jit_heat: crate::vmjit::tick_heat(),
+            ocall_cache: Vec::new(),
         }
     }
 
@@ -427,6 +431,7 @@ impl AhsareInterpreter {
             Err(e) => {
                 self.program = old_program;
                 self.code = old_code;
+                self.ocall_cache.clear();
                 self.vars = old_vars;
                 Err(e)
             }
@@ -437,6 +442,8 @@ impl AhsareInterpreter {
     fn install_program(&mut self, mut program: Program) -> (Program, Arc<Compiled>) {
         crate::par::parallelize(&mut program);
         let code = Arc::new(crate::resolve::resolve(&program, &mut self.names));
+        // A program's place can be a later program's: what its operators found goes too.
+        self.ocall_cache.clear();
         if self.script.len() < self.names.len() {
             self.script.resize(self.names.len(), None);
         }

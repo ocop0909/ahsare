@@ -3942,6 +3942,59 @@ pub(crate) struct RecMake {
 
 /// The operator of a function `habit_ops.rs` writes for an operator a class takes
 /// (`__py_o_add`), where two numbers give what the plain operator gives.
+/// A method an operator found for a class: the running program, the operator's function,
+/// the shape of the class's records and the method (`u32::MAX` when it has none of its own).
+pub(crate) type OCallHit = (usize, u32, usize, u32);
+
+/// The method `__py_c_<class>___<op>__` of two parameters that the operator function `f`
+/// (`__py_o_add`, ...) calls first for an object of `class` (`habit_ops::cases`), found once.
+/// A class of the library, an operator not taken here and a method with more parameters (it
+/// takes defaults) leave the call to `f`.
+#[cold]
+#[inline(never)]
+fn ocall_method_find(fns: &[crate::resolve::FnCode], op: BinOp, class: &str) -> Option<u32> {
+    let dunder = match op {
+        BinOp::Add => "__add__",
+        BinOp::Sub => "__sub__",
+        BinOp::Mul => "__mul__",
+        BinOp::Lt => "__lt__",
+        BinOp::Le => "__le__",
+        BinOp::Gt => "__gt__",
+        BinOp::Ge => "__ge__",
+        _ => return None,
+    };
+    if class.starts_with("__") {
+        return None;
+    }
+    let want = format!("__py_c_{class}_{dunder}");
+    fns.iter()
+        .position(|fc| *fc.name == *want && fc.nparams == 2)
+        .map(|i| i as u32)
+}
+
+#[inline]
+fn ocall_method(
+    cache: &mut Vec<OCallHit>,
+    code: usize,
+    fns: &[crate::resolve::FnCode],
+    f: u32,
+    op: BinOp,
+    r: &crate::value::Record,
+) -> Option<u32> {
+    let shape = r.shape_id();
+    if let Some(hit) = cache
+        .iter()
+        .find(|h| h.2 == shape && h.1 == f && h.0 == code)
+    {
+        return (hit.3 != u32::MAX).then_some(hit.3);
+    }
+    let found = ocall_method_find(fns, op, r.name());
+    if cache.len() < 64 {
+        cache.push((code, f, shape, found.unwrap_or(u32::MAX)));
+    }
+    found
+}
+
 fn operator_of(name: &str) -> Option<BinOp> {
     Some(match name.strip_prefix("__py_o_")? {
         "add" => BinOp::Add,
@@ -5409,6 +5462,16 @@ impl AhsareInterpreter {
                                 continue;
                             }
                         }
+                        // An object of a class with its own method for the operator: the
+                        // method, without the operator's function (docs/DESIGN_V188.md).
+                        let f = match &slots[base as usize] {
+                            Value::Model(r) => {
+                                let at = std::ptr::from_ref(code) as usize;
+                                ocall_method(&mut self.ocall_cache, at, &code.fns, f, op, r)
+                                    .unwrap_or(f)
+                            }
+                            _ => f,
+                        };
                         call_op!(rel, f, base, dst, true);
                     }
                     Op::Call { rel, f, base, dst } => {

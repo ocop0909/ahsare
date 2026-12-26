@@ -1115,7 +1115,16 @@ mod on {
                 ptr
             }
             None => {
-                if old.is_null() {
+                if std::mem::take(&mut module.declined) {
+                    // The whole function runs quicker as a list: its machine code, if it
+                    // has any, is entered no more, and a call to it is handed over.
+                    cell.call0.store(0, Ordering::Relaxed);
+                    // SAFETY: as above.
+                    if let Some(old) = unsafe { old.as_ref() } {
+                        old.stale.store(true, Ordering::Relaxed);
+                    }
+                    cell.state.store(NEVER, Ordering::Relaxed);
+                } else if old.is_null() {
                     // Once more from another start, unless the list has had its tries.
                     match module.metas.get_mut(&key) {
                         Some(meta) if meta.compiles < MAX_COMPILES => {
