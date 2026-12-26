@@ -260,7 +260,9 @@ const EFFECTS_SEEN_TWICE: &[&str] = &[
 /// do again where it shows (see [`EFFECTS_SEEN_TWICE`]), no pages or routes, and no report of
 /// the errors a `try` takes (it is kept per thread).
 pub fn proof_race_allowed(source: &str) -> bool {
-    if crate::fault::caught_reported() {
+    // A speculative interpreter would also dispatch work to the process-wide
+    // backend, possibly even after the winning run reported its totals.
+    if crate::fault::caught_reported() || crate::dense::accelerator_installed() {
         return false;
     }
     // A mark comes from a contract or loop line, and such a line starts with its word: a text

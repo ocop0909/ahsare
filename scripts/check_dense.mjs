@@ -66,9 +66,12 @@ function probe(width, gpu) {
       product(5,width,width*2);
       product(5,width*2,width);
     }
-    for(const [key,min] of expected) {
+    // A second speculative interpreter can dispatch into the same device.
+    // Count all 121 products exactly, including the single tile probe.
+    assert.equal(count,[...expected.values()].reduce((a,b)=>a+b,0));
+    for(const [key,total] of expected) {
       const actual = shapes.filter(shape=>shape===key).length;
-      assert.ok(actual>=min,key+' dispatched '+actual+' expected at least '+min);
+      assert.equal(actual,total,key+' dispatched '+actual+' expected '+total);
     }
   }
   console.log(gpu?'gpu':'cpu',result.parameters,'parameters',ms,'ms',result.before,'->',result.after,'norm',result.norm);

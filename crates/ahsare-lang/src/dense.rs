@@ -16,6 +16,10 @@ pub fn install_f32_matmul(
     ACCELERATOR.set(Box::new(product)).is_ok()
 }
 
+pub(crate) fn accelerator_installed() -> bool {
+    ACCELERATOR.get().is_some()
+}
+
 fn rows(v: &Value) -> Option<&[Value]> {
     if let Value::List(list) = v {
         if let ListView::Any(values) = list.view() {
