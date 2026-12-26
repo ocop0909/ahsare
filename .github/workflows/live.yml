@@ -1,0 +1,23 @@
+name: Live reports on humanize
+on:
+  push:
+    branches: [live/control]
+permissions:
+  contents: read
+jobs:
+  control:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          mkdir -p "$RUNNER_TEMP/upstream"
+          curl -fsSL --retry 4 https://codeload.github.com/python-humanize/humanize/tar.gz/5455ef847853c62582bcb03092e85b042ab45ad8 | tar -xz --strip-components=1 -C "$RUNNER_TEMP/upstream"
+          docker build -t live-test bench/live
+          SHOW_ORIGINAL=1 python3 bench/live/common.py "$RUNNER_TEMP/upstream"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: control
+          path: control.json
