@@ -1232,6 +1232,8 @@ static __attribute__((noinline, cold)) AV ahs_big_arith(char op, AV a, AV b) {
     if (a.tag == AT_FLOAT || b.tag == AT_FLOAT) {
         double l = a.tag == AT_FLOAT ? a.u.f : (a.tag == AT_BIG ? big_to_double(a.u.g) : (double)a.u.i);
         double r = b.tag == AT_FLOAT ? b.u.f : (b.tag == AT_BIG ? big_to_double(b.u.g) : (double)b.u.i);
+        /* A whole number by the zero a `.py` program's `/` made a Float: `division by zero`. */
+        if (op == '/' && r == 0.0 && a.tag != AT_FLOAT) ahs_fail("Division by zero");
         return ahs_arith(op, ahs_float(l), ahs_float(r));
     }
     switch (op) {
@@ -7033,10 +7035,13 @@ AHS_FN AV ahs_arith(char op, AV a, AV b) {
         case '*':
             return ahs_float(l * rr);
         case '/':
-            if (rr == 0.0) ahs_fail("Division by zero");
+            if (rr == 0.0)
+                ahs_fail(ahs_py_order && a.tag == AT_FLOAT ? "ZeroDivisionError: float division by zero"
+                                                           : "Division by zero");
             return ahs_float(l / rr);
         default:
-            if (rr == 0.0) ahs_fail("Modulo by zero");
+            if (rr == 0.0)
+                ahs_fail(ahs_py_order ? "ZeroDivisionError: float modulo by zero" : "Modulo by zero");
             return ahs_float(fmod(l, rr));
         }
     }

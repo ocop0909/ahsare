@@ -192,6 +192,7 @@ fn register_builtins(fn_sigs: &mut HashMap<String, FnSig>) {
         crate::pyrt::RSPLITN_FN,
         crate::pyrt::FINDFROM_FN,
         crate::pyrt::COUNTFROM_FN,
+        crate::pyrt::FLOORDIV_FN,
         crate::pyrt::TITLE_FN,
         crate::pyrt::SWAPCASE_FN,
         crate::pyrt::CAPITALIZE_FN,
