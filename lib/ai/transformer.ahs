@@ -4,7 +4,8 @@ import "codec"
 
 # Two pre-norm blocks, each with two independent attention heads.
 # Each output projection is partitioned by head. Their sum is W_o [h1;h2].
-fn decoder(vocab: Int, width: Int, seed: Int) -> List:
+fn decoder_shapes(vocab: Int, width: Int) -> List:
+    assert vocab>=2, "vocabulary size"
     assert width >= 4 and width%4 == 0, "head width"
     let d = width/2
     var shapes = [[vocab,width]]
@@ -17,6 +18,10 @@ fn decoder(vocab: Int, width: Int, seed: Int) -> List:
         shapes.push([width,2*width])
         shapes.push([2*width,width])
     shapes.push([width,vocab])
+    return shapes
+
+fn decoder(vocab: Int, width: Int, seed: Int) -> List:
+    let shapes = decoder_shapes(vocab,width)
     var params = []
     var state = seed
     for shape in shapes:

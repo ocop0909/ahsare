@@ -128,7 +128,13 @@ impl DenseSession {
             staging
         })?;
         let data = read_buffer_blocking(device, &staging)?;
-        let values: Vec<f32> = data.as_chunks::<4>().0.iter().copied().map(f32::from_ne_bytes).collect();
+        let values: Vec<f32> = data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_ne_bytes)
+            .collect();
         if values.len() != length || !values.iter().all(|v| v.is_finite()) {
             return Err(GpuError::BufferReadback("invalid dense output".into()));
         }

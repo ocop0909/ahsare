@@ -21,7 +21,7 @@ reject() {
     fi
     grep -Fq "$reason" "$scratch/error" || { cat "$scratch/error" >&2; exit 1; }
 }
-for program in verify train predict evaluate lm_train lm_eval lm_score lm_generate; do
+for program in verify train predict evaluate lm_train lm_eval lm_score lm_generate scale_probe session; do
     PATH=/nonexistent AHSARE_PYTHON=0 "$cli" check "$program.ahs"
 done
 run verify.ahs | tee "$scratch/grad"
@@ -51,6 +51,7 @@ for suite in tensors_test optim_test codec_test lm_test sampling_test execution_
     run "$suite.ahs"
 done
 if [[ "${GITHUB_WORKFLOW:-}" == Dev || "${FULL_AI:-0}" == 1 ]]; then
+    bash ../../scripts/check_training.sh "$cli" 8
     run lm_eval.ahs lm_train.txt lm_test.txt 6
     run lm_eval.ahs lm_train.txt lm_test.txt 24
     run lm_train.ahs lm_train.txt 789 >"$scratch/lm"

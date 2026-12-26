@@ -11,10 +11,9 @@ mod check_report;
 mod checker;
 mod contracts;
 pub mod context;
+mod dense;
 mod desugar;
 mod det_math;
-mod dense;
-pub use dense::install_f32_matmul;
 mod dict;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod disk;
@@ -99,6 +98,7 @@ pub use contracts::{
     TEST_REPORT_VERSION,
 };
 pub use desugar::{set_contracts_checked, set_proved_known, set_proved_skipped, take_proved_found};
+pub use dense::install_f32_matmul;
 pub use error::LangError;
 pub use fault::{set_caught_reported, CaughtError, Fault, FaultFrame, FaultValue, Role};
 pub use prove_report::{

@@ -23,7 +23,13 @@ jobs:
         run: |
           cli=target/release/ahsare
           if [[ -f "$cli.exe" ]]; then cli="$cli.exe"; fi
-          node scripts/check_dense.mjs "$cli"
+          set -o pipefail
+          node scripts/check_dense.mjs "$cli" | tee "$RUNNER_TEMP/ai-backend.txt"
+          if grep -qx "DENSE_GPU_TRAINING=passed" "$RUNNER_TEMP/ai-backend.txt"; then
+            bash scripts/check_training.sh "$cli" 256 gpu
+          elif [[ "$RUNNER_OS" == Linux ]]; then
+            bash scripts/check_training.sh "$cli" 256 cpu
+          fi
       - name: Check CPU and WebGPU results and hardware requirements
         shell: bash
         run: bash scripts/check_gpu_device.sh target/release/ahsare

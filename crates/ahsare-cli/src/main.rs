@@ -315,7 +315,12 @@ fn cli_main() {
             };
             let tools_env = std::env::var_os("AHSARE_TOOLS").filter(|v| !v.is_empty());
             let with_tools = with_tools || (!jit && tools_env.is_some());
-            if gpu_matmul && (engine == Some(run_auto::Engine::Native) || jit || with_tools || way_back::active()) {
+            if gpu_matmul
+                && (engine == Some(run_auto::Engine::Native)
+                    || jit
+                    || with_tools
+                    || way_back::active())
+            {
                 eprintln!("Error: --gpu-matmul requires a plain interpreted run");
                 std::process::exit(1);
             }

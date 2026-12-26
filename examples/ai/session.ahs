@@ -1,0 +1,46 @@
+import "@ai/session"
+
+fn main() uses FS:
+    let args = sys.argv
+    assert len(args)>=2, "plan | start | resume | export | score | generate"
+    let action = args[1]
+    if action=="plan" or action=="start":
+        let expected = 6 if action=="plan" else 7
+        assert len(args)==expected, "corpus width total_steps seed [run_steps]"
+        let docs = read_docs(args[2])
+        let meta = provenance(json_decode_exact(file_read(args[2]+".meta.json")),docs)
+        let width = int(args[3])
+        let steps = int(args[4])
+        let seed = int(args[5])
+        if action=="plan":
+            print(json_encode(plan_training(width,len(alphabet(docs)),steps,seed)))
+            return
+        let fresh = start_session(docs,meta,width,steps,seed)
+        write_session(train_steps(fresh,docs,int(args[6])),true)
+    elif action=="resume":
+        assert len(args)==4, "resume corpus run_steps"
+        let docs = read_docs(args[2])
+        let session = read_session(true)
+        write_session(train_steps(session,docs,int(args[3])),true)
+    elif action=="export":
+        assert len(args)==2, "export"
+        write_session(read_session(false),false)
+    elif action=="generate":
+        assert len(args)==4, "generate prompt limit"
+        let session = read_session(false)
+        print(complete_text(session[1],session[0]["vocab"],args[2],int(args[3])))
+    elif action=="score":
+        assert len(args)==4, "score corpus test"
+        let train = read_docs(args[2])
+        let test = read_docs(args[3])
+        let session = read_session(false)
+        let header = session[0]
+        let meta = provenance(header["training"],train)
+        let vocab = header["vocab"]
+        assert vocab==alphabet(train), "E_ALPHABET"
+        for a in train:
+            for b in test:
+                assert not similar(a,b), "overlapping documents"
+        print("step",header["step"],"tokens",header["tokens"],"nats/byte",language_score(session[1],test,vocab),"unigram",unigram(train,test,vocab))
+    else:
+        raise "unknown action"
