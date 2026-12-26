@@ -1,86 +1,92 @@
-//! Tests for docs/DESIGN_V193.md: an operator on objects inside machine code calls the
-//! method itself, with what the instruction list gives.
+//! Tests for docs/DESIGN_V193.md: `any` and `all` of a generator stop at the first element
+//! that settles the answer, in the interpreter and in built programs.
 
-use std::path::Path;
+use crate::aot_dyn_tests::{compile_native, native_toolchain_ready};
+use crate::AhsareInterpreter;
+use std::process::Command;
 
-use crate::{source_for_path, AhsareInterpreter};
+fn python(src: &str) -> String {
+    format!("{src}{}\n", crate::lexer::PYTHON_RULES_LINE)
+}
 
-/// Run on a large stack: the recursion test goes to near the call limit of the test
-/// profile (`limits.rs`), 64 frames, which recursion through `__py_o_add` reached at half
-/// the depth.
-fn py(src: &str) -> Vec<String> {
-    let src = source_for_path(Path::new("t.py"), src.to_string());
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .stack_size(512 << 20)
-            .spawn_scoped(scope, || {
-                crate::stack::declare_stack(512 << 20);
-                match AhsareInterpreter::from_source(&src) {
-                    Ok(i) => i.logs,
-                    Err(e) => panic!("{e}\n{src}"),
-                }
-            })
-            .expect("spawn interpreter thread")
-            .join()
-            .expect("interpreter thread")
-    })
+fn interpreted(src: &str) -> String {
+    AhsareInterpreter::from_source_keeping_output(src)
+        .map_err(|(e, _)| e)
+        .unwrap()
+        .logs()
+        .iter()
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
+const LAZY: &str = "calls = []
+def f(x):
+    calls.append(x)
+    return x > 1
+r = any(f(x) for x in range(5))
+print(r, calls)
+calls.clear()
+def prime(n):
+    if not all(n % p for p in range(2, n) if p * p <= n):
+        return False
+    return True
+print([n for n in range(2, 30) if prime(n)])
+x = 77
+for i in range(3):
+    if all(f(x) for x in [i, 0, 5]) or i == 2:
+        print(i, x)
+print(calls)
+calls.clear()
+k = 0
+while any(f(y) for y in [k, 9]) and k < 3:
+    k += 1
+print(k, calls)
+calls.clear()
+print(any(f(x) for x in [0, 3, 4]), calls)
+calls.clear()
+print(all([f(x) for x in [0, 3]]), calls)
+try:
+    print(any(1 // x for x in [1, 0]))
+except Exception:
+    print('error')
+";
+
+const WANT: &str = "True [0, 1, 2]
+[2, 3, 5, 7, 11, 13, 17, 19, 23, 29]
+2 77
+[0, 1, 2, 0]
+3 [0, 9, 1, 9, 2, 3]
+True [0, 3]
+False [0, 3]
+True
+";
+
+#[test]
+fn any_and_all_of_a_generator_stop_early() {
+    let src = python(LAZY);
+    assert_eq!(interpreted(&src), WANT);
 }
 
 #[test]
-fn recursion_through_an_operator_reaches_pythons_depth() {
-    let out = py(r#"class V:
-    def __init__(self, x):
-        self.x = x
-    def __add__(self, o):
-        if self.x > 0:
-            return V(self.x - 1) + o
-        return V(o)
-for n in (10, 40, 55):
-    try:
-        print(n, (V(n) + 7).x)
-    except RecursionError as e:
-        print(n, "RecursionError")
-"#);
-    let want = [
-        r#"10 7"#,
-        r#"40 7"#,
-        r#"55 7"#,
-    ];
-    assert_eq!(out, want);
-}
-
-#[test]
-fn operators_on_objects_in_hot_loops() {
-    let out = py(r#"count = 0
-class V:
-    def __init__(self, x):
-        self.x = x
-    def __add__(self, o):
-        global count
-        count += 1
-        return V(self.x + (o.x if isinstance(o, V) else o))
-    def __mul__(self, k):
-        if k == 0:
-            raise ValueError("zero")
-        return V(self.x * k)
-    def __lt__(self, o):
-        return self.x < o.x
-def run(n):
-    acc = V(0)
-    bad = 0
-    for i in range(n):
-        acc = acc + V(i) * 2
-        try:
-            acc = acc + acc * (i % 3)
-        except ValueError:
-            bad += 1
-        if acc < V(-1):
-            bad += 100
-    return acc.x, bad
-print(run(2000), count)
-"#);
-    let want = [
-        r#"(2978804746810291816544390379120451469841654667542066890551669891272701262668273916489496797521081595932220062894310647578800929995190838239091872568586668985370519167154647411504489163310415403600601730412367280009310370236186776488627948247881960863315333502363500459108236363728919128671438604828107818784385804802891903285885574174476038070397669974817680981194575369495226432270442756526729009744017487335132531615756687990509427103316048784570651332089900183333321618547052209082587398041597837477333376830014270856, 667) 3333"#,
-    ];
-    assert_eq!(out, want);
+fn built_any_and_all_stop_early() {
+    let src = python(LAZY);
+    if !native_toolchain_ready() {
+        return;
+    }
+    let tokens = crate::lexer::lex(&src).unwrap();
+    let program = crate::parser::parse(&tokens).unwrap();
+    crate::checker::check_program(&program).unwrap();
+    let c = crate::aot_dyn::emit_dynamic_c99(&program, "lazy.py").unwrap();
+    let bin = compile_native(&src, &c);
+    let out = Command::new(&bin)
+        .env("ASAN_OPTIONS", "detect_leaks=1")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&bin);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), WANT);
 }

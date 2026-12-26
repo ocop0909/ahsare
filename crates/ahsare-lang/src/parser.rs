@@ -260,6 +260,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
         methods: Vec::new(),
         sigs: Vec::new(),
         raw: false,
+        lazy_arg: false,
         last_fn_value: false,
         fn_head: false,
         loop_head: false,
@@ -296,6 +297,7 @@ pub(crate) fn parse_raw(tokens: &[Token]) -> Result<Program, LangError> {
         methods: Vec::new(),
         sigs: Vec::new(),
         raw: true,
+        lazy_arg: false,
         last_fn_value: false,
         fn_head: false,
         loop_head: false,
@@ -373,6 +375,8 @@ struct Parser<'a> {
     /// Only the declarations are wanted: no pass runs over them (the helper functions of
     /// `habit_calls.rs` are read this way).
     raw: bool,
+    /// The argument list just read was one generator without square brackets.
+    lazy_arg: bool,
     /// The names Python's `global` lines give the script (`habits::global_names`): a function
     /// that sets one sets the script's, wherever the script first sets it, or if only
     /// functions do.
@@ -5720,6 +5724,7 @@ impl<'a> Parser<'a> {
             // `sum(x * x for x in xs)`: a sole comprehension argument needs no brackets.
             if args.is_empty() && matches!(self.peek_kind(), TokenKind::Kw(Keyword::For)) {
                 args.push(self.parse_comp_tail(arg, line)?);
+                self.lazy_arg = matches!(self.peek_kind(), TokenKind::RParen);
                 break;
             }
             args.push(arg);
@@ -5808,8 +5813,20 @@ impl<'a> Parser<'a> {
                     {
                         self.parse_model_init(name, line)
                     } else {
+                        self.lazy_arg = false;
                         let args = self.parse_arg_list()?;
                         self.expect_kind(&TokenKind::RParen, ")")?;
+                        // `any(f(x) for x in xs)`: marked for `habit_anyall`.
+                        let line = if self.lazy_arg
+                            && self.python
+                            && !self.raw
+                            && matches!(name.as_str(), "any" | "all")
+                        {
+                            line | crate::ast::LAZY_CALL_LINE
+                        } else {
+                            line
+                        };
+                        self.lazy_arg = false;
                         Ok(Expr::Call { name, args, line })
                     }
                 } else {
@@ -6087,6 +6104,7 @@ impl<'a> Parser<'a> {
                         methods: Vec::new(),
                         sigs: Vec::new(),
                         raw: false,
+                        lazy_arg: false,
                         last_fn_value: false,
                         fn_head: false,
                         loop_head: false,
@@ -6190,6 +6208,7 @@ impl<'a> Parser<'a> {
             methods: Vec::new(),
             sigs: Vec::new(),
             raw: false,
+            lazy_arg: false,
             last_fn_value: false,
             fn_head: false,
             loop_head: false,

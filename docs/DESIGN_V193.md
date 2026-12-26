@@ -1,57 +1,38 @@
-# DESIGN V193: an operator on objects inside machine code calls the method itself
+# Ahsare 0.4: `any` and `all` of a generator stop at the first answer
 
-## What was slow
+> **Türkçe özet:** Python kurallarıyla okunan programlarda `any(f(x) for x in xs)` ve `all(...)` artık Python'daki gibi sonucu belirleyen ilk elemanda duruyor; kalan elemanlar için `f` çağrılmıyor. Hem yorumlayıcıda hem derlenmiş programda.
+> - **Ölçülen.** bench/pyspeed/gen_take.py yorumlayıcıda 400 → 100 ms, derlenmiş 276 → 34 ms (Python 223). Yan etkili 120 rastgele programda Python'la aynı çıktı 15 → 115.
+> - **Sınır.** Çağrı deyimde ilk çalışan yerdeyse (`x = any(...)`, `if all(...)`, `while any(...)`, `return`, tek başına deyim, `not`, `and`/`or` sol tarafı, `print`'in ilk değeri). `a or any(...)` gibi sağ tarafta kalan çağrılar eskisi gibi bütün elemanları hesaplıyor.
 
-Machine code (`vmjit_cg.rs`) took `Op::OCall` (`a + b`, `a * k`, DESIGN_V174) only for two
-numbers. With an object on the left it handed the instruction to the instruction list
-(`ahs_step`): a new run of `vm_run_from` for the one instruction, which then pushed the
-method's frame and entered its machine code. In `Body.step` of
-`bench/pyspeed/vec_ops.py` (`self.p = self.p + self.v * dt`) that happened twice a call.
+Not released yet: in `main` after 0.4.0-alpha.13.
 
-## What changed
+## Why
 
-`OCall` whose operands are not two numbers now calls `vmjit::ahs_ocall`, which does what
-`call_op!` in `vm.rs` does without starting an instruction-list run:
+The parser reads a generator as the list of its elements: `any(f(x) for x in xs)` worked out `f(x)` for every element and then looked for a true one. Python takes the elements one by one and stops at the first true one (`all` at the first false one). Two things followed. A program whose `f` prints, appends or raises did something different from Python: in 120 random programs with such calls, 105 printed something else in the interpreter and built. And the work grew with the whole list: `bench/pyspeed/gen_take.py` tests each number with `all(n % p for p in found if p * p <= n)`, where Python stops at the first divisor; the interpreter took 400 ms and the built program 276 ms, against Python's 223.
 
-- it picks the function as DESIGN_V188 does (`AhsareInterpreter::ocall_target`: the
-  class's own `__py_c_<class>___<op>__`, else the operator's function);
-- it checks what `call_op!` checks (no trace, call depth, nesting, room for the frame) and
-  otherwise hands the instruction over as before, so errors keep their words;
-- when the function has machine code for calls (`call0`), it calls it as machine code calls
-  a function (`vmjit_cg::call_with`): same context, `ENTRY_CALLED`, depth plus one; a plain
-  return comes back in `Ctx::ret_tag`/`ret_val`, an object through `Ctx::flow`
-  (DESIGN_V189), anything else goes on in the function's instruction list from where its
-  machine code stopped, as `ahs_call_exit` does;
-- an error is handled as `ahs_call_exit` handles one: a `try` of the calling body, or the
-  error noted for the caller's line.
+## How
 
-No borrow of the interpreter or of the frame is held across the call to machine code, which
-uses both through the context.
+The parser marks the line of a call of `any` or `all` whose one argument is a generator written without square brackets (`ast::LAZY_CALL_LINE`, Python programs only). `any([f(x) for x in xs])` makes the whole list first in Python too, and keeps it.
 
-After the call machine code treats the frame as after any call: the answer's place is
-unknown, the arguments' places are empty and every script name may have changed.
+A new pass, `habit_anyall::lazy_any_all`, runs after the other Python passes. Where a marked call over a comprehension of one name is worked out first in its statement (the condition of an `if`, the value of `x = ...`, `return ...` or a statement of its own, or what each of these works out first: the left side of an operator, the first value of a `print`, a list or `__py_str`, the condition of `a if c else b`), it becomes a loop just before the statement:
 
-The operator now also counts one call where Python counts one: before DESIGN_V188 each
-operator on objects went through `__py_o_<op>` as well, so recursion through an operator
-reached the call limit at half Python's depth.
+```text
+__lazy_1 = False                       # True for all
+for x in xs:
+    if cond:                           # the generator's `if`, when it has one
+        if f(x):                       # `if not f(x):` for all
+            __lazy_1 = True            # False for all
+            break
+```
 
-## Numbers
+and the call is `__lazy_1`. For the condition of a `while` the loop goes at the head of the body, followed by `if not cond: break`, and the condition is `True`. A generator inside the item or condition of such a generator is taken the same way inside the loop. A loop's name belongs to its loop, as a generator's name does, so a name of the program with the same spelling keeps its value. The pass then takes the mark out of every line. Every engine reads the result as it reads any loop; nothing else changed.
 
-`bench/pyspeed/vec_ops.py`, fastest of 11 runs, wall ms: 41.8 → 37.3 (496M → 409M instructions by callgrind with `AHSARE_JIT_BG=0`).
-Python 3: 39.9 ms, so the program is now quicker than Python. Since DESIGN_V188 it went
-76 → 37.3 ms.
+## Measured
+
+cpu ms, least of 3: gen_take interpreter 400 → 100, built 276 → 34, Python 223.
 
 ## Checked
 
-- 300 random programs of operators on objects in hot loops whose methods return objects,
-  numbers, lists and texts, change a script name, raise, divide by zero or recurse through
-  the operator, under `try`: output the same as Python in the interpreter, with machine
-  code from the first pass and with the default thresholds. The 600 random class programs
-  of DESIGN_V188: output and errors the same as main in all three.
-- 300 realistic and 200 hard programs of the stability generators: machine code in three
-  modes gives what the interpreter gives.
-- The full bench survey, 422 programs with `bench/parallel`: same output; only
-  `vec_ops.py` moved beyond noise (`parallel/divide.py` moves by up to 2% in instructions
-  between two runs of one build, from its threads; on one thread both builds count the
-  same).
-- `cargo test -p ahsare-lang`: all pass (new v190_tests.rs).
+- 120 random programs (`stability/ag.py` + `run3.py`): `any`/`all` over ranges, lists, texts, maps and empty lists, items and conditions that append to a list, nested generators, every position above plus `while`, `elif`, loops, `a or any(...)` and errors raised by an item, run by Python, by the interpreter without and with machine code, and built. Same as Python: 15 → 115; the other 5 have the call on the right of `or` (as before). No program that agreed with Python before differs now.
+- 94 bench programs and 246 habit and everyday programs print the same in the interpreter as before; the 10 bench programs that call `any` or `all` print what Python prints in all engines.
+- `v193_tests.rs`: the interpreter and the built program (under ASan and UBSan) print Python's output for a program of these shapes.

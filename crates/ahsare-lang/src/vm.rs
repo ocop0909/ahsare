@@ -4003,7 +4003,7 @@ fn ocall_method(
 
 impl AhsareInterpreter {
     /// The function an operator calls for `left`: its class's own method where it has one
-    /// (`ocall_method`), else the operator's function `f` (docs/DESIGN_V193.md).
+    /// (`ocall_method`), else the operator's function `f` (docs/DESIGN_V194.md).
     #[cfg_attr(
         not(all(feature = "jit", not(target_arch = "wasm32"))),
         allow(dead_code)

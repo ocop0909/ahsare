@@ -484,7 +484,7 @@ mod on {
     /// An operator ([`crate::vm::Op::OCall`]) whose left operand is an object, in machine
     /// code: the method of its class (or the operator's function) is called as `vm.rs`
     /// calls it, with no hand-over of the instruction. Anything else, and a call that
-    /// would go deeper than `vm.rs` lets it, is [`ahs_step`]'s (docs/DESIGN_V193.md).
+    /// would go deeper than `vm.rs` lets it, is [`ahs_step`]'s (docs/DESIGN_V194.md).
     ///
     /// # Safety
     ///
