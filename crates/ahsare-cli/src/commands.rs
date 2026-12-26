@@ -50,7 +50,6 @@ pub fn print_short_help() {
   ahsare choices FILE             checked expressions for a draft return ?
   ahsare context FILE FN [BYTES]   .ahs signature, contracts, rules and calls
   ahsare delta FILE FN TEST NEW    preview a threshold change, --apply REV writes
-  ahsare edit --pack FILE < after  emit a checked edit without writing
   ahsare edit < changes            edit many files at once, see 'ahsare edit'
   ahsare undo                      restore files from the last run
 
@@ -136,6 +135,7 @@ pub fn print_help() {
     println!("    --preserve 'premium=true,amount=300..499=>true' or 'same'   Require exact return behavior");
     println!("  ahsare context FILE FN [BYTES]            Checked signature, contracts and direct neighbours (default 1024 bytes)");
     println!("  ahsare delta FILE FN 'amount>=500' 300 [--apply REV]   Preview or apply one integer threshold change");
+    println!("  ahsare edit --pack FILE < after           Emit a checked edit without modifying the source");
     println!("  ahsare edit [FILE [NAME]] < changes       Change many files in one call: `s/old/new/`, `- old line`, `+ new line` under `@ FILE NAME`; what fits is\n                                           done, the rest is named, and so are the callers of a function that takes other arguments now");
     println!("  ahsare undo [N] [--force]                Take back what the last run (or run N) did to files; `ahsare redo` puts it back");
     println!("  ahsare resume [N] <file | -c \"..\" | - | py ..>\n                                           Go on with a run that failed, the program mended: the commands\n                                           and changes it had done are not done again");

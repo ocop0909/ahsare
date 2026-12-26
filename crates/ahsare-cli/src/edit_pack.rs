@@ -35,7 +35,9 @@ pub(super) fn run(name: &str) -> Result<()> {
     let path = Path::new(name);
     if name.trim() != name
         || name.chars().any(char::is_control)
-        || path.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+        || path
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
         || !path.is_file()
         || path.metadata()?.len() > MAX_BYTES
     {
@@ -43,12 +45,21 @@ pub(super) fn run(name: &str) -> Result<()> {
     }
     let mut file = opened(path).map_err(|why| error(&why))?;
     let mut wanted = String::new();
-    std::io::stdin().lock().take(MAX_BYTES + 1).read_to_string(&mut wanted)?;
-    if wanted.len() as u64 > MAX_BYTES || wanted.contains('\0') || file.was.as_ref().is_none_or(|s| s.contains('\0')) {
+    std::io::stdin()
+        .lock()
+        .take(MAX_BYTES + 1)
+        .read_to_string(&mut wanted)?;
+    if wanted.len() as u64 > MAX_BYTES
+        || wanted.contains('\0')
+        || file.was.as_ref().is_none_or(|s| s.contains('\0'))
+    {
         return Err(error("input"));
     }
     let before: Vec<_> = file.lines.iter().map(|(line, _)| line.as_str()).collect();
-    let after: Vec<_> = wanted.split('\n').map(|s| s.strip_suffix('\r').unwrap_or(s)).collect();
+    let after: Vec<_> = wanted
+        .split('\n')
+        .map(|s| s.strip_suffix('\r').unwrap_or(s))
+        .collect();
     if before.len() != after.len() || before.len() > 200_000 {
         return Err(error("line count"));
     }
@@ -63,7 +74,11 @@ pub(super) fn run(name: &str) -> Result<()> {
         return Err(error("reserved line"));
     }
     let mut payload = format!("@ {name}\n");
-    for (sign, lines) in [('=', &before[left..start]), ('-', &before[start..end]), ('+', &after[start..end])] {
+    for (sign, lines) in [
+        ('=', &before[left..start]),
+        ('-', &before[start..end]),
+        ('+', &after[start..end]),
+    ] {
         for line in lines {
             payload.push(sign);
             payload.push(' ');

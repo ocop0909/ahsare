@@ -202,6 +202,8 @@ fn the_first_help_is_short_and_the_rest_is_kept() {
     assert!(short.contains("ahsare help all"), "{short}");
     let (_, all, _) = run(&dir, &["help", "all"], "");
     assert!(all.contains("ahsare build <file.ahs>"), "{all}");
+    assert!(all.contains("ahsare edit --pack FILE"), "{all}");
+    assert!(all.contains("ahsare look [--bytes N] --issue FILE"), "{all}");
 }
 
 #[test]
