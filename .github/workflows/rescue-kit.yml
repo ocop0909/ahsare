@@ -1,7 +1,7 @@
-name: Rescue kit
+name: Learning Rescue kit
 on:
   push:
-    branches: [hundred/kit]
+    branches: [learn/kit]
 permissions:
   contents: read
   actions: read
@@ -14,9 +14,9 @@ jobs:
           persist-credentials: false
       - run: |
           mkdir -p kit out
-          git archive HEAD LICENSE scripts/{guarded_edit,structural_edits,edit_protocol,rescue}.py \
-            examples/ai/{find_fault,rank_module,repair,recovery,guarded_edit,rescue,recipes}.ahs \
-            bench/live/{model,context,common}.py bench/blind/localize.py \
+          git archive HEAD LICENSE scripts/{guarded_edit,structural_edits,edit_protocol,rescue,learn_demo}.py \
+            examples/ai/{find_fault,rank_module,repair,recovery,guarded_edit,rescue,recipes,learn}.ahs \
+            bench/live/{model,context,common}.py bench/blind/localize.py bench/learn/{notebook.py,memory.py,test_memory.py,test_store.py,results/rules.json} \
             bench/wild/{cases.json,env.py,trial.py,improved.py,recovery.py,search.py,probe.py,witness.py} \
             bench/hundred/{Dockerfile,ideas.py,recipes.py,answer.py,edges.py,preserve.py,observe.py,assist.py,test_assist.py,test_cli.py} | tar -xf - -C kit
           cp docs/RESCUE.md kit/README.md
@@ -41,6 +41,9 @@ jobs:
           export PYTHONPATH="$PWD/scripts:$PWD/bench/live:$PWD/bench/blind:$PWD/bench/wild"
           python3 bench/hundred/test_assist.py
           python3 bench/hundred/test_cli.py
+          export PYTHONPATH="$PYTHONPATH:$PWD/bench/hundred"
+          python3 bench/learn/test_memory.py
+          python3 bench/learn/test_store.py
       - uses: actions/upload-artifact@v4
         with:
           name: rescue-kit

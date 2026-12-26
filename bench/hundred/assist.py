@@ -50,7 +50,7 @@ def options(guard, ranked, focus, error, sample, extra):
     yield from proposals(guard, ranked)
 
 
-def assist(root, test, trace, assess, model=None, extra=None):
+def assist(root, test, trace, assess, model=None, extra=None, library=None):
     sample = reproducer(root, test, trace["failed"])
     ranked = locate(root, test, trace, sample)
     top = list(
@@ -89,6 +89,30 @@ def assist(root, test, trace, assess, model=None, extra=None):
             out["source"] = digest(guard.before)
             arm.update(path=path, visible=sorted(guard.visible))
         return ok
+
+    if library:
+        from memory import proposals as learned
+
+        # Transfer at most four edits, inside the original sixteen-attempt cap.
+        for file, g, locations, _ in files:
+            pool = dict(locations)
+            for block in ast.walk(g.tree):
+                if isinstance(block, ast.Try) and any(
+                    block.lineno <= n <= block.body[-1].end_lineno for n in locations
+                ):
+                    for handler in block.handlers:
+                        if handler.type:
+                            pool[handler.lineno] = len(pool)
+            old_visible = g.visible
+            g.visible = set(pool)
+            for candidate in learned(g, pool, library, error=trace["error"]):
+                if submit(file, g, *candidate):
+                    return out
+                if len(arm["trials"]) >= 4:
+                    break
+            g.visible = old_visible
+            if len(arm["trials"]) >= 4:
+                break
 
     # Reserve four slots for a second file. Return unused slots to the first.
     for index, limit in [(0, 12), (1, 16), (0, 16)]:

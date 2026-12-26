@@ -53,3 +53,33 @@ Paket ilk 100 görevlik karşılaştırmadan sonra yazılan beş yerel düzenlem
 ### Ajan yanıtını sına
 
 JSON çıktısında handoff varsa iletileri ve şemayı güvendiğiniz ajana iletebilirsiniz. Düzenlemeleri aynı base değeriyle `{"base":"…","edits":[{"line":2,"replacement":"return value[::-1]"}]}` biçiminde yerel dosyaya kaydedin. İlk komuta `--answer answer.json` ekleyin. Rescue hedefi ve izin verilen satırları tekrar bulur. Seçilen dosya, test veya izin verilen satırlar değiştiyse yanıtı reddeder. Yerel yama aramasını tekrarlamadan yanıtı bir kez sınar. Uygulamadan önce yamayı inceleyin. Güncellik denetimi yalnızca seçilen kaynak ve test ile sınırlıdır.
+## Learn a correction · Düzeltme öğret
+
+After the Docker setup, try two disposable Python projects with different names.
+
+Docker kurulumundan sonra farklı adlar kullanan iki geçici Python projesiyle deneyin.
+
+```sh
+python3 scripts/learn_demo.py --lang en
+python3 scripts/learn_demo.py --lang tr
+python3 scripts/rescue.py --rules
+```
+
+Teach from a trusted correction. The project still contains the original bug and its reproducing test. The last argument points to a separate corrected copy of the entire Python file. Keep the JSON bank outside the project. This command checks the proposed correction in a temporary directory, including the project tests, before saving a pattern.
+
+Güvendiğiniz bir düzeltmeyi öğretin. Projede eski hata ve hatayı gösteren test durur. Son argüman düzeltilen Python dosyasının tam kopyasıdır. JSON kural dosyasını proje dışında tutun. Komut öneriyi geçici dizinde proje testleri dahil sınar, ardından kalıbı kaydeder.
+
+```sh
+python3 scripts/rescue.py ./shop tests/test_count.py --bank ./rules.json --teach shipping/units.py ./correct.py
+python3 scripts/rescue.py ./books tests/test_count.py --bank ./rules.json --json
+python3 scripts/rescue.py --bank ./rules.json --rules
+python3 scripts/rescue.py --bank ./rules.json --forget RULE_ID
+```
+
+* No flags uses the bundled rules. `--bank` selects a private bank. Use `--no-memory` for the older local policy. Add `--remember --bank ./rules.json` to an `--answer` command to learn from a verified agent response. Only explicit teaching and forgetting update the bank. The source checkout stays untouched.
+* Ahsare replaces user identifiers with slots, preserving repeated names. Rules retain approved tokens and provenance digests. A single keyword-only parameter can supply a missing argument. The learner currently requires one changed line, no indentation change, no string literals or comments, approved tokens and exact reconstruction. It rejects conflicting examples in one bank. No general correctness guarantee follows from passing tests.
+* Use trusted files. A digest checks consistency and provides no authentication. The Linux writer serializes changes with a directory lock and atomically replaces the bank. The limits are 128 rules and 256 KiB. New proposals use at most four of the original sixteen attempts. JSON exposes the bank digest, attempted rule count, and selected rule ID when a learned proposal passes.
+
+* Seçenek verilmezse paketle gelen kurallar kullanılır. `--bank` özel kitaplığı seçer. `--no-memory` önceki yerel yöntemi çalıştırır. Doğrulanan bir ajan yanıtından öğrenmek için `--answer` komutuna `--remember --bank ./rules.json` ekleyin. Yalnızca açık öğrenme ve silme istekleri kitaplığı günceller. Proje dosyaları değişmez.
+* Ahsare proje adlarını değişkenlerle temsil eder. Aynı adın tekrarlarını korur. Kurallarda izinli sözcükler ve kaynak özetleri bulunur. İşlevde tek bir yalnızca adıyla verilebilen parametre varsa eksik argümanı buradan alabilir. İlk sürüm girintisi değişmemiş, yorum ve metin sabiti içermeyen tek satırlık düzeltmeleri öğrenir. Özgün düzeltmeyi birebir üretemeyen veya kayıtlı örnekle çelişen kalıbı reddeder. Testlerden geçmek genel doğruluk garantisi vermez.
+* Güvendiğiniz dosyaları kullanın. Özet, tutarlılığı denetler. Dosyayı kimin oluşturduğunu doğrulamaz. Linux sürümü yazma işlemlerini dizin kilidiyle sıraya alır ve kitaplığı tek işlemde değiştirir. Sınır 128 kural ve 256 KiB. Öğrenilmiş kurallar 16 deneme hakkının en çok dördünü kullanır. JSON çıktısında kitaplık özeti, öğrenilmiş deneme sayısı ve varsa başarılı kuralın kimliği bulunur.

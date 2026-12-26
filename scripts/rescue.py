@@ -15,7 +15,7 @@ from functools import partial
 from pathlib import Path
 
 BENCH = Path(__file__).resolve().parents[1] / "bench"
-for folder in ("live", "blind", "wild", "hundred"):
+for folder in ("live", "blind", "wild", "hundred", "learn"):
     sys.path.insert(0, str(BENCH / folder))
 
 STATUS = {
@@ -111,18 +111,21 @@ def diff(before, after, path):
     )
 
 
-def propose(root, case, response=None):
+def propose(root, case, response=None, *, library=None, example=None, save=None):
     from answer import review, ticket
     from assist import assist
     from env import passed
     from preserve import preserve
     from trial import repair
 
-    strategy = (
-        partial(assist, extra="first")
-        if response is None
-        else partial(review, response=response)
-    )
+    if example:
+        from notebook import demonstrate
+
+        strategy = partial(demonstrate, example=example)
+    elif response is not None:
+        strategy = partial(review, response=response)
+    else:
+        strategy = partial(assist, extra="first", library=library)
     result, chosen = repair(case, root, strategy, preserve)
     arm = result["lean"]
     attempts = arm.get("trials", [])
@@ -135,6 +138,11 @@ def propose(root, case, response=None):
         "modelCalls": 0,
         "trace": trace,
     }
+    if library:
+        report["library"] = library["digest"]
+        report["learnedAttempts"] = sum(
+            t["kind"].startswith("learn/") for t in attempts
+        )
     if trace["code"] != 1:
         report["status"] = "no_failure" if trace["code"] == 0 else "unavailable"
     if "selected" in arm:
@@ -146,6 +154,10 @@ def propose(root, case, response=None):
         before = (root / arm["path"]).read_bytes()
         if hashlib.sha256(before).hexdigest() != result["source"]:
             raise ValueError("snapshot changed")
+        if save is not None:
+            from notebook import remember
+
+            report["saved"] = remember(save, before, chosen[last["candidate"]])
         if not last["preserve"]["shared"]:
             report["warning"] = "no_shared_calls"
         report.update(
@@ -194,6 +206,37 @@ def main():
         if tr
         else "local JSON file with base and edits",
     )
+    parser.add_argument(
+        "--bank",
+        type=Path,
+        help="yerel kural dosyası" if tr else "local rule bank (.json)",
+    )
+    parser.add_argument(
+        "--teach",
+        nargs=2,
+        metavar=("SOURCE", "FIXED"),
+        help="düzeltmeyi sına ve öğren" if tr else "check and learn a correction",
+    )
+    parser.add_argument(
+        "--remember",
+        action="store_true",
+        help="doğrulanan yanıtı öğren" if tr else "learn a checked agent answer",
+    )
+    parser.add_argument(
+        "--rules",
+        action="store_true",
+        help="kuralları göster" if tr else "inspect rule shapes",
+    )
+    parser.add_argument(
+        "--forget",
+        metavar="ID",
+        help="yerel kuralı kaldır" if tr else "remove local rule",
+    )
+    parser.add_argument(
+        "--no-memory",
+        action="store_true",
+        help="öğrenilen kuralları kapat" if tr else "disable learned proposals",
+    )
     parser.add_argument("test", nargs="?", help="tests/test_example.py")
     parser.add_argument(
         "--package", help="Python paket adı" if tr else "Python import name"
@@ -208,6 +251,25 @@ def main():
     )
     args = parser.parse_args()
     if (
+        args.teach
+        and args.answer
+        or args.remember
+        and not args.answer
+        or (args.teach or args.remember or args.forget)
+        and not args.bank
+        or args.no_memory
+        and (args.bank or args.rules)
+        or (args.rules or args.forget)
+        and (args.demo or args.repo or args.test or args.answer or args.teach)
+        or args.rules
+        and args.forget
+    ):
+        parser.error(
+            "Seçenekler uyumsuz veya --bank eksik"
+            if tr
+            else "incompatible options or missing --bank"
+        )
+    if not (args.rules or args.forget) and (
         args.demo
         and (args.repo or args.test or args.package)
         or not args.demo
@@ -224,9 +286,28 @@ def main():
         os.environ.get("AHSARE_CLI", str(bundled) if bundled.is_file() else "ahsare")
     )
     try:
+        os.environ["AHSARE_CLI"] = str(Path(cli).resolve()) if cli else "ahsare"
+        from memory import load
+
+        default = BENCH / "learn/results/rules.json"
+        if (
+            args.bank
+            and args.bank.resolve() == default.resolve()
+            and (args.forget or args.remember or args.teach)
+        ):
+            raise ValueError("bundled bank is read-only")
+        if args.rules or args.forget:
+            from notebook import display, forget
+
+            library = (
+                forget(args.bank, args.forget)
+                if args.forget
+                else load(args.bank or default)
+            )
+            print(json.dumps(display(library), ensure_ascii=False, indent=2))
+            return 0
         if not cli:
             raise ValueError("AHSARE_CLI")
-        os.environ["AHSARE_CLI"] = str(Path(cli).resolve())
         with tempfile.TemporaryDirectory() as d:
             root = Path(d) / "tree"
             if args.demo:
@@ -236,6 +317,18 @@ def main():
             source = args.repo.resolve(strict=True)
             if not source.is_dir() or root.is_relative_to(source):
                 raise ValueError("project directory")
+            save = args.bank if args.teach or args.remember else None
+            if save and (
+                save.resolve().is_relative_to(source)
+                or args.teach
+                and save.resolve() == Path(args.teach[1]).resolve()
+            ):
+                raise ValueError("store the bank outside the project and example")
+            library = (
+                None
+                if save or args.answer or args.no_memory
+                else load(args.bank or default)
+            )
             snapshot(source, root)
             response = None
             if args.answer:
@@ -248,7 +341,14 @@ def main():
                 response = json.loads(raw, object_pairs_hook=unique)
                 if type(response) is not dict:
                     raise ValueError("answer")
-            report = propose(root, project(root, args.package, args.test), response)
+            report = propose(
+                root,
+                project(root, args.package, args.test),
+                response,
+                library=library,
+                example=args.teach,
+                save=save,
+            )
     except (
         ValueError,
         OSError,
@@ -267,6 +367,10 @@ def main():
             " ".join(report.get("ranked", [])),
             file=sys.stderr,
         )
+        if "saved" in report:
+            print(
+                "Öğrenildi" if tr else "Saved", report["saved"]["rule"], file=sys.stderr
+            )
         if report.get("warning"):
             print(
                 "Ortak çağrı yok" if args.lang == "tr" else "No shared calls",

@@ -260,7 +260,7 @@ def load(path):
     return record
 
 
-def proposals(guard, focus, store):
+def proposals(guard, focus, store, error=None):
     index = {}
     for e in store["entries"]:
         index.setdefault(len(e["rule"][0]), []).append(e)
@@ -282,6 +282,13 @@ def proposals(guard, focus, store):
         if len({s for _, s in matches}) != 1:
             continue
         j, text = matches[0]
+        template = rules[j]["rule"]
+        if (
+            error is not None
+            and template[0][0] == "except"
+            and error.partition(":")[0] not in set(template[1]) - set(template[0])
+        ):
+            continue
         if not tokens(text):
             continue
         answer = {"edits": [{"line": n, "replacement": text}]}
