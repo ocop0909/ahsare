@@ -34,10 +34,7 @@ fn recursive_calls_are_built_side_by_side() {
     // `build` and `fib` among them: a Python program's whole numbers have no bound, so it
     // takes the dynamic backend anyway.
     assert_eq!(c.matches("ahs_fork_two(ahs_pw_").count(), 5, "five places");
-    // In a program of Ahsare's own rules, a function of plain numbers is left to the typed
-    // backend.
-    let ahs = "fn fib(n):\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\nprint(fib(20))\n";
-    assert_eq!(dynamic_c(ahs).matches("ahs_fork_two(ahs_pw_").count(), 0, "{ahs}");
+
 }
 
 #[test]
