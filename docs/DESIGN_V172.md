@@ -1,49 +1,38 @@
-# DESIGN V172: two numbers beside a class that takes `+` pay nothing for it
+# Ahsare 0.4: two recursive calls side by side
 
-Since DESIGN_V64, an operator that one of the program's classes takes (`__add__`,
-`__mul__`, `__lt__`, ...) is a call of a function written for the program, at every place
-the operator stands:
+> **Türkçe özet:** `ahsare run`'da kendini çağıran bir işlevin `return` satırında hiçbir şeyi değiştirmeyen iki çağrı varsa (`return weight(n.left) + weight(n.right)`, `return merge(msort(sol), msort(sag))`, `return qs(az) + esit + qs(cok)`) bu iki çağrı özyinelemenin üst katlarında iki çekirdekte aynı anda yapılıyor; alt katlar yine yazıldığı gibi çalışıyor.
+> - **Yapılan.** Şimdiye kadar çok çekirdek yalnızca döngülerde ve liste kavrayışlarında kullanılıyordu; böl ve yönet türü işlevler (ağaç gezme, birleştirerek sıralama) tek çekirdekte kalıyordu. Artık ilk on iki kat içinde boşta bir iş parçacığı varsa ilk çağrı ona veriliyor, ikincisi burada yapılıyor. Bir yerde iki çağrının kısa sürdüğü görülürse orada bir daha bölünmüyor. Çağrılardan biri hata verirse satır tek çekirdekteki gibi baştan çalışıyor, böylece hata da aynı kalıyor.
+> - **Ölçülen.** 4 çekirdekli makinede yeni ölçüm programı (`bench/parallel/divide.py`, nesne ağacı toplamı ve birleştirerek sıralama): `ahsare run` yaklaşık 280 ms'den 196 ms'ye (Python yaklaşık 530 ms). Ağaç toplamı tek başına 190 ms'den 106 ms'ye.
+> - **Sınır.** Yalnızca sayılarla çalışan işlevler (fib gibi) yazıldığı gibi kalıyor, çünkü onları zaten makine koduna çeviren hızlı yol var; derlenen programlarda bu henüz yok; iki çağrının iki ayrı satırda olduğu biçim (`a = f(x)`, `b = f(y)`) alınmıyor.
 
-    a + b   →   __py_o_add(a, b)
+Not released yet: in `main` after 0.4.0-alpha.13.
 
-    fn __py_o_add(a, b):
-        if type(a) == "Vec":
-            return __py_c_Vec___add__(a, b)
-        return a + b
+## Why
 
-That keeps Python's meaning for objects, but every `+` of the program pays a call, a `type`
-and a comparison of texts. That includes the `+` of two plain numbers in a loop that
-never sees an object. One class with `__add__` made a loop of a million `s = s + i * 3`
-(`bench/pyspeed/ops_beside.py`) 20 times slower: 53 ms, against 2.5 ms without the class
-and 74 ms in Python.
+Every core was used for loops and comprehensions only. A function that calls itself on two halves, the shape of tree walks, merge sorts and most divide and conquer, ran on one core however big its input.
 
-## What changed
+## How
 
-- `vm.rs`: a call of such a function for `+`, `-`, `*`, `<`, `<=`, `>`, `>=` or `==` with two
-  arguments is the new instruction `OCall`. It works its two arguments out into the places a
-  call takes them from. Two numbers there are answered as `Bin` answers them (the same
-  `number_plain`), with no call. Anything else, or two numbers whose answer `Bin` would not
-  give either (a whole number past 64 bits), is the call of the function as before.
-  `/`, `//` and `%` keep the call: Python's meaning of these on numbers is not that of
-  `Bin`.
-- `vmjit_cg.rs`: machine code reads `OCall` as it reads `Bin` (two numbers of known kinds in
-  registers, anything else a step of the instruction list), and counts it with the calls
-  when it works out what an instruction may change.
+`par::fork_stmts`, for each function that calls itself (and works on more than plain numbers: those are compiled to machine code as they run, which the new statement would prevent; `par::numbers_only`): a `return` whose value holds two calls of the program's own functions that change nothing, among the operands of `a + b + ..` or the arguments of a call, the rest changing nothing either (`par::fork_pair`). It becomes
 
-## Measured
+```text
+if __par_fork_try():
+    fk = __par_fork("__par_fork_N", [captured])
+    if fk[0]:
+        return <value with fk[1] and fk[2] for the calls>
+    else:
+        return <value as written>
+else:
+    return <value as written>
+```
 
-- `bench/pyspeed/ops_beside.py`: 53 / 7.2 ms (main / new; Python 74). Instructions 131M /
-  19M (200,000 passes).
-- `bench/pyspeed/vec_ops.py` (bodies moved by vectors with `__add__` and `__mul__`): 109 /
-  90 ms, Python 45 to 52. Objects stay behind Python here: every step makes two objects
-  and calls three functions (DESIGN_V168 made the objects cheaper).
+with `__par_fork_N(side)` made to give the first call or the second. `__par_fork_try` is cheap: true at call depth 12 or less, with threads allowed and one idle, so the deep levels run as written. `__par_fork` sets an idle kept thread aside (`interpreter::forks`: a queue served by threads kept for it; a call is queued only when a thread is idle for it, so a thread that hands over a call itself cannot wait on itself), makes the first call there and the second here, and waits for both. Two calls seen to take under 0.3 ms at one place and depth are made one after the other there from then on. When either call fails, `__par_fork` says so and the statement runs as written, so the error is the one one core gives; the calls change nothing, so making them twice changes nothing either.
 
-## Checked
+## Measurements
 
-- 150 generated programs with a class that takes one to five of `+`, `+` from the right,
-  `-`, `*`, `*` from the right, `<`, `<=`, `>`, `==`. Each applies every operator to objects,
-  whole numbers, floats, `True`, `2**63 - 1`, `2**70`, texts, lists and names, inside a
-  loop and beside sums of plain numbers. Output as with the build before (145 the same as
-  Python, the same 5 different).
-- 400 general generated programs: no difference. Survey of the bench programs: same output.
-- Library tests, with `v169_tests.rs`; clippy.
+4-core cloud machine, five runs each, ms: `bench/parallel/divide.py` `ahsare run` 248 to 309 (previous main) against 194 to 226; Python 516 to 538. A tree of 300,000 objects summed: 190 to 106; a merge sort of 200,000 numbers: 288 to 211. Built programs are unchanged (103 to 114 for `divide.py`).
+
+## Checks
+
+- `v172_tests.rs`: a tree of records, a merge sort, a call that fails deep down on one side (the error is one core's): the interpreter prints what it prints with the analysis off; a function of plain numbers is left as written.
+- 150 random programs (665 places taken) of tree sums, merge sorts, quick sorts, text joins and counts whose halves fail on some inputs, over inputs of 0 to 3,000 elements: on one thread, forced and with defaults the same; on one thread the same as the previous main.

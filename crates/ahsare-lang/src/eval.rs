@@ -1687,6 +1687,12 @@ impl AhsareInterpreter {
             if &*c.name == crate::par::PAR_PRE {
                 return self.par_pre(args, (act.depth, n1));
             }
+            if &*c.name == crate::par::PAR_FORK {
+                return self.par_fork(args, (act.depth, n1));
+            }
+            if &*c.name == crate::par::PAR_FORK_TRY {
+                return Ok(self.par_fork_try((act.depth, n1)));
+            }
             if &*c.name == crate::par::PAR_OK {
                 return Ok(crate::interpreter::par_ok(args));
             }

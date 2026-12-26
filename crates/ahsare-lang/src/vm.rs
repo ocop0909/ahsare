@@ -336,7 +336,7 @@ pub(crate) enum Op {
     /// `a + b` (and `-`, `*`, `<`, `<=`, `>`, `>=`, `==`) of a program whose classes take
     /// that operator: two numbers at `base` and `base + 1` are answered here, and anything
     /// else is a [`Op::Call`] of `f`, the operator's function (`habit_ops.rs`,
-    /// docs/DESIGN_V172.md).
+    /// docs/DESIGN_V174.md).
     OCall {
         op: BinOp,
         rel: u16,
@@ -6562,6 +6562,15 @@ impl AhsareInterpreter {
             let r = crate::interpreter::par_ok(&slots[base..base + argc]);
             clear(slots, base as Slot, (base + argc) as Slot);
             return Ok(r);
+        }
+        if name == crate::par::PAR_FORK_TRY {
+            clear(slots, base as Slot, (base + argc) as Slot);
+            return Ok(self.par_fork_try((depth, nest)));
+        }
+        if name == crate::par::PAR_FORK {
+            let args: Vec<Value> = slots[base..base + argc].to_vec();
+            clear(slots, base as Slot, (base + argc) as Slot);
+            return self.par_fork(&args, (depth, nest));
         }
         if name == crate::par::PAR_MAP || name == crate::par::PAR_PRE {
             let args: Vec<Value> = slots[base..base + argc].to_vec();

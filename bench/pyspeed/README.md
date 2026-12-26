@@ -118,7 +118,7 @@ Two walks written the way Python programmers write them (docs/DESIGN_V158.md):
 
 ## Classes that take operators
 
-`ops_beside.py` (docs/DESIGN_V172.md): a class with `__add__` beside a loop of a million
+`ops_beside.py` (docs/DESIGN_V174.md): a class with `__add__` beside a loop of a million
 sums of plain numbers. `vec_ops.py`: 200 bodies moved 500 times by vectors with `__add__`
 and `__mul__`.
 
