@@ -1244,6 +1244,322 @@ AHS_FN AV ahs_f___py_zfill(AV s, AV n) { return ahs_py_pad(s, n, ahs_unit(), 0, 
 AHS_FN AV ahs_f___py_center(AV s, AV n, AV c) { return ahs_py_pad(s, n, c, 1, "center"); }
 AHS_FN AV ahs_f___py_ljust(AV s, AV n, AV c) { return ahs_py_pad(s, n, c, 2, "ljust"); }
 AHS_FN AV ahs_f___py_rjust(AV s, AV n, AV c) { return ahs_py_pad(s, n, c, 3, "rjust"); }
+/* A list, made a tuple under Python's rules (`tuple_or_list` in pyrt.rs). */
+static AV ahs_py_tuple_or_list(AV l) {
+    if (ahs_py_order) l.u.l->tuple = 1;
+    return l;
+}
+/* A whole number argument as Python reads it: a `Bool` is 0 or 1. */
+static int64_t ahs_py_whole_arg(AV v) {
+    if (v.tag == AT_INT) return v.u.i;
+    if (v.tag == AT_BOOL) return v.u.b ? 1 : 0;
+    ahs_fail("TypeError: '%s' object cannot be interpreted as an integer", ahs_kind_name(v));
+}
+/* The text a text method is called on. */
+static AStr *ahs_py_text_of(AV v, const char *method) {
+    if (v.tag != AT_STR)
+        ahs_fail("AttributeError: '%s' object has no attribute '%s'", ahs_kind_name(v), method);
+    return v.u.s;
+}
+/* `bisect_left(xs, v)` (`right` 0) and `bisect_right` by Python's `<` (`bisect` in pyrt.rs). */
+static AV ahs_py_bisect(AV xs, AV v, int right) {
+    size_t lo = 0, hi;
+    if (xs.tag != AT_LIST)
+        ahs_fail("TypeError: object of type '%s' has no len()", ahs_kind_name(xs));
+    hi = xs.u.l->len;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        AV item = xs.u.l->items[mid];
+        int before;
+        if (item.tag == AT_INT && v.tag == AT_INT)
+            before = right ? !(v.u.i < item.u.i) : item.u.i < v.u.i;
+        else
+            before = right ? !ahs_cmp(AHS_LT, v, item).u.b : ahs_cmp(AHS_LT, item, v).u.b;
+        if (before)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return ahs_int((int64_t)lo);
+}
+AHS_FN AV ahs_f___py_bisect_left(AV xs, AV v) { return ahs_py_bisect(xs, v, 0); }
+AHS_FN AV ahs_f___py_bisect_right(AV xs, AV v) { return ahs_py_bisect(xs, v, 1); }
+/* Python's `divmod(a, b)` (`divmod` in pyrt.rs). */
+AHS_FN AV ahs_f___py_divmod(AV a, AV b) {
+    AV out, q, m;
+    int na = a.tag == AT_INT || a.tag == AT_FLOAT || a.tag == AT_BOOL || a.tag == AT_BIG;
+    int nb = b.tag == AT_INT || b.tag == AT_FLOAT || b.tag == AT_BOOL || b.tag == AT_BIG;
+    if (!na || !nb)
+        ahs_fail("TypeError: unsupported operand type(s) for divmod(): '%s' and '%s'",
+                 ahs_kind_name(a), ahs_kind_name(b));
+    if ((a.tag == AT_INT || a.tag == AT_BOOL) && (b.tag == AT_INT || b.tag == AT_BOOL)) {
+        int64_t x = a.tag == AT_INT ? a.u.i : a.u.b, y = b.tag == AT_INT ? b.u.i : b.u.b;
+        if (y == 0) ahs_fail("ZeroDivisionError: integer division or modulo by zero");
+        if (!(x == INT64_MIN && y == -1)) {
+            int64_t qi = x / y, r = x % y;
+            if (r != 0 && ((r < 0) != (y < 0))) {
+                qi--;
+                r += y;
+            }
+            out = ahs_list_new(2);
+            ahs_list_push_move(out, ahs_int(qi));
+            ahs_list_push_move(out, ahs_int(r));
+            return ahs_py_tuple_or_list(out);
+        }
+    }
+    if ((b.tag == AT_FLOAT && b.u.f == 0.0) || (b.tag == AT_INT && b.u.i == 0) ||
+        (b.tag == AT_BOOL && !b.u.b))
+        ahs_fail(a.tag == AT_FLOAT || b.tag == AT_FLOAT
+                     ? "ZeroDivisionError: float divmod()"
+                     : "ZeroDivisionError: integer division or modulo by zero");
+    /* A `Bool` is 0 or 1, and a whole number past 64 bits beside a Float is a Float, as
+       Python makes them. */
+    if (a.tag == AT_BOOL) a = ahs_int(a.u.b ? 1 : 0);
+    if (b.tag == AT_BOOL) b = ahs_int(b.u.b ? 1 : 0);
+    if (a.tag == AT_BIG && b.tag == AT_FLOAT) a = ahs_float(big_to_double(a.u.g));
+    if (b.tag == AT_BIG && a.tag == AT_FLOAT) b = ahs_float(big_to_double(b.u.g));
+    m = ahs_f___py_mod(a, b);
+    if (a.tag == AT_FLOAT || b.tag == AT_FLOAT) {
+        q = ahs_f___py_fdiv(a, b);
+    } else {
+        AV d = ahs_arith('-', a, m);
+        q = ahs_arith('/', d, b);
+        ahs_release(d);
+    }
+    out = ahs_list_new(2);
+    ahs_list_push_move(out, q);
+    ahs_list_push_move(out, m);
+    return ahs_py_tuple_or_list(out);
+}
+/* `s.partition(sep)` (`last` 0) and `s.rpartition(sep)` (`partition` in pyrt.rs). */
+static AV ahs_py_partition(AV s, AV sep, int last) {
+    AStr *t = ahs_py_text_of(s, last ? "rpartition" : "partition");
+    const char *hit = NULL, *at;
+    AV out;
+    if (sep.tag != AT_STR) ahs_fail("TypeError: must be str, not %s", ahs_kind_name(sep));
+    if (sep.u.s->len == 0) ahs_fail("ValueError: empty separator");
+    out = ahs_list_new(3);
+    if (!last) {
+        hit = ahs_memmem(t->data, t->len, sep.u.s->data, sep.u.s->len);
+    } else {
+        size_t k = 0;
+        while (k <= t->len &&
+               (at = ahs_memmem(t->data + k, t->len - k, sep.u.s->data, sep.u.s->len)) != NULL) {
+            hit = at;
+            k = (size_t)(at - t->data) + 1;
+        }
+    }
+    if (!hit) {
+        if (last) {
+            ahs_list_push_move(out, ahs_str_new("", 0));
+            ahs_list_push_move(out, ahs_str_new("", 0));
+            ahs_list_push_move(out, ahs_retain(s));
+        } else {
+            ahs_list_push_move(out, ahs_retain(s));
+            ahs_list_push_move(out, ahs_str_new("", 0));
+            ahs_list_push_move(out, ahs_str_new("", 0));
+        }
+    } else {
+        size_t i = (size_t)(hit - t->data), after = i + sep.u.s->len;
+        ahs_list_push_move(out, ahs_str_new(t->data, i));
+        ahs_list_push_move(out, ahs_retain(sep));
+        ahs_list_push_move(out, ahs_str_new(t->data + after, t->len - after));
+    }
+    return ahs_py_tuple_or_list(out);
+}
+AHS_FN AV ahs_f___py_partition(AV s, AV sep) { return ahs_py_partition(s, sep, 0); }
+AHS_FN AV ahs_f___py_rpartition(AV s, AV sep) { return ahs_py_partition(s, sep, 1); }
+/* `s.replace(a, b, n)` (`replace_n` in pyrt.rs). */
+AHS_FN AV ahs_f___py_replace_n(AV s, AV a, AV b, AV n) {
+    AStr *t = ahs_py_text_of(s, "replace");
+    SB out = {NULL, 0, 0};
+    int64_t k;
+    size_t most, done = 0, at = 0;
+    if (a.tag != AT_STR)
+        ahs_fail("TypeError: replace() argument 1 must be str, not %s", ahs_kind_name(a));
+    if (b.tag != AT_STR)
+        ahs_fail("TypeError: replace() argument 2 must be str, not %s", ahs_kind_name(b));
+    k = ahs_py_whole_arg(n);
+    most = k < 0 ? (size_t)-1 : (size_t)k;
+    if (a.u.s->len == 0) {
+        while (at < t->len) {
+            size_t step = (size_t)utf8_len((unsigned char)t->data[at]);
+            if (done < most) {
+                sb_put(&out, b.u.s->data, b.u.s->len);
+                done++;
+            }
+            sb_put(&out, t->data + at, step);
+            at += step;
+        }
+        if (done < most) sb_put(&out, b.u.s->data, b.u.s->len);
+        return sb_finish(&out);
+    }
+    while (done < most) {
+        const char *hit = ahs_memmem(t->data + at, t->len - at, a.u.s->data, a.u.s->len);
+        if (!hit) break;
+        sb_put(&out, t->data + at, (size_t)(hit - (t->data + at)));
+        sb_put(&out, b.u.s->data, b.u.s->len);
+        at = (size_t)(hit - t->data) + a.u.s->len;
+        done++;
+    }
+    if (done == 0) {
+        free(out.p);
+        return ahs_retain(s);
+    }
+    sb_put(&out, t->data + at, t->len - at);
+    return sb_finish(&out);
+}
+/* The byte where the code point before byte `k` of `p` starts. */
+static size_t ahs_utf8_back(const char *p, size_t k) {
+    do k--;
+    while (k > 0 && ((unsigned char)p[k] & 0xC0) == 0x80);
+    return k;
+}
+/* Whether the code point at byte `k` of `t` is Python's whitespace, and its length. */
+static int ahs_space_at(const AStr *t, size_t k, size_t *len) {
+    return ahs_py_space(ahs_utf8_at((const unsigned char *)t->data + k, t->len - k, len));
+}
+/* `s.split(sep, n)` (`from_end` 0) and `s.rsplit(sep, n)`: `sep` a text or `None` for
+   whitespace (`split_n` in pyrt.rs). */
+static AV ahs_py_split_n(AV s, AV sepv, AV n, int from_end) {
+    AStr *t = ahs_py_text_of(s, from_end ? "rsplit" : "split");
+    AV out;
+    int64_t k = ahs_py_whole_arg(n);
+    size_t most = k < 0 ? (size_t)-1 : (size_t)k, len, i;
+    /* Every argument checked before the list is made: a failure leaves nothing behind. */
+    if (sepv.tag != AT_UNIT && sepv.tag != AT_STR)
+        ahs_fail("TypeError: must be str or None, not %s", ahs_kind_name(sepv));
+    if (sepv.tag == AT_STR && sepv.u.s->len == 0) ahs_fail("ValueError: empty separator");
+    out = ahs_list_new(4);
+    if (sepv.tag == AT_UNIT) {
+        if (!from_end) {
+            size_t lo = 0;
+            while (lo < t->len && ahs_space_at(t, lo, &len)) lo += len;
+            while (lo < t->len) {
+                size_t hi = lo;
+                if (out.u.l->len == most) {
+                    ahs_list_push_move(out, ahs_str_new(t->data + lo, t->len - lo));
+                    break;
+                }
+                while (hi < t->len && !ahs_space_at(t, hi, &len)) hi += len;
+                ahs_list_push_move(out, ahs_str_new(t->data + lo, hi - lo));
+                lo = hi;
+                while (lo < t->len && ahs_space_at(t, lo, &len)) lo += len;
+            }
+        } else {
+            size_t hi = t->len, nparts, a, b;
+            while (hi > 0) {
+                size_t back = ahs_utf8_back(t->data, hi);
+                if (!ahs_space_at(t, back, &len)) break;
+                hi = back;
+            }
+            while (hi > 0) {
+                size_t lo = hi;
+                if (out.u.l->len == most) {
+                    ahs_list_push_move(out, ahs_str_new(t->data, hi));
+                    break;
+                }
+                while (lo > 0) {
+                    size_t back = ahs_utf8_back(t->data, lo);
+                    if (ahs_space_at(t, back, &len)) break;
+                    lo = back;
+                }
+                ahs_list_push_move(out, ahs_str_new(t->data + lo, hi - lo));
+                hi = lo;
+                while (hi > 0) {
+                    size_t back = ahs_utf8_back(t->data, hi);
+                    if (!ahs_space_at(t, back, &len)) break;
+                    hi = back;
+                }
+            }
+            nparts = out.u.l->len;
+            for (a = 0, b = nparts ? nparts - 1 : 0; a < b; a++, b--) {
+                AV x = out.u.l->items[a];
+                out.u.l->items[a] = out.u.l->items[b];
+                out.u.l->items[b] = x;
+            }
+        }
+        return out;
+    }
+    if (!from_end) {
+        size_t at = 0;
+        while (1) {
+            const char *hit = out.u.l->len == most ? NULL
+                              : ahs_memmem(t->data + at, t->len - at, sepv.u.s->data, sepv.u.s->len);
+            if (!hit) {
+                ahs_list_push_move(out, ahs_str_new(t->data + at, t->len - at));
+                break;
+            }
+            ahs_list_push_move(out, ahs_str_new(t->data + at, (size_t)(hit - (t->data + at))));
+            at = (size_t)(hit - t->data) + sepv.u.s->len;
+        }
+    } else {
+        /* From the end: the last match at or before `end`, as `str::rsplitn` finds it. */
+        size_t end = t->len, sl = sepv.u.s->len, a, b, nparts;
+        while (1) {
+            size_t found = (size_t)-1;
+            if (out.u.l->len != most && end >= sl) {
+                for (i = end - sl + 1; i-- > 0;)
+                    if (memcmp(t->data + i, sepv.u.s->data, sl) == 0) {
+                        found = i;
+                        break;
+                    }
+            }
+            if (found == (size_t)-1) {
+                ahs_list_push_move(out, ahs_str_new(t->data, end));
+                break;
+            }
+            ahs_list_push_move(out, ahs_str_new(t->data + found + sl, end - found - sl));
+            end = found;
+        }
+        nparts = out.u.l->len;
+        for (a = 0, b = nparts - 1; a < b; a++, b--) {
+            AV x = out.u.l->items[a];
+            out.u.l->items[a] = out.u.l->items[b];
+            out.u.l->items[b] = x;
+        }
+    }
+    return out;
+}
+AHS_FN AV ahs_f___py_split(AV s, AV sep, AV n) { return ahs_py_split_n(s, sep, n, 0); }
+AHS_FN AV ahs_f___py_rsplit(AV s, AV sep, AV n) { return ahs_py_split_n(s, sep, n, 1); }
+/* `s.find(part, start, end)` (`count` 0) and `s.count(...)`, places in characters
+   (`find_from` in pyrt.rs). */
+static AV ahs_py_find_from(AV s, AV part, AV start, AV end, int count) {
+    AStr *t;
+    if (count && s.tag == AT_LIST)
+        ahs_fail("TypeError: %s.count() takes exactly one argument (%d given)", ahs_kind_name(s),
+                 end.tag == AT_UNIT ? 2 : 3);
+    t = ahs_py_text_of(s, count ? "count" : "find");
+    int64_t n, a, b;
+    size_t from, to;
+    if (part.tag != AT_STR) ahs_fail("TypeError: must be str, not %s", ahs_kind_name(part));
+    n = (int64_t)ahs_str_chars(t);
+    a = start.tag == AT_UNIT ? 0 : ahs_py_whole_arg(start);
+    if (a < 0) a = a + n < 0 ? 0 : a + n;
+    b = end.tag == AT_UNIT ? n : ahs_py_whole_arg(end);
+    if (b < 0) b = b + n < 0 ? 0 : b + n;
+    if (b > n) b = n;
+    if (a > n || b < a) return ahs_int(count ? 0 : -1);
+    from = ahs_str_offset(t, (size_t)a);
+    to = ahs_str_offset(t, (size_t)b);
+    if (count) {
+        int64_t c = 0;
+        const char *p = t->data + from, *stop = t->data + to, *hit;
+        if (part.u.s->len == 0) return ahs_int(b - a + 1);
+        while ((hit = ahs_memmem(p, (size_t)(stop - p), part.u.s->data, part.u.s->len)) != NULL) {
+            c++;
+            p = hit + part.u.s->len;
+        }
+        return ahs_int(c);
+    } else {
+        const char *hit = ahs_memmem(t->data + from, to - from, part.u.s->data, part.u.s->len);
+        if (!hit) return ahs_int(-1);
+        return ahs_int(a + (int64_t)utf8_count(t->data + from, (size_t)(hit - (t->data + from))));
+    }
+}
+AHS_FN AV ahs_f___py_find_from(AV s, AV p, AV a, AV b) { return ahs_py_find_from(s, p, a, b, 0); }
+AHS_FN AV ahs_f___py_count_from(AV s, AV p, AV a, AV b) { return ahs_py_find_from(s, p, a, b, 1); }
 /* `(a - ((a % k) + k) % k) / k` of a value whose kind is known only when the program runs:
    Python's `a // k` (`floored_div_general` in vm.rs). */
 AHS_FN AV ahs_py_floordivk(AV a, int64_t k) {
