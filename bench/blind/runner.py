@@ -72,6 +72,9 @@ def check(root, mode, *nodes):
             timeout=420 if mode == "suite" else 60,
             check=False,
         )
+        if p.returncode == 1 and mode == "smoke":
+            # A proposed edit can break imports before pytest starts.
+            return {"code": 1, "counts": {"startup": 1}, "failed": []}
         if p.returncode == 137:
             return {"code": 137, "counts": {}, "failed": []}
         if p.returncode:
