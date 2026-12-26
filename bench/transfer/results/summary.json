@@ -1,0 +1,309 @@
+{
+  "cases": {
+    "215": {
+      "compact": {
+        "accepted": 0,
+        "beforeRetry": 0,
+        "inputs": 1025,
+        "invalidSyntax": 0,
+        "local": 0,
+        "outcome": "report example failed",
+        "outputs": 78,
+        "passed": 0,
+        "repeatReplies": 1,
+        "requests": 2,
+        "seconds": 93.48,
+        "tokens": 1103
+      },
+      "full": {
+        "accepted": 0,
+        "beforeRetry": 0,
+        "inputs": 1261,
+        "invalidSyntax": 0,
+        "local": 0,
+        "outcome": "report example failed",
+        "outputs": 78,
+        "passed": 0,
+        "repeatReplies": 1,
+        "requests": 2,
+        "seconds": 111.82,
+        "tokens": 1339
+      },
+      "guarded": {
+        "accepted": 0,
+        "beforeRetry": 0,
+        "inputs": 838,
+        "invalidSyntax": 0,
+        "local": 2,
+        "outcome": "repeated patch",
+        "outputs": 75,
+        "passed": 0,
+        "repeatReplies": 0,
+        "requests": 2,
+        "seconds": 84.29,
+        "tokens": 913
+      }
+    },
+    "224": {
+      "compact": {
+        "accepted": 0,
+        "beforeRetry": 0,
+        "inputs": 1729,
+        "invalidSyntax": 2,
+        "local": 0,
+        "outcome": "syntax or indentation",
+        "outputs": 362,
+        "passed": 0,
+        "repeatReplies": 0,
+        "requests": 2,
+        "seconds": 225.2,
+        "tokens": 2091
+      },
+      "full": {
+        "accepted": 0,
+        "beforeRetry": 0,
+        "inputs": 2174,
+        "invalidSyntax": 0,
+        "local": 0,
+        "outcome": "report example failed",
+        "outputs": 232,
+        "passed": 0,
+        "repeatReplies": 1,
+        "requests": 2,
+        "seconds": 246.92,
+        "tokens": 2406
+      },
+      "guarded": {
+        "accepted": 0,
+        "beforeRetry": 0,
+        "inputs": 1403,
+        "invalidSyntax": 1,
+        "local": 24,
+        "outcome": "report example failed",
+        "outputs": 190,
+        "passed": 0,
+        "repeatReplies": 0,
+        "requests": 2,
+        "seconds": 170.43,
+        "tokens": 1593
+      }
+    },
+    "241": {
+      "compact": {
+        "accepted": 0,
+        "beforeRetry": 0,
+        "inputs": 2209,
+        "invalidSyntax": 2,
+        "local": 0,
+        "outcome": "syntax or indentation",
+        "outputs": 422,
+        "passed": 0,
+        "repeatReplies": 1,
+        "requests": 2,
+        "seconds": 286.0,
+        "tokens": 2631
+      },
+      "full": {
+        "accepted": 0,
+        "beforeRetry": 0,
+        "inputs": 2367,
+        "invalidSyntax": 2,
+        "local": 0,
+        "outcome": "syntax or indentation",
+        "outputs": 182,
+        "passed": 0,
+        "repeatReplies": 1,
+        "requests": 2,
+        "seconds": 256.85,
+        "tokens": 2549
+      },
+      "guarded": {
+        "accepted": 0,
+        "beforeRetry": 0,
+        "inputs": 1851,
+        "invalidSyntax": 0,
+        "local": 12,
+        "outcome": "report example failed",
+        "outputs": 118,
+        "passed": 0,
+        "repeatReplies": 0,
+        "requests": 2,
+        "seconds": 197.92,
+        "tokens": 1969
+      }
+    },
+    "380": {
+      "compact": {
+        "accepted": 0,
+        "beforeRetry": 0,
+        "inputs": 1044,
+        "invalidSyntax": 2,
+        "local": 0,
+        "outcome": "syntax or indentation",
+        "outputs": 76,
+        "passed": 0,
+        "repeatReplies": 1,
+        "requests": 2,
+        "seconds": 106.48,
+        "tokens": 1120
+      },
+      "full": {
+        "accepted": 0,
+        "beforeRetry": 0,
+        "inputs": 1044,
+        "invalidSyntax": 2,
+        "local": 0,
+        "outcome": "syntax or indentation",
+        "outputs": 76,
+        "passed": 0,
+        "repeatReplies": 1,
+        "requests": 2,
+        "seconds": 106.65,
+        "tokens": 1120
+      },
+      "guarded": {
+        "accepted": 1,
+        "beforeRetry": 0,
+        "inputs": 861,
+        "invalidSyntax": 1,
+        "local": 8,
+        "outcome": "selected",
+        "outputs": 92,
+        "passed": 1,
+        "repeatReplies": 0,
+        "requests": 2,
+        "seconds": 96.52,
+        "tokens": 953
+      }
+    },
+    "879": {
+      "compact": {
+        "accepted": 0,
+        "beforeRetry": 0,
+        "inputs": 1561,
+        "invalidSyntax": 0,
+        "local": 0,
+        "outcome": "report example failed",
+        "outputs": 130,
+        "passed": 0,
+        "repeatReplies": 1,
+        "requests": 2,
+        "seconds": 82.96,
+        "tokens": 1691
+      },
+      "full": {
+        "accepted": 0,
+        "beforeRetry": 0,
+        "inputs": 2575,
+        "invalidSyntax": 2,
+        "local": 0,
+        "outcome": "syntax or indentation",
+        "outputs": 119,
+        "passed": 0,
+        "repeatReplies": 0,
+        "requests": 2,
+        "seconds": 128.2,
+        "tokens": 2694
+      },
+      "guarded": {
+        "accepted": 0,
+        "beforeRetry": 0,
+        "inputs": 1349,
+        "invalidSyntax": 0,
+        "local": 19,
+        "outcome": "nonunique fragment",
+        "outputs": 88,
+        "passed": 0,
+        "repeatReplies": 0,
+        "requests": 2,
+        "seconds": 77.39,
+        "tokens": 1437
+      }
+    },
+    "880": {
+      "compact": {
+        "accepted": 1,
+        "beforeRetry": 0,
+        "inputs": 475,
+        "invalidSyntax": 0,
+        "local": 0,
+        "outcome": "selected",
+        "outputs": 55,
+        "passed": 0,
+        "repeatReplies": 0,
+        "requests": 1,
+        "seconds": 28.87,
+        "tokens": 530
+      },
+      "full": {
+        "accepted": 1,
+        "beforeRetry": 0,
+        "inputs": 479,
+        "invalidSyntax": 0,
+        "local": 0,
+        "outcome": "selected",
+        "outputs": 55,
+        "passed": 0,
+        "repeatReplies": 0,
+        "requests": 1,
+        "seconds": 29.76,
+        "tokens": 534
+      },
+      "guarded": {
+        "accepted": 1,
+        "beforeRetry": 0,
+        "inputs": 416,
+        "invalidSyntax": 0,
+        "local": 5,
+        "outcome": "selected",
+        "outputs": 52,
+        "passed": 0,
+        "repeatReplies": 0,
+        "requests": 1,
+        "seconds": 34.51,
+        "tokens": 468
+      }
+    }
+  },
+  "totals": {
+    "compact": {
+      "accepted": 1,
+      "beforeRetry": 0,
+      "inputs": 8043,
+      "invalidSyntax": 6,
+      "local": 0,
+      "outputs": 1123,
+      "passed": 0,
+      "repeatReplies": 4,
+      "requests": 11,
+      "tokens": 9166,
+      "tokensPerPass": null
+    },
+    "full": {
+      "accepted": 1,
+      "beforeRetry": 0,
+      "inputs": 9900,
+      "invalidSyntax": 6,
+      "local": 0,
+      "outputs": 742,
+      "passed": 0,
+      "repeatReplies": 4,
+      "requests": 11,
+      "tokens": 10642,
+      "tokensPerPass": null
+    },
+    "guarded": {
+      "accepted": 2,
+      "beforeRetry": 0,
+      "inputs": 6718,
+      "invalidSyntax": 2,
+      "local": 70,
+      "outputs": 615,
+      "passed": 1,
+      "repeatReplies": 0,
+      "requests": 11,
+      "tokens": 7333,
+      "tokensPerPass": 7333.0
+    }
+  }
+}
