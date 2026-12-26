@@ -485,12 +485,28 @@ fn pure(op: &str, args: &[Value]) -> Result<Value, LangError> {
             let found = match at(args, 0) {
                 Value::Model(r) => r.get(&name).cloned(),
                 Value::Map(m) => m.get(name.as_str()).cloned(),
-                other => {
-                    return Err(err(format!(
-                        "`{op}` reads the objects of the program's own classes, found {}",
-                        crate::stdlib::type_name(other)
-                    )))
-                }
+                // A number, a text, a list or `None`: a name Python's type of it does not
+                // have is no attribute, so `hasattr` is false and `getattr` gives its
+                // default (docs/DESIGN_V201.md).
+                other => match builtin_has(other, &name) {
+                    Some(false) => {
+                        return match op {
+                            "hasattr" => Ok(Value::Bool(false)),
+                            _ if args.len() == 4 => Ok(args[2].clone()),
+                            _ => Err(err(format!(
+                                "AttributeError: '{}' object has no attribute '{name}'",
+                                py_type(other)
+                            ))),
+                        };
+                    }
+                    Some(true) if op == "hasattr" => return Ok(Value::Bool(true)),
+                    _ => {
+                        return Err(err(format!(
+                            "`{op}` reads the objects of the program's own classes, found {}",
+                            crate::stdlib::type_name(other)
+                        )))
+                    }
+                },
             };
             let method = items(at(args, args.len() - 1))
                 .iter()
@@ -2045,5 +2061,56 @@ mod tests {
         assert!(m("a.txt", "*.txt") && m("abc", "a?c") && m("x1", "x[0-9]") && m("", "*"));
         assert!(!m("a.txt", "*.tx") && !m("x1", "x[!0-9]") && !m("ab", "a"));
         assert!(m("aXbXc", "a*X*c") && m("[a", "[a"));
+    }
+}
+
+/// Whether Python's type of `v` has the attribute `name`: `None` for a value whose type is not
+/// one of these, and for a name of the `__` kind, which this does not know.
+fn builtin_has(v: &Value, name: &str) -> Option<bool> {
+    const INT: &[&str] = &[
+        "real", "imag", "numerator", "denominator", "conjugate", "bit_length", "bit_count",
+        "to_bytes", "as_integer_ratio", "is_integer",
+    ];
+    const FLOAT: &[&str] = &["real", "imag", "conjugate", "is_integer", "hex", "as_integer_ratio"];
+    const STR: &[&str] = &[
+        "capitalize", "casefold", "center", "count", "encode", "endswith", "expandtabs", "find",
+        "format", "format_map", "index", "isalnum", "isalpha", "isascii", "isdecimal",
+        "isdigit", "isidentifier", "islower", "isnumeric", "isprintable", "isspace", "istitle",
+        "isupper", "join", "ljust", "lower", "lstrip", "maketrans", "partition",
+        "removeprefix", "removesuffix", "replace", "rfind", "rindex", "rjust", "rpartition",
+        "rsplit", "rstrip", "split", "splitlines", "startswith", "strip", "swapcase", "title",
+        "translate", "upper", "zfill",
+    ];
+    const LIST: &[&str] = &[
+        "append", "clear", "copy", "count", "extend", "index", "insert", "pop", "remove",
+        "reverse", "sort",
+    ];
+    const TUPLE: &[&str] = &["count", "index"];
+    if name.starts_with("__") {
+        return None;
+    }
+    let names: &[&str] = match v {
+        Value::Int(_) | Value::Big(_) | Value::Bool(_) => INT,
+        Value::Float(_) => FLOAT,
+        Value::Str(_) => STR,
+        Value::List(l) if l.is_tuple() => TUPLE,
+        Value::List(l) if !l.shape().is_bytes() => LIST,
+        Value::Unit => &[],
+        _ => return None,
+    };
+    Some(names.contains(&name))
+}
+
+/// Python's name for the type of a value [`builtin_has`] knows.
+fn py_type(v: &Value) -> &'static str {
+    match v {
+        Value::Int(_) | Value::Big(_) => "int",
+        Value::Bool(_) => "bool",
+        Value::Float(_) => "float",
+        Value::Str(_) => "str",
+        Value::List(l) if l.is_tuple() => "tuple",
+        Value::List(_) => "list",
+        Value::Unit => "NoneType",
+        _ => "object",
     }
 }
