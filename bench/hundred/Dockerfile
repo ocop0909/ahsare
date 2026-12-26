@@ -6,3 +6,5 @@ WORKDIR /tmp
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 HOME=/tmp LANG=C.UTF-8 TZ=UTC PYTHONPATH=/tmp/tree/docs/advanced
 USER 65534:65534
 ENTRYPOINT ["python","-B","/probe.py"]
+# PyDash keeps reveal_type samples in a separate mypy-only suite.
+ENV PYTEST_ADDOPTS=--ignore=tests/pytest_mypy_testing
