@@ -80,6 +80,12 @@ const OF_PYTHON: &str = "py:";
 /// The helper functions, in Ahsare. Each is added to a program that calls it; none calls
 /// another. They are written with what every engine runs.
 const PRELUDE: &str = r#"
+fn __py_allg(xs):
+    return all(xs)
+
+fn __py_anyg(xs):
+    return any(xs)
+
 fn __py_range(a, b, s):
     if s == 0:
         raise "range() needs a step other than 0"
