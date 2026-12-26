@@ -1,10 +1,24 @@
-import {readFileSync,writeFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {mkdirSync,readFileSync,writeFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {examples,invoke,run,proposals,withChecker,permitted,validExamples} from './checked_code.mjs';
 
+// Include the exact decisions, not just totals that could hide offsetting
+// regressions. Training losses can differ by a rounding bit across CPUs.
+if(process.argv[2]==='compare') {
+  const reports=['linux','darwin','win32'].map(platform=>
+    JSON.parse(readFileSync(join(process.argv[3],'code-'+platform+'.json'),'utf8')));
+  for(const report of reports) {
+    assert.equal(report.length,4);
+    for(const result of report) assert.equal(result.decisions.length,124);
+    assert.deepEqual(report,reports[0]);
+  }
+  console.log('124 decisions agree on all three platforms for each seed and the baseline');
+  process.exit(0);
+}
+const reports=[];
 const cli=resolve(process.argv[2]);
 const dir=mkdtempSync(join(tmpdir(),'ahsare-cases-'));
 const training=join(examples,'train.txt');
@@ -75,7 +89,7 @@ try {
     for(const options of candidates) assert.equal(new Set(options).size,3);
     if(seed===789) assert.deepEqual(proposals(cli,model,cases),candidates);
     const groups=[metrics(),metrics()], total=metrics();
-    const errors=[];
+    const errors=[], decisions=[];
     const oneAnswer={correct:0,wrong:0,unresolved:0};
     withChecker(cli,({choose,evaluate})=>{
       for(const [i,t] of cases.entries()) {
@@ -86,6 +100,7 @@ try {
         const first=decision.attempts[0].match&&evaluate(options[0],t.kind,more).match;
         const passed=decision.firstMatch===options[0]?first:
           !!decision.firstMatch&&evaluate(decision.firstMatch,t.kind,more).match;
+        decisions.push([options[0],decision.source,decision.witness,passed]);
         for(const s of [total,groups[t.group]]) record(s,first,decision,passed);
         if(decision.witness.length) {
           // Explicitly separate simulated user help from autonomous results.
@@ -110,6 +125,7 @@ try {
         try { options=proposals(cli,model,[t])[0]; }
         catch(e) {
           if(!/E_TYPE_CONFLICT|E_WORD/.test(e.message)) throw e;
+          decisions.push([null,null,[],false]);
           extra.tasks++;
           extra.rejected++;
           extraErrors.push({index,rejected:true});
@@ -120,10 +136,12 @@ try {
         const passed=decision.firstMatch===options[0]?first:
           !!decision.firstMatch&&evaluate(decision.firstMatch,t.kind,t.test).match;
         record(extra,first,decision,passed);
+        decisions.push([options[0],decision.source,decision.witness,passed]);
         if(decision.source&&!passed) extraErrors.push({index,selected:decision.source});
       }
     });
     assert.equal(extra.strictCorrect+extra.strictWrong+extra.ambiguous+extra.rejected,24);
+    reports.push({seed,total,groups,oneAnswer,extra,decisions});
     const data=JSON.parse(raw);
     console.log(JSON.stringify({seed,before:data.before,after:data.after,total,groups,oneAnswer,errors,extra,extraErrors}));
     assert.deepEqual(groups.map(g=>g.tasks),[50,50]);
@@ -193,5 +211,9 @@ try {
     ['Int','1 ekle sonra 2 ekle sonra 3 ekle sonra 4 ekle','E_DEPTH']
   ]) {
     rejects('complete',[model,kind,text],reason);
+  }
+  if(process.argv[3]) {
+    mkdirSync(process.argv[3],{recursive:true});
+    writeFileSync(join(process.argv[3],'code-'+process.platform+'.json'),JSON.stringify(reports));
   }
 } finally { rmSync(dir,{recursive:true,force:true}); }

@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15]
+        os: [ubuntu-latest, windows-latest, macos-26]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -18,12 +18,12 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p ahsare-cli
-      - name: Train and verify Ahsare function completions on 100 tasks
+      - name: Train and verify Ahsare function completions on 124 tasks
         shell: bash
         run: |
           cli=target/release/ahsare
           if [[ -f "$cli.exe" ]]; then cli="$cli.exe"; fi
-          node scripts/check_codegen.mjs "$cli"
+          node scripts/check_codegen.mjs "$cli" ai-results
       - name: Compare forward, reverse and AdamW step with Ahsare
         shell: bash
         run: |
@@ -73,4 +73,5 @@ jobs:
         with:
           path: results
           merge-multiple: true
+      - run: node scripts/check_codegen.mjs compare results
       - run: node scripts/ai_portability.mjs compare results/linux.json results/darwin.json results/win32.json
