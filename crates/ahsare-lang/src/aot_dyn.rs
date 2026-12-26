@@ -209,6 +209,8 @@ struct Emitter<'p> {
     acc_name: Option<String>,
     /// How far the variable of the range a parallel site walks reaches.
     par_range_bits: u8,
+    /// While the fast form of a statement is emitted (see [`Emitter::try_fast`]).
+    fast: Option<Fast>,
     /// The comprehension about to be emitted is `__py_dict`'s pairs: each goes straight
     /// into a map (docs/DESIGN_V107.md). Taken by the comprehension, so none inside it sees it.
     comp_into_map: bool,
@@ -415,6 +417,8 @@ struct TV {
     /// The value of the name the statement assigns, read as an operand of `x + e` or
     /// `x - e` (or `x += e`): a sum that grows by `e` at each pass.
     acc: bool,
+    /// An `AV` that is always a whole number (an Int, or a Big past 64 bits).
+    wide: bool,
 }
 
 impl TV {
@@ -425,7 +429,13 @@ impl TV {
             borrowed: false,
             bits: 64,
             acc: false,
+            wide: false,
         }
+    }
+
+    /// A whole number: a plain Int, or an `AV` that is always one.
+    fn whole(&self) -> bool {
+        self.rep == Rep::Int || self.wide
     }
 
     fn with_bits(mut self, bits: u8) -> TV {
@@ -471,6 +481,61 @@ struct Reps {
     /// Python programs: how far each plain Int name reaches (see [`TV::bits`]), by
     /// [`bits_key`]. A name with no entry has had nothing given to it yet.
     bits: HashMap<String, u8>,
+    /// Python programs: names held as `AV`s that are only ever given whole numbers, by
+    /// [`bits_key_local`] or [`bits_key_global`]: while each is an Int, a statement of plain
+    /// arithmetic on them runs on `int64_t`s (docs/DESIGN_V183.md).
+    wide: std::collections::BTreeSet<String>,
+    /// Names given anything else.
+    not_wide: std::collections::BTreeSet<String>,
+}
+
+/// The fast form of a statement on whole-number names held as `AV`s
+/// (docs/DESIGN_V183.md): those names are read as `int64_t`s, and an operation that leaves
+/// 64 bits jumps to `label`, where the statement runs as written.
+struct Fast {
+    names: HashSet<String>,
+    label: String,
+    jumps: bool,
+    ok: bool,
+}
+
+/// Whether `e` is plain arithmetic: whole-number literals, names, `+ - * // %`, comparisons
+/// and `-`. Nothing in it has an effect, so it can be started again from the top.
+fn fast_expr(e: &Expr) -> bool {
+    match e {
+        Expr::IntLit(..) | Expr::Var(..) => true,
+        Expr::Unary { op: UnaryOp::Neg, expr, .. } => fast_expr(expr),
+        Expr::Binary { op, left, right, .. } => {
+            matches!(
+                op,
+                BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Rem
+                    | BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+            ) && fast_expr(left)
+                && fast_expr(right)
+        }
+        _ => false,
+    }
+}
+
+fn fast_names<'e>(e: &'e Expr, out: &mut Vec<&'e str>) {
+    match e {
+        Expr::Var(n, _) => out.push(n),
+        Expr::Unary { expr, .. } => fast_names(expr, out),
+        Expr::Binary { left, right, .. } => {
+            fast_names(left, out);
+            fast_names(right, out);
+        }
+        _ => {}
+    }
 }
 
 /// The bits a whole number needs: `|n| < 2^bits`.
@@ -602,6 +667,8 @@ impl Reps {
         for (k, b) in &other.bits {
             self.raise_bits(k.clone(), *b);
         }
+        self.wide.extend(other.wide.iter().cloned());
+        self.not_wide.extend(other.not_wide.iter().cloned());
     }
 
     /// Names nothing was ever assigned to (code that cannot run) are held as `AV`s.
@@ -654,6 +721,7 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         bit_growth: HashMap::new(),
         acc_name: None,
         par_range_bits: 64,
+        fast: None,
         comp_into_map: false,
         user_fns: program.functions.iter().map(|f| f.name.as_str()).collect(),
         models: program
@@ -1455,6 +1523,36 @@ impl<'p> Emitter<'p> {
         }
     }
 
+    /// Records whether the name `c` is given a whole number (see [`Reps::wide`]).
+    fn note_wide(&mut self, c: &str, v: &TV) {
+        if !self.py {
+            return;
+        }
+        let key = match self.var_keys.get(c) {
+            Some(VarKey::Local(seq)) => bits_key_local(*seq),
+            Some(VarKey::Global(name)) => bits_key_global(name),
+            None => return,
+        };
+        if v.wide {
+            self.found.wide.insert(key);
+        } else if !matches!(v.rep, Rep::Int | Rep::Bottom) {
+            self.found.not_wide.insert(key);
+        }
+    }
+
+    /// Whether the `AV` name `c` only ever holds whole numbers, one of them past 62 bits.
+    fn var_wide(&self, c: &str) -> bool {
+        if !self.py || self.var_rep(c) != Rep::Dyn {
+            return false;
+        }
+        let key = match self.var_keys.get(c) {
+            Some(VarKey::Local(seq)) => bits_key_local(*seq),
+            Some(VarKey::Global(name)) => bits_key_global(name),
+            None => return false,
+        };
+        self.reps.wide.contains(&key) && !self.reps.not_wide.contains(&key)
+    }
+
     /// How far the plain Int name `c` reaches (64 when nothing is known).
     fn var_bits(&self, c: &str) -> u8 {
         if !self.py {
@@ -1476,6 +1574,11 @@ impl<'p> Emitter<'p> {
 
     /// The value of the C variable `c`, read for use in the statement being emitted.
     fn read_var(&mut self, c: &str) -> TV {
+        if let Some(fast) = &self.fast {
+            if fast.names.contains(c) {
+                return TV::new(format!("{c}.u.i"), Rep::Int);
+            }
+        }
         let rep = self.var_rep(c);
         if rep.is_scalar() {
             let bits = if rep == Rep::Int { self.var_bits(c) } else { 64 };
@@ -1488,6 +1591,7 @@ impl<'p> Emitter<'p> {
             }
             return TV::new(c, rep).with_bits(bits);
         }
+        let wide = self.var_wide(c);
         if self.calm {
             return TV {
                 c: c.to_string(),
@@ -1495,14 +1599,18 @@ impl<'p> Emitter<'p> {
                 borrowed: true,
                 bits: 64,
                 acc: false,
+                wide,
             };
         }
-        TV::new(self.owned(&format!("ahs_q_retain({c})")), rep)
+        let mut v = TV::new(self.owned(&format!("ahs_q_retain({c})")), rep);
+        v.wide = wide;
+        v
     }
 
     /// Gives the C variable `c` the value `v` (which stays the caller's to release).
     fn assign_var(&mut self, c: &str, v: &TV) {
         self.note_assign_bits(c, v.rep, v.bits);
+        self.note_wide(c, v);
         let rep = self.var_rep(c);
         if rep.is_scalar() {
             self.line(&format!("{c} = {};", self.coerce(v, rep)));
@@ -1815,6 +1923,136 @@ impl<'p> Emitter<'p> {
         self.cur_line.set(stmt_line(stmt));
         self.line_directive(stmt_line(stmt));
         self.calm = !stmt_is_volatile(stmt, self);
+        let fast = match stmt {
+            Stmt::Assign { name, value, .. } => self.try_fast(Some((name, None)), value)?,
+            Stmt::CompoundAssign {
+                name, op, value, ..
+            } => self.try_fast(Some((name, Some(op.bin_op()))), value)?,
+            _ => None,
+        };
+        let r = self.emit_stmt_as_written(stmt, tail);
+        if let Some(done) = fast {
+            self.line(&format!("{done}:;"));
+        }
+        r
+    }
+
+    /// The fast form of `name = value` (`name op= value` with `op`), or of a condition
+    /// (`target` None, its truth kept in `cond`), on whole-number names held as `AV`s while
+    /// each is an Int (docs/DESIGN_V183.md). Emits `if (all Ints) { fast form; goto done; }`
+    /// and the label the fast form jumps to when a step leaves 64 bits; the caller emits
+    /// the statement as written after it, then `done:`. Answers the label `done`, or None
+    /// (nothing emitted) when the statement has no such form.
+    fn try_fast(
+        &mut self,
+        target: Option<(&str, Option<BinOp>)>,
+        value: &Expr,
+    ) -> Result<Option<String>, LangError> {
+        self.try_fast_into(target, value, None)
+    }
+
+    fn try_fast_into(
+        &mut self,
+        target: Option<(&str, Option<BinOp>)>,
+        value: &Expr,
+        cond: Option<&str>,
+    ) -> Result<Option<String>, LangError> {
+        if !self.py || self.fast.is_some() || !fast_expr(value) {
+            return Ok(None);
+        }
+        let mut names = Vec::new();
+        fast_names(value, &mut names);
+        if let Some((t, _)) = target {
+            names.push(t);
+        }
+        let start = self.out.len();
+        let mut wide = Vec::new();
+        for n in names {
+            let c = self.lookup_bound(n)?;
+            if self.var_wide(&c) {
+                if !wide.contains(&c) {
+                    wide.push(c);
+                }
+            } else if self.var_rep(&c) != Rep::Int {
+                self.out.truncate(start);
+                return Ok(None);
+            }
+        }
+        let tc = match target {
+            Some((t, _)) => {
+                let c = self.lookup_bound(t)?;
+                if !wide.contains(&c) {
+                    // A plain `int64_t` target: the statement as written is fast already.
+                    self.out.truncate(start);
+                    return Ok(None);
+                }
+                Some(c)
+            }
+            None => None,
+        };
+        if wide.is_empty() {
+            self.out.truncate(start);
+            return Ok(None);
+        }
+        let slow = self.fresh("ahs_slow");
+        let done = self.fresh("ahs_done");
+        let guard = wide
+            .iter()
+            .map(|c| format!("{c}.tag == AT_INT"))
+            .collect::<Vec<_>>()
+            .join(" && ");
+        self.line(&format!("if (AHS_LIKELY({guard})) {{"));
+        self.indent += 1;
+        self.fast = Some(Fast {
+            names: wide.iter().cloned().collect(),
+            label: slow.clone(),
+            jumps: false,
+            ok: true,
+        });
+        let temps_before: usize = self.temps.iter().map(Vec::len).sum();
+        self.open();
+        let r = (|| -> Result<TV, LangError> {
+            let v = self.emit_tv(value)?;
+            Ok(match target {
+                Some((_, Some(op))) => {
+                    let cur = TV::new(format!("{}.u.i", tc.clone().unwrap_or_default()), Rep::Int);
+                    self.emit_arith(op, &cur, &v)
+                }
+                _ => v,
+            })
+        })();
+        let temps_after: usize = self.temps.iter().map(Vec::len).sum();
+        let fast = self.fast.take();
+        let fine = matches!(&r, Ok(v) if v.rep == Rep::Int || (cond.is_some() && v.rep == Rep::Bool))
+            && temps_after == temps_before
+            && fast.as_ref().is_some_and(|f| f.ok);
+        if !fine {
+            // Not plain arithmetic after all: the statement as written alone.
+            self.temps.pop();
+            self.indent -= 2;
+            self.out.truncate(start);
+            return Ok(None);
+        }
+        let v = r?;
+        match (&tc, cond) {
+            (Some(c), _) => self.line(&format!("{c}.u.i = {};", v.c)),
+            (None, Some(b)) => {
+                let t = self.truth(&v);
+                self.line(&format!("{b} = {t};"));
+            }
+            (None, None) => {}
+        }
+        self.close();
+        self.line(&format!("goto {done};"));
+        self.indent -= 1;
+        self.line("}");
+        if fast.is_some_and(|f| f.jumps) {
+            self.line(&format!("{slow}:;"));
+        }
+        Ok(Some(done))
+    }
+
+    fn emit_stmt_as_written(&mut self, stmt: &Stmt, tail: bool) -> Result<(), LangError> {
         match stmt {
             Stmt::Let { name, value, .. } => {
                 if self.at_global_level() {
@@ -1865,6 +2103,11 @@ impl<'p> Emitter<'p> {
                 self.emit_detach(name, &cname);
                 self.line(&format!("ahs_append_place(&{cname}, {});", v.av()));
                 self.note_assign(&cname, Rep::Dyn);
+                let sum = TV {
+                    wide: v.whole() && self.var_wide(&cname),
+                    ..TV::dynamic("")
+                };
+                self.note_wide(&cname, &sum);
                 self.close();
             }
             // `x = "{x}..."`: the rest of the text added to `x`, in place when it can be.
@@ -1920,6 +2163,11 @@ impl<'p> Emitter<'p> {
                 self.emit_detach(name, &cname);
                 self.line(&format!("ahs_append_place(&{cname}, {});", v.av()));
                 self.note_assign(&cname, Rep::Dyn);
+                let sum = TV {
+                    wide: v.whole() && self.var_wide(&cname),
+                    ..TV::dynamic("")
+                };
+                self.note_wide(&cname, &sum);
                 self.close();
             }
             Stmt::CompoundAssign {
@@ -2170,11 +2418,15 @@ impl<'p> Emitter<'p> {
     fn emit_cond(&mut self, cond: &Expr) -> Result<String, LangError> {
         let c = self.fresh("c");
         self.line(&format!("bool {c};"));
+        let fast = self.try_fast_into(None, cond, Some(&c))?;
         self.open();
         let v = self.emit_tv(cond)?;
         let t = self.truth(&v);
         self.line(&format!("{c} = {t};"));
         self.close();
+        if let Some(done) = fast {
+            self.line(&format!("{done}:;"));
+        }
         Ok(c)
     }
 
@@ -2211,6 +2463,28 @@ impl<'p> Emitter<'p> {
             BinOp::Div => "div",
             _ => "rem",
         };
+        if let (Some(fast), Rep::Int, Rep::Int) = (&mut self.fast, l.rep, r.rep) {
+            let label = fast.label.clone();
+            fast.jumps = true;
+            let t = self.fresh("t");
+            match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                    self.line(&format!("int64_t {t};"));
+                    self.line(&format!(
+                        "if (AHS_RARE(__builtin_{name}_overflow({}, {}, &{t}))) goto {label};",
+                        l.c, r.c
+                    ));
+                }
+                _ => {
+                    self.line(&format!(
+                        "if (AHS_RARE({b} == 0 || {b} == -1)) goto {label};",
+                        b = r.c
+                    ));
+                    self.line(&format!("const int64_t {t} = {} {ch} {};", l.c, r.c));
+                }
+            }
+            return TV::new(t, Rep::Int);
+        }
         match (l.rep, r.rep) {
             (Rep::Int, Rep::Int) if self.py => {
                 let bits = match op {
@@ -2228,7 +2502,9 @@ impl<'p> Emitter<'p> {
                     self.scalar(Rep::Int, &format!("ahs_i_{name}({}, {})", l.c, r.c))
                         .with_bits(bits.min(64))
                 } else {
-                    TV::dynamic(self.owned(&format!("ahs_w_{name}({}, {})", l.c, r.c)))
+                    let mut t = TV::dynamic(self.owned(&format!("ahs_w_{name}({}, {})", l.c, r.c)));
+                    t.wide = true;
+                    t
                 }
             }
             (Rep::Int, Rep::Int) => {
@@ -2248,7 +2524,11 @@ impl<'p> Emitter<'p> {
                 TV::new(t, Rep::Bottom)
             }
             // A Bool operand, or an `AV` whose kind is known only when the program runs.
-            _ => TV::dynamic(self.owned(&format!("ahs_q_{name}({}, {})", l.av(), r.av()))),
+            _ => {
+                let mut t = TV::dynamic(self.owned(&format!("ahs_q_{name}({}, {})", l.av(), r.av())));
+                t.wide = self.py && l.whole() && r.whole();
+                t
+            }
         }
     }
 
@@ -2721,8 +3001,18 @@ impl<'p> Emitter<'p> {
                         let bits = v.bits;
                         self.scalar(Rep::Int, &format!("ahs_i_neg({})", v.c)).with_bits(bits)
                     }
+                    (UnaryOp::Neg, Rep::Int) if self.fast.is_some() => {
+                        let label = self.fast.as_ref().map(|f| f.label.clone()).unwrap_or_default();
+                        if let Some(f) = &mut self.fast {
+                            f.jumps = true;
+                        }
+                        self.line(&format!("if (AHS_RARE({} == INT64_MIN)) goto {label};", v.c));
+                        self.scalar(Rep::Int, &format!("-{}", v.c))
+                    }
                     (UnaryOp::Neg, Rep::Int) if self.py => {
-                        TV::dynamic(self.owned(&format!("ahs_w_neg({})", v.c)))
+                        let mut t = TV::dynamic(self.owned(&format!("ahs_w_neg({})", v.c)));
+                        t.wide = true;
+                        t
                     }
                     (UnaryOp::Neg, Rep::Int) => {
                         self.scalar(Rep::Int, &format!("ahs_i_neg({})", v.c))
@@ -2738,14 +3028,18 @@ impl<'p> Emitter<'p> {
                     }
                     (UnaryOp::Neg, rep) => {
                         let t = self.owned(&format!("ahs_neg({})", v.av()));
-                        TV::new(
-                            t,
-                            if rep == Rep::Bottom {
-                                Rep::Bottom
-                            } else {
-                                Rep::Dyn
-                            },
-                        )
+                        let wide = v.wide;
+                        TV {
+                            wide,
+                            ..TV::new(
+                                t,
+                                if rep == Rep::Bottom {
+                                    Rep::Bottom
+                                } else {
+                                    Rep::Dyn
+                                },
+                            )
+                        }
                     }
                 })
             }
@@ -2906,6 +3200,7 @@ impl<'p> Emitter<'p> {
             borrowed: true,
             bits: 64,
             acc: false,
+            wide: false,
         }
     }
 
@@ -2978,7 +3273,9 @@ impl<'p> Emitter<'p> {
                     Rep::Bottom => {}
                     _ => {
                         let call = format!("ahs_q_floordivk({}, {k})", av.av());
-                        return Ok(TV::dynamic(self.owned(&call)));
+                        let mut t = TV::dynamic(self.owned(&call));
+                        t.wide = av.wide;
+                        return Ok(t);
                     }
                 }
             }
@@ -3005,7 +3302,9 @@ impl<'p> Emitter<'p> {
                 }
                 if !matches!(av.rep, Rep::Bottom) && !matches!(bv.rep, Rep::Bottom) {
                     let call = format!("ahs_q_floormod({}, {})", av.av(), bv.av());
-                    return Ok(TV::dynamic(self.owned(&call)));
+                    let mut t = TV::dynamic(self.owned(&call));
+                    t.wide = av.whole() && bv.whole();
+                    return Ok(t);
                 }
                 let r1 = self.emit_arith(BinOp::Rem, &av, &bv);
                 let r2 = self.emit_arith(BinOp::Add, &r1, &bv);
