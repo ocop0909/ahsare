@@ -1213,6 +1213,11 @@ pub(crate) const FK_TRUTH: u8 = 17;
     allow(dead_code)
 )]
 pub(crate) const FK_PUSHAT: u8 = 18;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FK_FIELD: u8 = 19;
 
 /// The fast-case kind of `op`, if it has one.
 #[cfg_attr(
@@ -1242,6 +1247,7 @@ pub(crate) fn fast_kind(op: &Op) -> Option<u8> {
         Op::MutM { .. } => FK_MUT,
         Op::JmpIf { .. } | Op::JmpIfNot { .. } => FK_TRUTH,
         Op::PushAt { .. } => FK_PUSHAT,
+        Op::Field { .. } | Op::FieldSet { op: None, .. } | Op::Rec { .. } => FK_FIELD,
         _ => return None,
     })
 }
@@ -4680,6 +4686,55 @@ impl AhsareInterpreter {
                         return FAST_SLOW;
                     }
                 }
+            }
+            Op::Field { dst, a, name } if K == FK_FIELD => {
+                // A field of an object in a place or a temporary (`self.p`, `self.p.x`), as
+                // `vm.rs` reads it; anything else is `vm.rs`'s (docs/DESIGN_V189.md).
+                let field = &root.fields[name as usize];
+                let at = a.at();
+                let val = match (a.kind(), slots.get(at)) {
+                    (LOCAL | TEMP, Some(Value::Model(record))) => match record.get(field) {
+                        Some(val) => copy_of(val),
+                        None => return FAST_SLOW,
+                    },
+                    _ => return FAST_SLOW,
+                };
+                if a.kind() == TEMP {
+                    slots[at] = Value::Unit;
+                }
+                put(&mut slots[dst as usize], val);
+            }
+            Op::FieldSet {
+                root: place,
+                val,
+                name,
+                op: None,
+            } if K == FK_FIELD && place.kind() == LOCAL => {
+                // An object, or any value, given to a field of an object in a place
+                // (`self.p = Vec(...)`), as `vm.rs` stores it (docs/DESIGN_V189.md).
+                let field = &root.fields[name as usize];
+                let at = match &slots[place.at()] {
+                    Value::Model(record) => match record.shape().find(field) {
+                        Some(at) => at,
+                        None => return FAST_SLOW,
+                    },
+                    _ => return FAST_SLOW,
+                };
+                if val.kind() == GLOBAL && !matches!(self.script.get(val.at()), Some(Some(_))) {
+                    return FAST_SLOW;
+                }
+                let Ok(rhs) = self.take(slots, consts, val) else {
+                    return FAST_SLOW;
+                };
+                let Value::Model(record) = &mut slots[place.at()] else {
+                    unreachable!("checked above");
+                };
+                record.values_mut()[at] = rhs;
+            }
+            Op::Rec { dst, base, x } if K == FK_FIELD => {
+                // An object made of its fields' values (`Vec(x, y)`'s record).
+                let val = rec_make(slots, base as usize, &root.recs[x as usize]);
+                put(&mut slots[dst as usize], val);
             }
             Op::PushAt { p, .. } if K == FK_PUSHAT => {
                 // As `vm.rs` does it: a list kept in a map under a text key gets the item
