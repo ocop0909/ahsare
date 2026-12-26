@@ -2322,6 +2322,12 @@ fn count_in_loops(program: &mut Program) {
                 match &args[0] {
                     Expr::Call { name, args, .. }
                         if (enumerate && name == "enumerate" && args.len() == 1)
+                            // `enumerate(xs, 1)`: the counter starts at a number or a name's
+                            // value, worked out once before the loop (docs/DESIGN_V180.md).
+                            || (enumerate
+                                && name == "__py_enumerate"
+                                && args.len() == 2
+                                && matches!(args[1], Expr::IntLit(..) | Expr::Var(..)))
                             || (zip && name == "zip" && args.len() == 2) =>
                     {
                         (name.clone(), args.clone())
@@ -2428,10 +2434,11 @@ fn count_in_loops(program: &mut Program) {
             put_name(item_set, item_name, Expr::Var(var.clone(), line), line),
         );
         *iter = items;
+        let start = inner.1.get(1).cloned().unwrap_or(Expr::IntLit(0, line));
         Some(vec![Stmt::Let {
             name: counter,
             ty: None,
-            value: Expr::IntLit(0, line),
+            value: start,
             line,
         }])
     }

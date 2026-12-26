@@ -2913,7 +2913,20 @@ fn enumerate_loop(s: &mut Stmt, count: &mut usize) -> Option<Stmt> {
     *count += 1;
     let seq_name = format!("__en_s{count}");
     let at = format!("__en_k{count}");
+    // A start held in a name is read once, before the loop, as `enumerate` reads it: the
+    // body may change the name (docs/DESIGN_V180.md).
+    let mut held_start = None;
     let position = match start {
+        Some(Expr::Var(name, _)) => {
+            let held = format!("__en_b{count}");
+            held_start = Some(Stmt::Let {
+                name: held.clone(),
+                ty: None,
+                value: var(&name, line),
+                line,
+            });
+            bin(BinOp::Add, var(&at, line), var(&held, line), line)
+        }
         Some(start) => bin(BinOp::Add, var(&at, line), start, line),
         None => var(&at, line),
     };
@@ -2938,19 +2951,21 @@ fn enumerate_loop(s: &mut Stmt, count: &mut usize) -> Option<Stmt> {
     let mut inner = vec![put(i_set, i_name, position), put(x_set, x_name, item_at)];
     inner.append(&mut rest);
     // A loop of one turn holds the sequence: `break` in the body ends both.
+    let mut outer: Vec<Stmt> = held_start.into_iter().collect();
+    outer.push(Stmt::For {
+        var: at,
+        iter: Expr::Range {
+            start: Box::new(Expr::IntLit(0, line)),
+            end: Box::new(call("len", vec![var(&seq_name, line)], line)),
+            line,
+        },
+        body: inner,
+        line,
+    });
     Some(Stmt::For {
         var: seq_name.clone(),
         iter: Expr::ListLit(vec![call("__py_seq", vec![seq], line)], line),
-        body: vec![Stmt::For {
-            var: at,
-            iter: Expr::Range {
-                start: Box::new(Expr::IntLit(0, line)),
-                end: Box::new(call("len", vec![var(&seq_name, line)], line)),
-                line,
-            },
-            body: inner,
-            line,
-        }],
+        body: outer,
         line,
     })
 }
