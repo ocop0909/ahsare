@@ -881,11 +881,15 @@ impl Rewriter<'_> {
             Expr::Var(name, _) => call(name, vec![element], line),
             // `str.lower`, `str.upper`, `str.strip`: the method of each element.
             Expr::FieldAccess { target, field, .. } if matches!(&**target, Expr::Var(n, _) if n == "str") => {
-                Expr::MethodCall {
-                    target: Box::new(element),
-                    method: if field == "strip" { "trim" } else { field }.to_string(),
-                    args: Vec::new(),
-                    line,
+                if field == "strip" {
+                    call(pyrt::STRIP_FN, vec![element, Expr::UnitLit(line)], line)
+                } else {
+                    Expr::MethodCall {
+                        target: Box::new(element),
+                        method: field.to_string(),
+                        args: Vec::new(),
+                        line,
+                    }
                 }
             }
             // `counts.get`, `seen.contains`: a method of one value, asked for each element.
@@ -2345,7 +2349,14 @@ impl Rewriter<'_> {
                 match (method.as_str(), args.len()) {
                     // `m.get(key)`: the empty value when the key is missing.
                     ("get", 1) if !own => args.push(Expr::UnitLit(line)),
-                    ("strip", 0) if !own => *method = "trim".to_string(),
+                    // Python's whitespace, `\x1c` to `\x1f` too (docs/DESIGN_V178.md).
+                    ("strip", 0) if !own => {
+                        *e = call(
+                            pyrt::STRIP_FN,
+                            vec![(**target).clone(), Expr::UnitLit(line)],
+                            line,
+                        );
+                    }
                     ("copy", 0) if !own => {
                         *e = call(COPY_FN, vec![(**target).clone()], line);
                     }

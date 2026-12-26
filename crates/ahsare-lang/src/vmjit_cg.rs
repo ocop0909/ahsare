@@ -1586,6 +1586,14 @@ impl<'a> Cg<'a> {
                 }
                 put(hit, dst as usize);
             }
+            Op::InTuple { dst, a, base, n } => {
+                *calls = true;
+                read(hit, a);
+                for loc in base as usize..base as usize + n as usize {
+                    put(hit, loc);
+                }
+                put(hit, dst as usize);
+            }
             Op::MapNew { dst, base, x } => {
                 let n = self.vc.keys[x as usize].len();
                 for loc in base as usize..base as usize + n {

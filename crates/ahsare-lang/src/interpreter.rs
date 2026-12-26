@@ -1002,6 +1002,17 @@ pub(crate) fn eval_index(target: &Value, index: Value) -> Result<Value, LangErro
                     return Ok(v.clone());
                 }
             }
+            // `dist[(x, y)]`: a tuple of whole numbers is searched for with no text made.
+            if let Value::List(t) = &index {
+                if let (crate::list::Items::Int(ns), false) = (t.items(), t.shape().is_bytes()) {
+                    let found = crate::map_keys::with_int_tuple_key(ns.iter().copied(), |k| {
+                        map.get(k).cloned()
+                    });
+                    if let Some(v) = found {
+                        return Ok(v);
+                    }
+                }
+            }
             let key = extract_map_key(index)?;
             match map.get(&key) {
                 Some(v) => Ok(v.clone()),

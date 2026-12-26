@@ -71,6 +71,7 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     ("csv", &[1]),
     ("matmul", &[2]),
     ("type", &[1]),
+    (crate::par::PAR_INTS, &[2]),
     ("file_read", &[1]),
     ("file_write", &[2]),
     (stdlib::UNPACK_FN, &[2]),
@@ -106,6 +107,9 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (crate::pyrt::FDIV_FN, &[2]),
     (crate::pyrt::KEY2_FN, &[2]),
     (crate::pyrt::KEY3_FN, &[3]),
+    (crate::pyrt::STRIP_FN, &[2]),
+    (crate::pyrt::LSTRIP_FN, &[2]),
+    (crate::pyrt::RSTRIP_FN, &[2]),
     (crate::pyrt::GENB_FN, &[0]),
     (crate::pyrt::SETGENB_FN, &[1]),
     (crate::pyrt::BXOR_FN, &[2]),
@@ -197,7 +201,7 @@ struct Frame {
 struct Emitter<'p> {
     program: &'p Program,
     /// The program runs by Python's rules: a whole number that can grow past 64 bits is an
-    /// `AV` (an Int or a Big), never a plain `int64_t` (docs/DESIGN_V178.md).
+    /// `AV` (an Int or a Big), never a plain `int64_t` (docs/DESIGN_V182.md).
     py: bool,
     /// How often each name's reach grew between two passes (see [`Reps::bits`]).
     bit_growth: HashMap<String, u8>,
@@ -406,7 +410,7 @@ struct TV {
     borrowed: bool,
     /// For an Int of a Python program: its size is below 2^bits (64: nothing known). Only a
     /// sum, difference or product known to stay below 2^63 is a plain `int64_t`; the rest
-    /// may grow past 64 bits and is an `AV` (docs/DESIGN_V178.md).
+    /// may grow past 64 bits and is an `AV` (docs/DESIGN_V182.md).
     bits: u8,
     /// The value of the name the statement assigns, read as an operand of `x + e` or
     /// `x - e` (or `x += e`): a sum that grows by `e` at each pass.
@@ -475,7 +479,7 @@ fn int_bits(n: i64) -> u8 {
 }
 
 /// Steps of a loop a program can take: a sum that grows by below 2^b at each step stays
-/// below 2^(b + 30) (docs/DESIGN_V178.md). A program past it stops with `Integer overflow`
+/// below 2^(b + 30) (docs/DESIGN_V182.md). A program past it stops with `Integer overflow`
 /// where Python would go on: no result is ever wrong.
 const LOOP_STEP_BITS: u8 = 30;
 
@@ -3402,6 +3406,18 @@ impl<'p> Emitter<'p> {
                 )
                 .with_bits(args[0].bits.max(args[1].bits)),
             ),
+            // Whether both counts of a `while` are whole numbers (docs/DESIGN_V179.md).
+            (crate::par::PAR_INTS, [_, _]) => {
+                let tests: Vec<String> = args
+                    .iter()
+                    .map(|a| match a.rep {
+                        Rep::Int => "1".to_string(),
+                        Rep::Dyn => format!("({}.tag == AT_INT)", a.av()),
+                        _ => "0".to_string(),
+                    })
+                    .collect();
+                Some(self.scalar(Rep::Bool, &format!("({})", tests.join(" && "))))
+            }
             ("even", [Rep::Int]) => {
                 Some(self.scalar(Rep::Bool, &format!("({} % 2 == 0)", args[0].c)))
             }

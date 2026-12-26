@@ -56,6 +56,7 @@ pub(crate) fn run(program: &mut Program, methods: Vec<MethodDecl>) -> Result<(),
     tuples_once(program);
     zip_comprehensions(program);
     queues(program);
+    set_adds(program);
     let checked = !CONTRACTS_OFF.with(std::cell::Cell::get);
     let proved = if checked
         && PROVED_SKIPPED.with(std::cell::Cell::get)
@@ -1730,6 +1731,154 @@ fn resolve_shows(program: &mut Program, value_dispatchers: &HashSet<String>) {
 
 /// Applies `f` to every statement of the program (functions, routes and the script), outer
 /// statements before the blocks they contain.
+/// `s.add(v)` on a name whose kind the program does not settle (a parameter, say) is a call
+/// of the prelude's `__py_set_add(s, v)`: a whole function call, with `s` lent to it and
+/// given back, for one map write. The call as a statement on its own becomes the function's
+/// body where it stands (docs/DESIGN_V177.md):
+///
+/// ```text
+/// if __py_what(s) != "set":
+///     raise "AttributeError: '" + __py_what(s) + "' object has no attribute 'add'"
+/// s[v] = true
+/// ```
+///
+/// with `v` first held in a hidden name when reading it twice could differ or cost (it is read
+/// once either way: only the write reads it).
+fn set_adds(program: &mut Program) {
+    fn plain(e: &Expr) -> bool {
+        match e {
+            Expr::Var(..)
+            | Expr::IntLit(..)
+            | Expr::FloatLit(..)
+            | Expr::StrLit(..)
+            | Expr::BoolLit(..)
+            | Expr::UnitLit(..) => true,
+            Expr::ListLit(items, _) => items.iter().all(plain),
+            _ => false,
+        }
+    }
+    fn what(name: &str, line: usize) -> Expr {
+        Expr::Call {
+            name: crate::pyrt::WHAT_FN.to_string(),
+            args: vec![Expr::Var(name.to_string(), line)],
+            line,
+        }
+    }
+    fn inline(s: &str, v: Expr, n: &mut usize, line: usize) -> Vec<Stmt> {
+        let mut out = Vec::new();
+        // The value comes first, as it does in the call.
+        let v = if plain(&v) {
+            v
+        } else {
+            *n += 1;
+            let held = format!("__set_item_{n}");
+            out.push(Stmt::Let {
+                name: held.clone(),
+                ty: None,
+                value: v,
+                line,
+            });
+            Expr::Var(held, line)
+        };
+        let text = |t: &str| Expr::StrLit(t.to_string(), line);
+        let plus = |a: Expr, b: Expr| Expr::Binary {
+            op: BinOp::Add,
+            left: Box::new(a),
+            right: Box::new(b),
+            line,
+        };
+        let message = plus(
+            plus(text("AttributeError: '"), what(s, line)),
+            text("' object has no attribute 'add'"),
+        );
+        out.push(Stmt::If {
+            cond: Expr::Binary {
+                op: BinOp::Ne,
+                left: Box::new(what(s, line)),
+                right: Box::new(text("set")),
+                line,
+            },
+            then_body: vec![Stmt::Raise {
+                value: message,
+                line,
+            }],
+            else_body: Vec::new(),
+            line,
+        });
+        out.push(Stmt::IndexAssign {
+            target: Expr::Var(s.to_string(), line),
+            index: v,
+            op: None,
+            value: Expr::BoolLit(true, line),
+            line,
+        });
+        out
+    }
+    fn walk(stmts: &mut Vec<Stmt>, n: &mut usize) {
+        let mut at = 0;
+        while at < stmts.len() {
+            match &mut stmts[at] {
+                Stmt::Expr {
+                    expr: Expr::Call { name, args, .. },
+                    line,
+                } if name == "__py_set_add"
+                    && args.len() == 2
+                    && matches!(args[0], Expr::Var(..)) =>
+                {
+                    let line = *line;
+                    let v = args.pop().unwrap_or(Expr::UnitLit(line));
+                    let Some(Expr::Var(s, _)) = args.pop() else {
+                        at += 1;
+                        continue;
+                    };
+                    let made = inline(&s, v, n, line);
+                    let k = made.len();
+                    stmts.splice(at..=at, made);
+                    at += k;
+                    continue;
+                }
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    walk(then_body, n);
+                    walk(else_body, n);
+                }
+                Stmt::While { body, .. } | Stmt::For { body, .. } => walk(body, n),
+                Stmt::Try { body, handler, .. } => {
+                    walk(body, n);
+                    walk(handler, n);
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+    }
+    // Only the helper of a program read by Python's rules, the one written above (an Ahsare
+    // program's helper keeps a set as a list of distinct values).
+    let python_helper = program.functions.iter().any(|f| {
+        f.name == "__py_set_add"
+            && matches!(
+                f.body.as_slice(),
+                [Stmt::If { .. }, Stmt::IndexAssign { .. }]
+            )
+    });
+    if !python_helper {
+        return;
+    }
+    let mut n = 0;
+    for func in &mut program.functions {
+        if func.name != "__py_set_add" {
+            walk(&mut func.body, &mut n);
+        }
+    }
+    for r in &mut program.routes {
+        walk(&mut r.body, &mut n);
+    }
+    walk(&mut program.top_stmts, &mut n);
+}
+
 pub(crate) fn walk_program_stmts(program: &mut Program, f: &mut dyn FnMut(&mut Stmt)) {
     fn walk(stmts: &mut [Stmt], f: &mut dyn FnMut(&mut Stmt)) {
         for s in stmts {
@@ -2104,6 +2253,20 @@ fn count_in_loops(program: &mut Program) {
     if own_enumerate && own_zip && own_type {
         return;
     }
+    /// A loop name set to `value`: `let` for a name of the loop's own, a plain assignment
+    /// for one set before the loop (which the loop updates).
+    fn put_name(set: bool, name: String, value: Expr, line: usize) -> Stmt {
+        if set {
+            Stmt::Assign { name, value, line }
+        } else {
+            Stmt::Let {
+                name,
+                ty: None,
+                value,
+                line,
+            }
+        }
+    }
     fn unpacked(e: &Expr, item: &str, at: i64) -> bool {
         match e {
             Expr::Index { target, index, .. } => {
@@ -2169,23 +2332,34 @@ fn count_in_loops(program: &mut Program) {
             }
             _ => return None,
         };
-        let (index_name, item_name) = match body.as_slice() {
-            [Stmt::Let {
-                name: a, value: va, ..
-            }, Stmt::Let {
-                name: b, value: vb, ..
-            }, ..]
-                if unpacked(va, var, 0) && unpacked(vb, var, 1) =>
-            {
-                (a.clone(), b.clone())
-            }
-            _ => return None,
+        // The two names: `let`s of the loop's own, or names set before it, which the loop
+        // only updates (each keeps its kind in what the loop becomes).
+        let named = |st: &Stmt| match st {
+            Stmt::Let { name, value, .. } => Some((name.clone(), value.clone(), false)),
+            Stmt::Assign { name, value, .. } => Some((name.clone(), value.clone(), true)),
+            _ => None,
         };
+        let (index_name, item_name, index_set, item_set) =
+            match (body.first().and_then(named), body.get(1).and_then(named)) {
+                (Some((a, va, sa)), Some((b, vb, sb)))
+                    if unpacked(&va, var, 0) && unpacked(&vb, var, 1) =>
+                {
+                    (a, b, sa, sb)
+                }
+                _ => return None,
+            };
         *n += 1;
         let line = *line;
         if inner.0 == "zip" {
             return Some(zip_loop(
-                var, iter, body, line, *n, inner.1, index_name, item_name,
+                var,
+                iter,
+                body,
+                line,
+                *n,
+                inner.1,
+                (index_name, index_set),
+                (item_name, item_set),
             ));
         }
         if inner.0.is_empty() {
@@ -2207,33 +2381,36 @@ fn count_in_loops(program: &mut Program) {
                         line,
                     };
                     body.drain(..2);
-                    for (k, name) in [index_name, item_name].into_iter().enumerate() {
-                        body.insert(
-                            k,
-                            Stmt::Let {
-                                name,
-                                ty: None,
-                                value: pick(var, chain.iter().map(|parts| parts[k].clone()), line),
-                                line,
-                            },
-                        );
+                    for (k, (name, set)) in [(index_name, index_set), (item_name, item_set)]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let value = pick(var, chain.iter().map(|parts| parts[k].clone()), line);
+                        body.insert(k, put_name(set, name, value, line));
                     }
                     return Some(before);
                 }
             }
-            return Some(map_loop(st, *n, line, pairs, index_name, item_name));
+            return Some(map_loop(
+                st,
+                *n,
+                line,
+                pairs,
+                (index_name, index_set),
+                (item_name, item_set),
+            ));
         }
         let items = inner.1[0].clone();
         let counter = format!("__enum_count_{n}");
         body.drain(..2);
         body.insert(
             0,
-            Stmt::Let {
-                name: index_name,
-                ty: None,
-                value: Expr::Var(counter.clone(), line),
+            put_name(
+                index_set,
+                index_name,
+                Expr::Var(counter.clone(), line),
                 line,
-            },
+            ),
         );
         body.insert(
             1,
@@ -2248,12 +2425,7 @@ fn count_in_loops(program: &mut Program) {
         // it did before (an item name with no value yet is not shown).
         body.insert(
             2,
-            Stmt::Let {
-                name: item_name,
-                ty: None,
-                value: Expr::Var(var.clone(), line),
-                line,
-            },
+            put_name(item_set, item_name, Expr::Var(var.clone(), line), line),
         );
         *iter = items;
         Some(vec![Stmt::Let {
@@ -2303,8 +2475,8 @@ fn count_in_loops(program: &mut Program) {
         n: usize,
         line: usize,
         pairs: Expr,
-        key_name: String,
-        value_name: String,
+        (key_name, key_set): (String, bool),
+        (value_name, value_set): (String, bool),
     ) -> Vec<Stmt> {
         let held = format!("__pairs_of_{n}");
         let Stmt::For {
@@ -2322,26 +2494,14 @@ fn count_in_loops(program: &mut Program) {
         map_body.drain(..2);
         map_body.insert(
             0,
-            Stmt::Let {
-                name: key_name,
-                ty: None,
-                value: Expr::Var(var.clone(), line),
-                line,
-            },
+            put_name(key_set, key_name, Expr::Var(var.clone(), line), line),
         );
-        map_body.insert(
-            1,
-            Stmt::Let {
-                name: value_name,
-                ty: None,
-                value: Expr::Index {
-                    target: Box::new(Expr::Var(held.clone(), line)),
-                    index: Box::new(Expr::Var(var.clone(), line)),
-                    line,
-                },
-                line,
-            },
-        );
+        let value_at = Expr::Index {
+            target: Box::new(Expr::Var(held.clone(), line)),
+            index: Box::new(Expr::Var(var.clone(), line)),
+            line,
+        };
+        map_body.insert(1, put_name(value_set, value_name, value_at, line));
         let map_for = Stmt::For {
             var: var.clone(),
             iter: Expr::Var(held.clone(), line),
@@ -2392,8 +2552,8 @@ fn count_in_loops(program: &mut Program) {
         line: usize,
         n: usize,
         args: Vec<Expr>,
-        left_name: String,
-        right_name: String,
+        (left_name, left_set): (String, bool),
+        (right_name, right_set): (String, bool),
     ) -> Vec<Stmt> {
         let left = format!("__zip_left_{n}");
         let right = format!("__zip_right_{n}");
@@ -2444,24 +2604,8 @@ fn count_in_loops(program: &mut Program) {
             line,
         };
         body.drain(..2);
-        body.insert(
-            0,
-            Stmt::Let {
-                name: left_name,
-                ty: None,
-                value: at(&left),
-                line,
-            },
-        );
-        body.insert(
-            1,
-            Stmt::Let {
-                name: right_name,
-                ty: None,
-                value: at(&right),
-                line,
-            },
-        );
+        body.insert(0, put_name(left_set, left_name, at(&left), line));
+        body.insert(1, put_name(right_set, right_name, at(&right), line));
         before
     }
     /// The parts of the items of a written-out list a loop walks, each worked out before

@@ -747,7 +747,7 @@ static const char *ahs_type_name(AV v);
 /* A whole number past 64 bits, as the interpreter's `Value::Big` (bigint.rs): Python programs
    only (`ahs_py_order`); Ahsare's own programs stop at 64 bits. Magnitude in base 2^32 limbs,
    least significant first, no leading zero limb; never one that fits in 64 bits (those are
-   AT_INT). (docs/DESIGN_V178.md) */
+   AT_INT). (docs/DESIGN_V182.md) */
 typedef struct ABig {
     size_t rc;
     int neg;

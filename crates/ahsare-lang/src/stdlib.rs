@@ -1564,7 +1564,7 @@ fn round_float_places(x: f64, p: i64) -> f64 {
 /// the inverse of `base` (Python 3.8). The result has the sign of `modulus`, as `%` gives it.
 fn power_mod(base: &Value, exponent: &Value, modulus: &Value) -> Result<Value, LangError> {
     // A side past 64 bits (Python's rules only), with an exponent that is not negative: by
-    // squaring, each product taken modulo `modulus` (DESIGN_V178).
+    // squaring, each product taken modulo `modulus` (DESIGN_V182).
     if [base, exponent, modulus].iter().any(|v| matches!(v, Value::Big(_))) {
         let big = |v: &Value| match v {
             Value::Big(b) => Some((**b).clone()),

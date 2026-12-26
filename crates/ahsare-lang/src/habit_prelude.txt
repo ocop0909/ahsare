@@ -241,28 +241,6 @@ fn __py_zfill(s, n):
         return s.slice(0, 1) + "0".repeat(k) + s.slice(1, len(s))
     return "0".repeat(k) + s
 
-fn __py_lstrip(s, chars):
-    drop = chars
-    if chars == ():
-        drop = " \t\n\r"
-    i = 0
-    n = len(s)
-    while i < n and drop.contains(s[i]):
-        i += 1
-    return s.slice(i, n)
-
-fn __py_rstrip(s, chars):
-    drop = chars
-    if chars == ():
-        drop = " \t\n\r"
-    n = len(s)
-    while n > 0 and drop.contains(s[n - 1]):
-        n -= 1
-    return s.slice(0, n)
-
-fn __py_strip(s, chars):
-    return __py_lstrip(__py_rstrip(s, chars), chars)
-
 fn __py_capitalize(s):
     if len(s) == 0:
         return s
