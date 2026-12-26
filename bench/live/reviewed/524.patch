@@ -1,0 +1,33 @@
+diff --git a/src/humanize/time.py b/src/humanize/time.py
+index ea91b88..cfa7d74 100644
+--- a/src/humanize/time.py
++++ b/src/humanize/time.py
+@@ -88,6 +88,12 @@ def _date_and_delta(
+             date = now - delta
+         except (ValueError, TypeError):
+             return None, value
++        except OverflowError:
++            import math
++
++            if isinstance(value, float) and not math.isfinite(value):
++                return None, value
++            raise
+     return date, _abs_timedelta(delta)
+
+
+diff --git a/tests/test_time.py b/tests/test_time.py
+index 1882acd..1747ddb 100644
+--- a/tests/test_time.py
++++ b/tests/test_time.py
+@@ -882,3 +882,11 @@ def test_time_unit() -> None:
+ )
+ def test_rounding_by_fmt(fmt: str, value: float, expected: float) -> None:
+     assert time._rounding_by_fmt(fmt, value) == pytest.approx(expected)
++
++
++def test_infinite_seconds_and_finite_overflow() -> None:
++    for fn in (humanize.naturaltime, humanize.precisedelta):
++        assert fn(float("inf")) == "inf"
++        assert fn(float("-inf")) == "-inf"
++        with pytest.raises(OverflowError):
++            fn(10**17)

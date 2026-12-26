@@ -1,0 +1,40 @@
+diff --git a/src/humanize/number.py b/src/humanize/number.py
+index e5a2612..78a70c4 100644
+--- a/src/humanize/number.py
++++ b/src/humanize/number.py
+@@ -586,8 +586,10 @@ def metric(value: float, unit: str = "", precision: int = 3) -> str:
+         return _format_not_finite(value)
+     exponent = math.floor(math.log10(abs(value))) if value != 0 else 0
+
++    attached = unit in ("°", "′", "″")
+     if exponent >= 33 or exponent < -30:
+-        return scientific(value, precision - 1) + unit
++        space = " " if unit and not attached else ""
++        return scientific(value, precision - 1) + space + unit
+
+     old_bucket = exponent // 3 * 3
+     value /= 10**old_bucket
+@@ -606,7 +608,7 @@ def metric(value: float, unit: str = "", precision: int = 3) -> str:
+     else:
+         ordinal_ = ""
+     value_ = format(value, f".{digits}f")
+-    if not (unit or ordinal_) or unit in ("°", "′", "″"):
++    if not (unit or ordinal_) or attached:
+         space = ""
+     else:
+         space = " "
+diff --git a/tests/test_number.py b/tests/test_number.py
+index 5fb12fa..57e0e6f 100644
+--- a/tests/test_number.py
++++ b/tests/test_number.py
+@@ -377,3 +377,10 @@ def test_clamp(test_args: list[typing.Any], expected: str) -> None:
+ )
+ def test_metric(test_args: list[typing.Any], expected: str) -> None:
+     assert humanize.metric(*test_args) == expected
++
++
++def test_metric_scientific_unit_spacing() -> None:
++    assert humanize.metric(1e50, "V") == "1.00 x 10⁵⁰ V"
++    assert humanize.metric(1e-50, "Hz") == "1.00 x 10⁻⁵⁰ Hz"
++    for unit in ("", "°", "′", "″"):
++        assert humanize.metric(1e50, unit) == "1.00 x 10⁵⁰" + unit

@@ -1,0 +1,29 @@
+diff --git a/src/humanize/filesize.py b/src/humanize/filesize.py
+index 386752b..df15909 100644
+--- a/src/humanize/filesize.py
++++ b/src/humanize/filesize.py
+@@ -100,6 +100,9 @@ def naturalsize(
+     from math import log
+
+     exp = int(min(log(abs_bytes, base), len(suffix)))
++    # A logarithm can round up at a boundary even for an exact byte count.
++    if exp > 1 and abs_bytes < float(base**exp):
++        exp -= 1
+     # The suffix is chosen from the unrounded byte count, but `format` rounds the
+     # mantissa afterward; rounding can push it up to `base` (e.g. 999999 is
+     # 999.999 kB, which formats to "1000.0 kB"). When that happens and a larger
+diff --git a/tests/test_filesize.py b/tests/test_filesize.py
+index 645751b..6d11530 100644
+--- a/tests/test_filesize.py
++++ b/tests/test_filesize.py
+@@ -101,3 +101,10 @@ def test_naturalsize(test_args: list[int] | list[int | bool], expected: str) ->
+         test_args[0] = f"-{test_args[0]}"
+
+     assert humanize.naturalsize(*test_args) == "-" + expected
++
++
++def test_naturalsize_just_below_petabyte() -> None:
++    assert humanize.naturalsize(10**15 - 1, format="%d") == "999 TB"
++    assert humanize.naturalsize(10**15 - 1) == "1.0 PB"
++    assert humanize.naturalsize(1 - 10**15, format="%d") == "-999 TB"
++    assert humanize.naturalsize(10**15, format="%d") == "1 PB"

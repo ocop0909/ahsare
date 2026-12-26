@@ -1,7 +1,7 @@
 name: Live reports on humanize
 on:
   push:
-    branches: [live/control, live/paired]
+    branches: [live/control, live/paired, live/review]
 permissions:
   contents: read
 jobs:
@@ -91,3 +91,32 @@ jobs:
           path: |
             record.json
             proposal.json
+
+  review:
+    if: github.ref_name == 'live/review'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch the verified field preview and exercise the Ahsare rules
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 4 https://github.com/ocop0909/ahsare/releases/download/field-preview-1/ahsare-field-linux-x64.zip -o kit.zip
+          echo 'a9656be731f090522a9266835e9accd5e598de535fad3c7e6f06835bff56ee34  kit.zip' | sha256sum --check
+          unzip -q kit.zip
+          chmod +x ahsare-field/ahsare
+          export AHSARE_CLI="$RUNNER_TEMP/ahsare-field/ahsare"
+          echo "AHSARE_CLI=$AHSARE_CLI" >> "$GITHUB_ENV"
+          cd "$GITHUB_WORKSPACE"
+      - name: Apply each reviewed change separately and then together
+        run: |
+          mkdir -p "$RUNNER_TEMP/upstream"
+          curl -fsSL --retry 4 https://codeload.github.com/python-humanize/humanize/tar.gz/5455ef847853c62582bcb03092e85b042ab45ad8 | tar -xz --strip-components=1 -C "$RUNNER_TEMP/upstream"
+          docker build -t live-test bench/live
+          SHOW_ORIGINAL=1 python3 bench/live/review.py "$RUNNER_TEMP/upstream"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: review
+          path: review.jsonl
