@@ -274,3 +274,34 @@ fn use_the_attached_jsdoc_shown_by_look_without_widening_substitutions() {
     p.bad("@ text.mjs Text.replaceAll\n= * Same as replace\n+ * No.\n");
     assert!(!p.text("text.mjs").contains("No."));
 }
+
+#[test]
+fn pack_uses_only_the_required_context_and_never_writes() {
+    let p = Place::new("pack");
+    let before = "a\n  abc\n  same\nb\n  abc\n  same\n";
+    let after = "a\n  abc\n  same\nb\n  abc\n  ödeme\n";
+    p.put("sample.txt", before);
+    let (ok, edit) = p.run(&["edit", "--pack", "sample.txt"], after);
+    assert!(ok, "{edit}");
+    assert_eq!(edit, "@ sample.txt\n= b\n=   abc\n-   same\n+   ödeme\n");
+    assert_eq!(p.text("sample.txt"), before);
+    assert!(p.run(&["edit"], &edit).0);
+    assert_eq!(p.text("sample.txt"), after);
+    assert!(p.run(&["undo"], "").0);
+    assert_eq!(p.text("sample.txt"), before);
+}
+
+#[test]
+fn pack_rejects_unrepresentable_requests_and_preserves_crlf() {
+    let p = Place::new("pack-reject");
+    p.put("a.txt", "a\r\nb\r\na\r\n");
+    let args = ["edit", "--pack", "a.txt"];
+    for invalid in ["a\r\nb\r\na\r\n", "x\r\nb\r\na\r\n", "b\n", "a\nx\na\n"] {
+        assert!(!p.run(&args, invalid).0);
+    }
+    let after = "a\r\nx\r\na\r\n";
+    let (ok, edit) = p.run(&args, after);
+    assert!(ok, "{edit}");
+    assert!(p.run(&["edit"], &edit).0);
+    assert_eq!(p.text("a.txt"), after);
+}

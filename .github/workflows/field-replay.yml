@@ -1,7 +1,7 @@
 name: Transport historical one-line changes
 on:
   push:
-    branches: [field/replay, field/anchor]
+    branches: [field/replay, field/anchor, field/pack]
 permissions:
   contents: read
 jobs:
@@ -16,20 +16,34 @@ jobs:
         with:
           python-version: '3.12'
       - run: 'pip install --only-binary=:all: pyarrow==19.0.1 numpy==2.2.6'
-      - name: Fetch the pinned title-only CLI
+      - uses: dtolnay/rust-toolchain@stable
+        if: github.ref_name == 'field/pack'
+      - uses: Swatinem/rust-cache@v2
+        if: github.ref_name == 'field/pack'
+      - run: cargo build --locked --release -p ahsare-cli
+        if: github.ref_name == 'field/pack'
+      - name: Fetch the pinned preview CLI
+        if: github.ref_name != 'field/pack'
         working-directory: ${{ runner.temp }}
         run: |
           curl -fsSL --retry 4 https://github.com/ocop0909/ahsare/releases/download/edits-preview-1/ahsare-edits-linux-x64.zip -o kit.zip
           echo '5fa25527fb05fc21ddbd217710b4fde30ef7f1da41ae6c8d81975d853916ce2a  kit.zip' | sha256sum --check
           unzip -q kit.zip
           chmod +x ahsare-edits/ahsare
-      - name: Compare exact bytes and undo with the public preview
+      - name: Compare exact bytes and undo
         run: |
           export FIELD="$RUNNER_TEMP/field" AHSARE_CLI="$RUNNER_TEMP/ahsare-edits/ahsare"
           if [[ "$GITHUB_REF_NAME" == field/anchor ]]; then
             export FIELD_ANCHOR=1
           fi
+          if [[ "$GITHUB_REF_NAME" == field/pack ]]; then
+            export FIELD_ANCHOR=1 FIELD_PACK=1 AHSARE_CLI="$PWD/target/release/ahsare"
+          fi
           python3 bench/field/replay.py > replay.jsonl
+          if [[ "$GITHUB_REF_NAME" == field/pack ]]; then
+            cmp bench/field/results/anchored.jsonl replay.jsonl
+            cargo test --release -p ahsare-cli --test edit_cli --test look_cli
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

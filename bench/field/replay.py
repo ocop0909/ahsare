@@ -67,6 +67,10 @@ def replay(r):
         file.write_bytes(original)
         prefix = anchor(left, start, end) if os.getenv("FIELD_ANCHOR") == "1" else b""
         change = f"@ {path}\n".encode() + prefix + body(b" ")
+        if os.getenv("FIELD_PACK") == "1":
+            packed = call(CLI, "edit", "--pack", path, data=expected).stdout
+            assert file.read_bytes() == original and packed == change
+            change = packed
         apply = call(CLI, "edit", data=change, check=False)
         after = file.read_bytes()
         status = (

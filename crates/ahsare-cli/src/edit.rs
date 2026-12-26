@@ -9,6 +9,9 @@ use ahsare_lang::disk;
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 
+#[path = "edit_pack.rs"]
+mod pack;
+
 const USAGE: &str = "edit: ahsare edit [<file> [<name>]] < changes. The changes:
 @ FILE [NAME]   the file, and the definition in it, that the next lines are about
 s/old/new/      inside one line; s/old/new/g: everywhere there
@@ -988,6 +991,11 @@ fn calls(files: &[&File]) -> Vec<String> {
 }
 
 pub fn cmd_edit(args: &[String]) -> Result<()> {
+    if let [flag, file] = args {
+        if flag == "--pack" && !std::io::stdin().is_terminal() {
+            return pack::run(file);
+        }
+    }
     if args.iter().any(|a| a.starts_with('-')) || std::io::stdin().is_terminal() {
         return Err(CliError::InvalidArgs(USAGE.into()));
     }

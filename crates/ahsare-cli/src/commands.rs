@@ -50,6 +50,7 @@ pub fn print_short_help() {
   ahsare choices FILE             checked expressions for a draft return ?
   ahsare context FILE FN [BYTES]   .ahs signature, contracts, rules and calls
   ahsare delta FILE FN TEST NEW    preview a threshold change, --apply REV writes
+  ahsare edit --pack FILE < after  emit a checked edit without writing
   ahsare edit < changes            edit many files at once, see 'ahsare edit'
   ahsare undo                      restore files from the last run
 
