@@ -35,6 +35,34 @@ pub(crate) fn key_of(v: &Value) -> Result<Cow<'_, str>, LangError> {
     }
 }
 
+/// Runs `f` on the key [`key_of`] gives a tuple of the whole numbers `ns`, written into a
+/// buffer kept for the purpose, so asking a map for such a key makes no tuple and no text.
+pub(crate) fn with_int_tuple_key<R>(ns: impl Iterator<Item = i64>, f: impl FnOnce(&str) -> R) -> R {
+    thread_local! {
+        static KEY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    }
+    KEY.with(|key| match key.try_borrow_mut() {
+        Ok(mut out) => {
+            out.clear();
+            out.push(MARK);
+            out.push('l');
+            for n in ns {
+                int(n, &mut out);
+                out.push(END);
+            }
+            f(&out)
+        }
+        Err(_) => {
+            let mut out = String::from("\u{0}l");
+            for n in ns {
+                int(n, &mut out);
+                out.push(END);
+            }
+            f(&out)
+        }
+    })
+}
+
 /// [`key_of`] as a map keeps it: a text key as it is (nothing copied when it is long), a
 /// whole number written where it is, with no text made on the way.
 pub(crate) fn key_text(v: &Value) -> Result<crate::Text, LangError> {

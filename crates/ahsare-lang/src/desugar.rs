@@ -56,6 +56,7 @@ pub(crate) fn run(program: &mut Program, methods: Vec<MethodDecl>) -> Result<(),
     tuples_once(program);
     zip_comprehensions(program);
     queues(program);
+    set_adds(program);
     let checked = !CONTRACTS_OFF.with(std::cell::Cell::get);
     let proved = if checked
         && PROVED_SKIPPED.with(std::cell::Cell::get)
@@ -1730,6 +1731,154 @@ fn resolve_shows(program: &mut Program, value_dispatchers: &HashSet<String>) {
 
 /// Applies `f` to every statement of the program (functions, routes and the script), outer
 /// statements before the blocks they contain.
+/// `s.add(v)` on a name whose kind the program does not settle (a parameter, say) is a call
+/// of the prelude's `__py_set_add(s, v)`: a whole function call, with `s` lent to it and
+/// given back, for one map write. The call as a statement on its own becomes the function's
+/// body where it stands (docs/DESIGN_V177.md):
+///
+/// ```text
+/// if __py_what(s) != "set":
+///     raise "AttributeError: '" + __py_what(s) + "' object has no attribute 'add'"
+/// s[v] = true
+/// ```
+///
+/// with `v` first held in a hidden name when reading it twice could differ or cost (it is read
+/// once either way: only the write reads it).
+fn set_adds(program: &mut Program) {
+    fn plain(e: &Expr) -> bool {
+        match e {
+            Expr::Var(..)
+            | Expr::IntLit(..)
+            | Expr::FloatLit(..)
+            | Expr::StrLit(..)
+            | Expr::BoolLit(..)
+            | Expr::UnitLit(..) => true,
+            Expr::ListLit(items, _) => items.iter().all(plain),
+            _ => false,
+        }
+    }
+    fn what(name: &str, line: usize) -> Expr {
+        Expr::Call {
+            name: crate::pyrt::WHAT_FN.to_string(),
+            args: vec![Expr::Var(name.to_string(), line)],
+            line,
+        }
+    }
+    fn inline(s: &str, v: Expr, n: &mut usize, line: usize) -> Vec<Stmt> {
+        let mut out = Vec::new();
+        // The value comes first, as it does in the call.
+        let v = if plain(&v) {
+            v
+        } else {
+            *n += 1;
+            let held = format!("__set_item_{n}");
+            out.push(Stmt::Let {
+                name: held.clone(),
+                ty: None,
+                value: v,
+                line,
+            });
+            Expr::Var(held, line)
+        };
+        let text = |t: &str| Expr::StrLit(t.to_string(), line);
+        let plus = |a: Expr, b: Expr| Expr::Binary {
+            op: BinOp::Add,
+            left: Box::new(a),
+            right: Box::new(b),
+            line,
+        };
+        let message = plus(
+            plus(text("AttributeError: '"), what(s, line)),
+            text("' object has no attribute 'add'"),
+        );
+        out.push(Stmt::If {
+            cond: Expr::Binary {
+                op: BinOp::Ne,
+                left: Box::new(what(s, line)),
+                right: Box::new(text("set")),
+                line,
+            },
+            then_body: vec![Stmt::Raise {
+                value: message,
+                line,
+            }],
+            else_body: Vec::new(),
+            line,
+        });
+        out.push(Stmt::IndexAssign {
+            target: Expr::Var(s.to_string(), line),
+            index: v,
+            op: None,
+            value: Expr::BoolLit(true, line),
+            line,
+        });
+        out
+    }
+    fn walk(stmts: &mut Vec<Stmt>, n: &mut usize) {
+        let mut at = 0;
+        while at < stmts.len() {
+            match &mut stmts[at] {
+                Stmt::Expr {
+                    expr: Expr::Call { name, args, .. },
+                    line,
+                } if name == "__py_set_add"
+                    && args.len() == 2
+                    && matches!(args[0], Expr::Var(..)) =>
+                {
+                    let line = *line;
+                    let v = args.pop().unwrap_or(Expr::UnitLit(line));
+                    let Some(Expr::Var(s, _)) = args.pop() else {
+                        at += 1;
+                        continue;
+                    };
+                    let made = inline(&s, v, n, line);
+                    let k = made.len();
+                    stmts.splice(at..=at, made);
+                    at += k;
+                    continue;
+                }
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    walk(then_body, n);
+                    walk(else_body, n);
+                }
+                Stmt::While { body, .. } | Stmt::For { body, .. } => walk(body, n),
+                Stmt::Try { body, handler, .. } => {
+                    walk(body, n);
+                    walk(handler, n);
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+    }
+    // Only the helper of a program read by Python's rules, the one written above (an Ahsare
+    // program's helper keeps a set as a list of distinct values).
+    let python_helper = program.functions.iter().any(|f| {
+        f.name == "__py_set_add"
+            && matches!(
+                f.body.as_slice(),
+                [Stmt::If { .. }, Stmt::IndexAssign { .. }]
+            )
+    });
+    if !python_helper {
+        return;
+    }
+    let mut n = 0;
+    for func in &mut program.functions {
+        if func.name != "__py_set_add" {
+            walk(&mut func.body, &mut n);
+        }
+    }
+    for r in &mut program.routes {
+        walk(&mut r.body, &mut n);
+    }
+    walk(&mut program.top_stmts, &mut n);
+}
+
 pub(crate) fn walk_program_stmts(program: &mut Program, f: &mut dyn FnMut(&mut Stmt)) {
     fn walk(stmts: &mut [Stmt], f: &mut dyn FnMut(&mut Stmt)) {
         for s in stmts {

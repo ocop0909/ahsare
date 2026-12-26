@@ -127,6 +127,12 @@ Two walks written the way Python programmers write them (docs/DESIGN_V158.md):
 `word_strip.py` (docs/DESIGN_V178.md): a text of 40,000 records split into words, each
 cut with `raw.strip(".,")`, keys and values split at `=`, counts kept in a map.
 
+## Tuple keys asked with no tuple made
+
+`flood_seen.py` (docs/DESIGN_V177.md): a recursive flood fill of a 30 by 30 grid, run 30
+times, with `(r, c) in seen` and `seen.add((r, c))` on a set handed down the calls. `pair_counts.py`:
+`counts[(a, b)] = counts.get((a, b), 0) + 1` and a map filled under `(column, row)` keys.
+
 ## A numbered loop at the top of a script
 
 `enum_script.py` (docs/DESIGN_V173.md): `for i, x in enumerate(nums):` at the top of a script

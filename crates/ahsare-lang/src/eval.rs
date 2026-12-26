@@ -189,46 +189,59 @@ pub(crate) fn walk_place<'v>(
                     curr = &mut items.values_mut()[pos];
                 }
                 Value::Map(map) => {
-                    // A whole number key is written on the stack, and the key is searched
-                    // for once.
-                    let (int_key, text_key);
-                    let key: &str = match idx_val {
-                        Value::Int(n) => {
-                            int_key = crate::map_keys::IntKey::new(*n);
-                            int_key.as_str()
-                        }
-                        other => {
-                            text_key = extract_map_key_str(other)?;
-                            &text_key
-                        }
-                    };
+                    // A whole number key, and a tuple of whole numbers, is searched for with no
+                    // text made; the key's text is made only for a new entry.
+                    let mut text_key = None;
                     let found = match idx_val {
                         Value::Int(n) => map.find_int(*n),
-                        _ => map.position(key),
+                        Value::List(t)
+                            if matches!(t.items(), crate::list::Items::Int(_))
+                                && !t.shape().is_bytes() =>
+                        {
+                            let crate::list::Items::Int(ns) = t.items() else {
+                                unreachable!("checked just above")
+                            };
+                            crate::map_keys::with_int_tuple_key(ns.iter().copied(), |k| {
+                                map.position(k)
+                            })
+                        }
+                        other => {
+                            let key = extract_map_key_str(other)?;
+                            let at = map.position(&key);
+                            text_key = Some(key);
+                            at
+                        }
                     };
-                    let map = match found {
-                        Some(_) => crate::value::to_change(map),
+                    let (map, at) = match found {
+                        Some(at) => (crate::value::to_change(map), at),
+                        // The key is not there (the search just said so): it is added with
+                        // no second search.
                         None if is_last && insert_last_map_key => {
+                            let key = match text_key {
+                                Some(key) => key,
+                                None => extract_map_key_str(idx_val)?,
+                            }
+                            .into_owned();
                             let map = crate::value::to_change(map);
-                            // Only a new key is copied.
-                            map.insert(key.to_string(), Value::Unit);
-                            map
+                            let at = map.push_known_absent(key.into(), Value::Unit);
+                            (map, at)
                         }
                         None => {
+                            let key = match text_key {
+                                Some(key) => key,
+                                None => extract_map_key_str(idx_val)?,
+                            };
                             let Some(made) = map.made() else {
                                 return Err(LangError::RuntimeError(format!(
                                     "Key {} not found in map",
-                                    crate::map_keys::shown(key)
+                                    crate::map_keys::shown(&key)
                                 )));
                             };
+                            let key = key.into_owned();
                             let map = crate::value::to_change(map);
-                            map.insert(key.to_string(), made);
-                            map
+                            let at = map.push_known_absent(key.into(), made);
+                            (map, at)
                         }
-                    };
-                    let at = match found {
-                        Some(at) => at,
-                        None => map.position(key).expect("key was just put in"),
                     };
                     curr = map.value_at_mut(at).expect("a position the map gave");
                 }
