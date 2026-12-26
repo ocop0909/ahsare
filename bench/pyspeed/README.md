@@ -122,10 +122,21 @@ Two walks written the way Python programmers write them (docs/DESIGN_V158.md):
 | `grid_bfs.py` | a breadth-first walk of a 400 by 400 grid: `for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):` and distances under `(x, y)` keys |
 | `neighbours.py` | a breadth-first walk of a graph whose steps from a node are written out: `for w in (a, b, c):` |
 
+## Classes that take operators
+
+`ops_beside.py` (docs/DESIGN_V174.md): a class with `__add__` beside a loop of a million
+sums of plain numbers. `vec_ops.py`: 200 bodies moved 500 times by vectors with `__add__`
+and `__mul__`.
+
 ## Pairs from `zip` in a comprehension
 
 `matmul_zip.py` (docs/DESIGN_V162.md): 90 by 90 matrices multiplied with
 `sum(x * y for x, y in zip(row, col))`.
+
+## Lists built by joining and cutting
+
+`perms_built.py` (docs/DESIGN_V175.md): the 40,320 orders of eight numbers built by a
+recursive function out of `[x] + rest` and `xs[:i] + xs[i + 1:]`.
 
 ## An endless generator handed to a function
 
