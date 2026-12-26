@@ -75,3 +75,22 @@ Bu ayrı deneysel seçenek altı kayıtlı sınamadan sonra geliştirildi. Pytho
 | `signed` | Consider a leading minus before decimal checks followed by integer conversion. Verify negative indices are allowed. | Tam sayıya dönüşüm öncesinde eksi işaretine izin verir. Negatif indislerin geçerli olduğunu doğrulayın. |
 | `prefix` | Remove complete repeated delimiters before splitting. Check empty separators and variable scope. | Ayırmadan önce yalnızca tam ayraçları kaldırır. Boş ayracı ve değişken kapsamını kontrol edin. |
 | `membership` | Try tuple membership for unhashable inputs. Lookup becomes linear. Check duplicate and ordering behavior. | Karma değeri üretilemeyen girdiler için demet içinde arama önerir. Arama doğrusal olur. Sıra ve yinelenen elemanları denetleyin. |
+
+## Find the file · Dosyayı bulma
+
+From the repository root, set `AHSARE_CLI` to an absolute executable path. The locator reads a failing pytest module and its execution trace. It emits the first matching module, its digest, scored line numbers and compact context. It writes no files in the checkout and does not call a model. Review the output locally before sharing source text.
+
+Depo kökünden çalıştırırken `AHSARE_CLI` değişkenine çalıştırılabilir dosyanın tam yolunu verin. Araç başarısız pytest dosyasını ve yürütme izini okur. İlk sıradaki modülü, özet değerini, sıralanmış satır numaralarını ve kısa bağlamı döndürür. Hedef dosyaları değiştirmez ve model çağırmaz. Kaynak kod içeren çıktıyı paylaşmadan önce inceleyin.
+
+```sh
+python3 scripts/locate_fault.py /path/to/checkout tests/test_calc.py --trace trace.json
+```
+
+For a new trace, the following mode uses Docker to execute project code offline. Use a disposable checkout containing only the code and tests. The container can read the entire supplied directory. The image must contain the project's dependencies. Use the importable package name after `--package`. This mode supports the Python layout and pytest runner used in [the trial](../bench/wild/README.md).
+
+Yeni bir iz için alttaki kip Docker içinde proje kodunu ağ erişimi olmadan çalıştırır. Yalnızca kod ve test içeren geçici bir kopya kullanın. Kapsayıcı verilen dizinin tamamını okuyabilir. Bağımlılıklar Docker kalıbında bulunmalıdır. `--package` sonrasına Python'da içe aktarılan paket adını yazın. Bu kip [deneydeki](../bench/wild/README.md) Python dizin yapısını ve pytest çalıştırıcısını destekler.
+
+```sh
+docker build -t wild bench/wild
+python3 scripts/locate_fault.py /path/to/checkout tests/test_calc.py --package calc
+```

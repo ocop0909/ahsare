@@ -1,5 +1,6 @@
 import unittest
 
+from final_report import audit
 from report import records, summarize
 
 
@@ -7,6 +8,24 @@ class Evidence(unittest.TestCase):
     def setUp(self):
         self.rows = records("trials")
         self.controls = records("checked")
+
+    def test_a_passing_suite_can_fail_review(self):
+        row = {"index": 1, "id": "x", "lean": {"trials": [{"candidate": "abc"}]}}
+        replay = {
+            "index": 1,
+            "id": "x",
+            "verified": [{"candidate": "abc", "sameAST": False}],
+            "witness": {
+                "digest": ["a", "b", "a"],
+                "calls": 3,
+                "beforeDifferences": 1,
+                "afterDifferences": 1,
+            },
+        }
+        self.assertFalse(audit(row, {"passed": 1}, replay))
+        replay["witness"].update(digest=["a", "b", "b"], afterDifferences=0)
+        self.assertTrue(audit(row, {"passed": 1}, replay))
+        self.assertFalse(audit(row, {"passed": 0}, replay))
 
     def test_bad_control(self):
         self.controls[self.rows[0]["index"]]["before"]["code"] = 0

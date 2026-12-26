@@ -1,5 +1,11 @@
 # Ahsare Roadmap (`0.4.0-alpha.14` → `1.0`)
 
+[30 bugs with hidden targets](bench/wild/README.md#english) · [Hedefi gizlenen 30 hata](bench/wild/README.md#türkçe) · [Cases / Görevler](bench/wild/CASES.md)
+
+Given a failing test, Ahsare picked the right file first on 11 of 30 historical bugs across five new Python projects. Both initial budgets solved zero. On the same cases after revision, it located 21 files and passed five repairs using local rules. Model tokens fell from 26,011 (wide) and 13,199 (lean) to 12,537. The revised policy still needs independent evaluation.
+
+Başarısız test verildiğinde Ahsare beş yeni Python projesindeki 30 gerçek hatanın 11’inde doğru dosyayı ilk sırada buldu. İlk iki yöntem de sıfır onarım yaptı. Aynı görevlerde güncellenen yöntem 21 dosyayı buldu ve yerel kurallarla beş hatayı düzeltti. Geniş yöntem 26.011, dar yöntem 13.199, güncel yöntem 12.537 model tokenı kullandı. Yeni yöntemin bağımsız sınaması henüz yapılmadı.
+
 [Six open reports across four projects](bench/transfer/README.md#english) · [Dört projeden altı açık hata](bench/transfer/README.md#türkçe) · [Tool / Araç](docs/GUARDED_EDITS.md)
 
 In six assisted Python repairs, guarded Ahsare edits passed **1/6** with **7,333 model tokens**. The earlier compact procedure passed 0/6 with 9,166 tokens and full functions passed 0/6 with 10,642. Guarded edits used 20.0% fewer model tokens than compact and 31.1% fewer than full functions, counting failed calls. We supplied the target function. The sample is too small to estimate general savings. In a separate retest, rules written after seeing these tasks passed 4/6 without model calls.
@@ -22,9 +28,9 @@ In the initial experiment, given a repository and a reproducing test, the solver
 
 İlk deneyde depo ve hatayı gösteren test verildiğinde çözücü, ölçüme uygun 14 görevin 10’unda doğru dosyayı ilk sırada buldu. Ek kurallarla seçili iki onarımı model çağırmadan tekrarladı. Yeni projelerdeki dört görevde başarı sıfırdı. [30 kaydın tamamında](bench/blind/CASES.md) 5.532 testi geçen hatalı yama da gösteriliyor.
 
-Guarded edits restore indentation, reject duplicate patches and retry with a unique fragment. Next, test automatic function selection and a full-function fallback on fresh projects. Track counter updates on exceptional paths and measure the extra compute as well as tokens.
+Next, freeze the revised locator for new repositories. Check unchanged helper behavior using independent inputs. Track local test execution time, model usage and cost per correct repair. Keep full-function fallback as an open experiment.
 
-Denetimli düzenlemeler girintiyi koruyor, yinelenen yamaları eliyor ve tek parçayla tekrar deniyor. Sırada yeni projelerde hedef işlevi otomatik seçmek ve gerektiğinde tam işleve dönmeyi sınamak var. Hata durumundaki sayaç değişimlerini, işlem yükünü ve token maliyetini birlikte ölçün.
+Sırada güncel dosya seçimini sabitleyip yeni depolarda sınamak, yardımcı işlevlerin davranışını bağımsız girdilerle denetlemek ve yerel işlem süresini, model tüketimini, doğru onarım başına maliyeti birlikte ölçmek var. Tam işleve dönüş deneyi açık.
 
 [Historical field tests](bench/field/README.md) cover bounded source retrieval and reversible edits in nine Python projects for the first 71 tasks. The native packer matched all approved bytes and undo restored all 71 originals. In the separate model trial on 17 SymPy bugs, Qwen2.5-Coder-3B solved 0/17 with Ahsare and 0/17 with BM25. Total savings per successful repair remain unknown. The next trial needs unseen projects, an unknown target file and full test suites. Keep end-to-end savings open.
 

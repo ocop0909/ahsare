@@ -44,6 +44,14 @@ jobs:
           python3 bench/transfer/test_accounting.py
           python3 bench/transfer/report.py > "$RUNNER_TEMP/guarded.json"
           diff -u bench/transfer/results/summary.json "$RUNNER_TEMP/guarded.json"
+      - name: Verify unseen-project repair records
+        run: |
+          python3 bench/wild/test_report.py
+          python3 bench/wild/verify_replay.py
+          python3 bench/wild/final_report.py > "$RUNNER_TEMP/wild.json"
+          diff -u bench/wild/results/summary.json "$RUNNER_TEMP/wild.json"
+          python3 bench/wild/table.py > "$RUNNER_TEMP/cases.md"
+          diff -u bench/wild/CASES.md "$RUNNER_TEMP/cases.md"
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
@@ -105,6 +113,10 @@ jobs:
         run: cargo build --release -p ahsare-cli
       - name: Verify guarded edits with the built CLI
         run: AHSARE_CLI="$PWD/target/release/ahsare" python3 scripts/test_guarded_edit.py
+      - name: Verify source ranking and test helper exclusions
+        run: |
+          export AHSARE_CLI="$PWD/target/release/ahsare"
+          PYTHONPATH="$PWD/scripts:$PWD/bench/live:$PWD/bench/blind" python3 bench/wild/test_search.py
       - name: Formatter's changes
         if: always()
         run: |

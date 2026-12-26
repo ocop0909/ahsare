@@ -1522,6 +1522,7 @@
       "outputs": 2666,
       "passed": 6,
       "requests": 30,
+      "reviewed": 5,
       "tested": 36,
       "tokens": 15272,
       "unranked": 0
@@ -1537,6 +1538,7 @@
       "outputs": 646,
       "passed": 1,
       "requests": 5,
+      "reviewed": 0,
       "tested": 6,
       "tokens": 2735,
       "unranked": 0
@@ -1552,6 +1554,7 @@
       "outputs": 2020,
       "passed": 5,
       "requests": 25,
+      "reviewed": 5,
       "tested": 30,
       "tokens": 12537,
       "unranked": 0

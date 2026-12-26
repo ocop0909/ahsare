@@ -1,5 +1,6 @@
 """Render every scored row from the ledger, including wrong paths and failures."""
 
+from final_report import audit
 from report import CASES, grade, records
 from route import evaluate, score
 
@@ -22,7 +23,7 @@ def table():
 
 [Method / Yöntem](README.md) · [Raw runs / Ham sonuçlar](results/trials.jsonl) · [All controls / Bütün kontroller](results/checked.jsonl)
 
-≡ Exact upstream file / Özgün dosyayla aynı · ✓ Tests passed / Testleri geçti · △ Focused module passed but grading failed / Test dosyası geçti, son denetim kaldı · × No selection / Yama seçilemedi
+≡ Exact upstream file / Özgün dosyayla aynı · ✓ Tests passed / Testleri geçti · △ Focused module passed but grading failed / Test dosyası geçti, son denetim kaldı · × No selection / Yama seçilemedi · ! Additional check failed / Ek kontrol başarısız
 
 Token counts include failed requests. The additional column is a separate exploratory run. Each link opens the original change.
 
@@ -54,12 +55,14 @@ All 36 cases were known when we revised file ranking. Rows 1–30 align with the
 
 | # | Change / Değişiklik | First file / İlk dosya | Actual / Gerçek | Local trials / Yerel deneme | Result and tokens / Sonuç ve token |
 |---:|---|---|---|---:|---:|""")
+    replay = {r["index"]: r for r in records("replay")}
     for j, row in enumerate(records("improved"), 1):
         i = row["index"]
         m = grade(row, controls[i], "lean")
+        symbol = "!" if m["passed"] and not audit(row, m, replay[i]) else result(m)
         chosen = (row["top"] or ["—"])[0]
         print(
-            f"| {j} | {link(i)} | `{chosen}` | `{row['target']}` | {m['local']} | {result(m)} {m['tokens']} |"
+            f"| {j} | {link(i)} | `{chosen}` | `{row['target']}` | {m['local']} | {symbol} {m['tokens']} |"
         )
     print("""
 ## Excluded before repair · Onarımdan önce elenenler
