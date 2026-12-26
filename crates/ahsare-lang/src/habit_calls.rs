@@ -326,6 +326,10 @@ fn __py_kind(err, table):
         return "TypeError"
     if (t.contains(" expects ") or t.starts_with("Expected ")) and t.contains(", found "):
         return "TypeError"
+    if t.contains(" cannot order ") or t.contains("Cannot iterate over") or t.contains("Cannot index into") or t.contains("index must be an integer") or t.contains("is no function taking") or t.contains("needs a text of one character"):
+        return "TypeError"
+    if t.contains("Cannot convert inf") or t.contains("Cannot convert -inf"):
+        return "OverflowError"
     if t.contains("Cannot convert") or t.contains("is not a character") or t.contains("extended slice") or t.contains("step cannot be 0"):
         return "ValueError"
     if t == "`min` of an empty list" or t == "`max` of an empty list" or t == "`.remove()`: value not found in list":
