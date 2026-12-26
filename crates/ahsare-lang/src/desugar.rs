@@ -55,6 +55,7 @@ pub(crate) fn run(program: &mut Program, methods: Vec<MethodDecl>) -> Result<(),
     count_in_loops(program);
     tuples_once(program);
     zip_comprehensions(program);
+    queues(program);
     let checked = !CONTRACTS_OFF.with(std::cell::Cell::get);
     let proved = if checked
         && PROVED_SKIPPED.with(std::cell::Cell::get)
@@ -86,6 +87,428 @@ pub(crate) fn run(program: &mut Program, methods: Vec<MethodDecl>) -> Result<(),
         count_steps(program);
     }
     Ok(())
+}
+
+/// Lists used as queues: a name that is given values, `append`ed to and taken from the front
+/// with `pop(0)` (Python's `deque.popleft()`) and nothing else (`len`, `q[0]`, a test of
+/// whether anything is left) keeps a hidden place of its first item. `pop(0)` reads there and
+/// moves the place on, instead of moving every other item down: a breadth-first walk takes
+/// its queue item by item in constant time (docs/DESIGN_V170.md). Past 64 items taken, once
+/// they are more than half the list, the list drops them.
+fn queues(program: &mut Program) {
+    let mut n = 0usize;
+    let globals_used: Vec<HashSet<String>> = program
+        .functions
+        .iter()
+        .map(|f| {
+            let mut names = HashSet::new();
+            let mut body = f.body.clone();
+            walk_stmts(&mut body, &mut |e| {
+                if let Expr::Var(v, _) = e {
+                    names.insert(v.clone());
+                }
+            });
+            names
+        })
+        .collect();
+    let in_functions: HashSet<String> = globals_used.into_iter().flatten().collect();
+    for f in &mut program.functions {
+        let params: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+        queues_in(&mut f.body, &|q| !params.contains(q), &mut n);
+    }
+    queues_in(
+        &mut program.top_stmts,
+        &|q| !in_functions.contains(q),
+        &mut n,
+    );
+}
+
+/// [`queues`] in one body; `own` says whether a name is the body's alone.
+fn queues_in(body: &mut Vec<Stmt>, own: &dyn Fn(&str) -> bool, n: &mut usize) {
+    let mut names: Vec<String> = Vec::new();
+    collect_front_pops(body, &mut names);
+    names.sort();
+    names.dedup();
+    for q in names {
+        if !own(&q) || !declared_in(body, &q) || !only_queue_uses(body, &q) {
+            continue;
+        }
+        *n += 1;
+        let head = format!("__queue_head_{n}");
+        let line = body.first().map_or(0, Stmt::line);
+        rewrite_queue(body, &q, &head);
+        body.insert(
+            0,
+            Stmt::Let {
+                name: head,
+                ty: None,
+                value: Expr::IntLit(0, line),
+                line,
+            },
+        );
+    }
+}
+
+/// `q.pop(0)`.
+fn front_pop_of(e: &Expr) -> Option<&str> {
+    match e {
+        Expr::MethodCall {
+            target,
+            method,
+            args,
+            ..
+        } if method == "pop" && matches!(args.as_slice(), [Expr::IntLit(0, _)]) => {
+            match &**target {
+                Expr::Var(q, _) => Some(q),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `q.pop(0)` as a statement's whole value, or unpacked into names (`x, y = q.pop(0)`).
+fn front_pop_in(e: &Expr) -> Option<&str> {
+    match e {
+        Expr::Call { name, args, .. } if name == stdlib::UNPACK_FN && args.len() == 2 => {
+            front_pop_of(&args[0])
+        }
+        _ => front_pop_of(e),
+    }
+}
+
+/// The names `pop(0)` takes from as a whole statement: `x = q.pop(0)` or `q.pop(0)`.
+fn collect_front_pops(stmts: &[Stmt], out: &mut Vec<String>) {
+    for s in stmts {
+        match s {
+            Stmt::Let { value, .. }
+            | Stmt::Assign { value, .. }
+            | Stmt::Expr { expr: value, .. } => {
+                if let Some(q) = front_pop_in(value) {
+                    out.push(q.to_string());
+                }
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_front_pops(then_body, out);
+                collect_front_pops(else_body, out);
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } => collect_front_pops(body, out),
+            Stmt::Try { body, handler, .. } => {
+                collect_front_pops(body, out);
+                collect_front_pops(handler, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether the body declares `q` with a `let` of its own, at any depth.
+fn declared_in(stmts: &[Stmt], q: &str) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::Let { name, .. } => name == q,
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => declared_in(then_body, q) || declared_in(else_body, q),
+        Stmt::While { body, .. } | Stmt::For { body, .. } => declared_in(body, q),
+        Stmt::Try { body, handler, .. } => declared_in(body, q) || declared_in(handler, q),
+        _ => false,
+    })
+}
+
+/// Whether every use of `q` in the body is a queue's: given a value that does not read it,
+/// `q.append(v)`, `q.pop(0)` as a whole statement, `len(q)`, `q[0]`, and `q` or `not q` as the
+/// whole test of an `if` or a `while`; and no loop names it.
+fn only_queue_uses(stmts: &[Stmt], q: &str) -> bool {
+    let mut total = 0usize;
+    let mut fine = 0usize;
+    let mut pops = 0usize;
+    let mut copy = stmts.to_vec();
+    walk_stmts(&mut copy, &mut |e| match e {
+        Expr::Var(v, _) if v == q => total += 1,
+        Expr::MethodCall {
+            target,
+            method,
+            args,
+            ..
+        } if matches!(&**target, Expr::Var(v, _) if v == q) => {
+            if method == "append" && args.len() == 1 {
+                fine += 1;
+            } else if front_pop_of(e).is_some() {
+                fine += 1;
+                pops += 1;
+            }
+        }
+        Expr::Call { name, args, .. }
+            if name == "len" && matches!(args.as_slice(), [Expr::Var(v, _)] if v == q) =>
+        {
+            fine += 1
+        }
+        Expr::Index { target, index, .. }
+            if matches!(&**target, Expr::Var(v, _) if v == q)
+                && matches!(**index, Expr::IntLit(0, _)) =>
+        {
+            fine += 1
+        }
+        _ => {}
+    });
+    let (tests, whole_pops, loops) = statement_uses(stmts, q);
+    total > 0 && total == fine + tests && pops == whole_pops && !loops
+}
+
+/// How many `if`/`while` tests are `q` or `not q`, how many `pop(0)` of `q` are whole
+/// statements, and whether a `for` names `q` or a value given to `q` reads it.
+fn statement_uses(stmts: &[Stmt], q: &str) -> (usize, usize, bool) {
+    let is_q = |e: &Expr| matches!(e, Expr::Var(v, _) if v == q);
+    let tested =
+        |e: &Expr| is_q(e) || matches!(e, Expr::Unary { op: UnaryOp::Not, expr, .. } if is_q(expr));
+    let reads_q = |e: &Expr| {
+        let mut found = false;
+        walk_expr(&mut e.clone(), &mut |x| found |= is_q(x));
+        found
+    };
+    let (mut tests, mut pops, mut bad) = (0, 0, false);
+    for s in stmts {
+        match s {
+            Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. } => {
+                if front_pop_in(value) == Some(q) {
+                    pops += 1;
+                } else if name == q && reads_q(value) {
+                    bad = true;
+                }
+            }
+            Stmt::Expr { expr, .. } if front_pop_of(expr) == Some(q) => pops += 1,
+            Stmt::CompoundAssign { name, .. } if name == q => bad = true,
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                tests += usize::from(tested(cond));
+                for part in [then_body, else_body] {
+                    let (t, p, b) = statement_uses(part, q);
+                    (tests, pops, bad) = (tests + t, pops + p, bad || b);
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                tests += usize::from(tested(cond));
+                let (t, p, b) = statement_uses(body, q);
+                (tests, pops, bad) = (tests + t, pops + p, bad || b);
+            }
+            Stmt::For { var, body, .. } => {
+                bad |= var == q;
+                let (t, p, b) = statement_uses(body, q);
+                (tests, pops, bad) = (tests + t, pops + p, bad || b);
+            }
+            Stmt::Try {
+                body,
+                handler,
+                err_name,
+                ..
+            } => {
+                bad |= err_name.as_deref() == Some(q);
+                for part in [body, handler] {
+                    let (t, p, b) = statement_uses(part, q);
+                    (tests, pops, bad) = (tests + t, pops + p, bad || b);
+                }
+            }
+            _ => {}
+        }
+    }
+    (tests, pops, bad)
+}
+
+/// [`queues_in`]'s rewrite of `q`'s uses, with `head` the place of its first item.
+fn rewrite_queue(stmts: &mut Vec<Stmt>, q: &str, head: &str) {
+    let var = |n: &str, line: usize| Expr::Var(n.to_string(), line);
+    let bin = |op: BinOp, a: Expr, b: Expr, line: usize| Expr::Binary {
+        op,
+        left: Box::new(a),
+        right: Box::new(b),
+        line,
+    };
+    let len_q = |line: usize| Expr::Call {
+        name: "len".to_string(),
+        args: vec![var(q, line)],
+        line,
+    };
+    let is_q = |e: &Expr| matches!(e, Expr::Var(v, _) if v == q);
+    let test = |cond: &mut Expr| {
+        let line = 0;
+        if is_q(cond) {
+            *cond = bin(BinOp::Gt, len_q(line), var(head, line), line);
+        } else if matches!(cond, Expr::Unary { op: UnaryOp::Not, expr, .. } if is_q(expr)) {
+            *cond = bin(BinOp::Le, len_q(line), var(head, line), line);
+        }
+    };
+    let old = std::mem::take(stmts);
+    for mut s in old {
+        let line = s.line();
+        // `x = q.pop(0)` / `q.pop(0)`.
+        let popped = match &s {
+            Stmt::Let { value, .. }
+            | Stmt::Assign { value, .. }
+            | Stmt::Expr { expr: value, .. } => front_pop_in(value) == Some(q),
+            _ => false,
+        };
+        if popped {
+            // An empty queue: the error `pop(0)` of an empty list gives.
+            stmts.push(Stmt::If {
+                cond: bin(BinOp::Ge, var(head, line), len_q(line), line),
+                then_body: vec![Stmt::Expr {
+                    expr: Expr::MethodCall {
+                        target: Box::new(Expr::ListLit(Vec::new(), line)),
+                        method: "pop".to_string(),
+                        args: vec![Expr::IntLit(0, line)],
+                        line,
+                    },
+                    line,
+                }],
+                else_body: Vec::new(),
+                line,
+            });
+            let first = Expr::Index {
+                target: Box::new(var(q, line)),
+                index: Box::new(var(head, line)),
+                line,
+            };
+            // `x, y = q.pop(0)` keeps its unpacking around the first item.
+            let first = match &s {
+                Stmt::Let {
+                    value: Expr::Call { name, args, line },
+                    ..
+                }
+                | Stmt::Assign {
+                    value: Expr::Call { name, args, line },
+                    ..
+                } if name == stdlib::UNPACK_FN => {
+                    let mut args = args.clone();
+                    args[0] = first;
+                    Expr::Call {
+                        name: name.clone(),
+                        args,
+                        line: *line,
+                    }
+                }
+                _ => first,
+            };
+            match s {
+                Stmt::Let { name, ty, .. } => stmts.push(Stmt::Let {
+                    name,
+                    ty,
+                    value: first,
+                    line,
+                }),
+                Stmt::Assign { name, .. } => stmts.push(Stmt::Assign {
+                    name,
+                    value: first,
+                    line,
+                }),
+                _ => {}
+            }
+            stmts.push(Stmt::Assign {
+                name: head.to_string(),
+                value: bin(BinOp::Add, var(head, line), Expr::IntLit(1, line), line),
+                line,
+            });
+            stmts.push(Stmt::If {
+                cond: bin(
+                    BinOp::And,
+                    bin(BinOp::Ge, var(head, line), Expr::IntLit(64, line), line),
+                    bin(
+                        BinOp::Gt,
+                        bin(BinOp::Add, var(head, line), var(head, line), line),
+                        len_q(line),
+                        line,
+                    ),
+                    line,
+                ),
+                then_body: vec![
+                    Stmt::Assign {
+                        name: q.to_string(),
+                        value: Expr::MethodCall {
+                            target: Box::new(var(q, line)),
+                            method: "slice".to_string(),
+                            args: vec![var(head, line), Expr::UnitLit(line)],
+                            line,
+                        },
+                        line,
+                    },
+                    Stmt::Assign {
+                        name: head.to_string(),
+                        value: Expr::IntLit(0, line),
+                        line,
+                    },
+                ],
+                else_body: Vec::new(),
+                line,
+            });
+            continue;
+        }
+        // `len(q)` and `q[0]` wherever they stand.
+        let fix = &mut |e: &mut Expr| match e {
+            Expr::Call { name, args, line }
+                if name == "len" && matches!(args.as_slice(), [Expr::Var(v, _)] if v == q) =>
+            {
+                let line = *line;
+                *e = bin(BinOp::Sub, len_q(line), var(head, line), line);
+            }
+            Expr::Index {
+                target,
+                index,
+                line,
+            } if matches!(&**target, Expr::Var(v, _) if v == q)
+                && matches!(**index, Expr::IntLit(0, _)) =>
+            {
+                **index = var(head, *line);
+            }
+            _ => {}
+        };
+        let given = matches!(&s, Stmt::Let { name, .. } | Stmt::Assign { name, .. } if name == q);
+        match &mut s {
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                // The test's own `len(q)` is the new one: it is written after the walk.
+                walk_expr(cond, fix);
+                test(cond);
+                rewrite_queue(then_body, q, head);
+                rewrite_queue(else_body, q, head);
+            }
+            Stmt::While { cond, body, .. } => {
+                walk_expr(cond, fix);
+                test(cond);
+                rewrite_queue(body, q, head);
+            }
+            Stmt::For { iter, body, .. } => {
+                walk_expr(iter, fix);
+                rewrite_queue(body, q, head);
+            }
+            Stmt::Try { body, handler, .. } => {
+                rewrite_queue(body, q, head);
+                rewrite_queue(handler, q, head);
+            }
+            other => walk_stmts(std::slice::from_mut(other), fix),
+        }
+        stmts.push(s);
+        // A new value of the queue starts at its first item.
+        if given {
+            stmts.push(Stmt::Assign {
+                name: head.to_string(),
+                value: Expr::IntLit(0, line),
+                line,
+            });
+        }
+    }
 }
 
 /// Weaves every contract and loop line of a program that still holds its marker calls (the
