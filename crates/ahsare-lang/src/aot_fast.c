@@ -925,6 +925,41 @@ AHS_FN AV ahs_f___py_fdiv(AV a, AV b) {
     y = b.tag == AT_FLOAT ? b.u.f : (double)b.u.i;
     return ahs_float(ahs_d_floordiv(x, y));
 }
+/* The key `@cache` keeps a result under (`cache_key` in pyrt.rs): one number for small whole
+   numbers, the list of the arguments otherwise. */
+static AV ahs_cache_key(const AV *args, int n, int bits) {
+    int64_t packed = 0;
+    int i;
+    for (i = 0; i < n; i++) {
+        /* `True` and `2.0` are the keys `1` and `2` are, as Python finds them. */
+        int64_t v = -1;
+        if (args[i].tag == AT_INT) v = args[i].u.i;
+        else if (args[i].tag == AT_BOOL) v = args[i].u.b ? 1 : 0;
+        else if (args[i].tag == AT_FLOAT && args[i].u.f >= 0.0 &&
+                 args[i].u.f < (double)((int64_t)1 << bits) && args[i].u.f == floor(args[i].u.f))
+            v = (int64_t)args[i].u.f;
+        if (v < 0 || v >= ((int64_t)1 << bits)) {
+            AV l = ahs_list_new((size_t)n);
+            for (i = 0; i < n; i++) ahs_list_push_move(l, ahs_retain(args[i]));
+            return l;
+        }
+        packed = (packed << bits) | v;
+    }
+    return ahs_int(packed);
+}
+AHS_FN AV ahs_f___py_key2(AV a, AV b) {
+    AV args[2];
+    args[0] = a;
+    args[1] = b;
+    return ahs_cache_key(args, 2, 31);
+}
+AHS_FN AV ahs_f___py_key3(AV a, AV b, AV c) {
+    AV args[3];
+    args[0] = a;
+    args[1] = b;
+    args[2] = c;
+    return ahs_cache_key(args, 3, 20);
+}
 /* `(a - ((a % k) + k) % k) / k` of a value whose kind is known only when the program runs:
    Python's `a // k` (`floored_div_general` in vm.rs). */
 AHS_FN AV ahs_py_floordivk(AV a, int64_t k) {
