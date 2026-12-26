@@ -122,6 +122,11 @@ Two walks written the way Python programmers write them (docs/DESIGN_V158.md):
 | `grid_bfs.py` | a breadth-first walk of a 400 by 400 grid: `for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):` and distances under `(x, y)` keys |
 | `neighbours.py` | a breadth-first walk of a graph whose steps from a node are written out: `for w in (a, b, c):` |
 
+## Log lines cut apart
+
+`log_parse.py` (docs/DESIGN_V185.md): 80,000 log lines cut with `partition`,
+`rsplit("/", 1)`, `replace("-", " ", 2)`, `find(x, start)`, `divmod` and `bisect_right`.
+
 ## Names in title case, codes and columns padded
 
 `name_report.py` (docs/DESIGN_V181.md): 60,000 report lines made with `name.title()`,
