@@ -1,0 +1,43 @@
+name: AI portability
+on:
+  push:
+    branches: [ 'ai/portability' ]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p ahsare-cli
+      - if: runner.os == 'Linux'
+        run: |
+          bash scripts/build_web.sh
+          node scripts/ai_portability.mjs target/release/ahsare target/web/ahsare_web.wasm
+      - if: runner.os == 'Windows'
+        run: node scripts/ai_portability.mjs target/release/ahsare.exe
+      - if: runner.os == 'macOS'
+        run: node scripts/ai_portability.mjs target/release/ahsare
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ runner.os }}
+          path: ai-results/*.json
+          retention-days: 1
+  report:
+    needs: compare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: results
+          merge-multiple: true
+      - run: node scripts/ai_portability.mjs compare results/linux.json results/darwin.json results/win32.json
