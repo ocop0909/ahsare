@@ -71,3 +71,19 @@ Instructions (callgrind, one core): the counting loop 1,105M → 216M, the filli
 
 - A tuple key with an expression in it (`m[(i % 3, j)] = m.get((i % 3, j), 0) + 1`) makes its
   tuples as before.
+
+## A later step: `m[k] += n`
+
+`m[k] += n`, `-= n` and `*= n` with an Int literal `n` take `MapBump` too (`bump`, with no
+`else` value): a key the map has, holding a whole number, is changed where it is, in one
+search, under a text, a whole number or a tuple of two to four names; a key the map has not
+takes the statement as written, so a `defaultdict` or a `Counter` makes it there, and a
+plain map raises Python's error.
+
+Wall ms, least of 7: counting words with `c[w] += 1`, a `defaultdict(int)` and a `Counter`
+under pairs, 116 → 98 (Python 127); `pyspeed/queue_topo.py` (`indeg[v] -= 1`) 55 → 52
+(Python 53). 400 random programs of `+=`, `-=` and `*=` under texts, numbers, tuples,
+Bools and Floats, in `{}`, `Counter`, `defaultdict(int)`, `defaultdict(float)` and maps that
+start with mixed keys, with values past 64 bits: none that matched Python before differs
+now, in all three engine modes; the full bench survey prints the same, and its
+instruction counts for the programs that moved in wall time are the same.
