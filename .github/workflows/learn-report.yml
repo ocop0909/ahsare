@@ -1,0 +1,46 @@
+name: Bilingual evidence viewer
+on:
+  push:
+    branches: [learn/report]
+permissions:
+  contents: read
+jobs:
+  viewer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          python3 bench/learn/view.py
+          cp rescue-report.html check.html
+          cat >> check.html <<'JS'
+          <script>
+          function test(ok){if(!ok)throw Error('assertion')}
+          test(el('results').rows.length===93)
+          el('tr').click()
+          test(document.documentElement.lang==="tr" && el('project').options.length===11)
+          el('outcome').value="pass";draw()
+          test(el('results').rows.length===1 && el('results').textContent.includes('jinja'))
+          el('outcome').value="fail";draw()
+          test(el('results').rows.length===92)
+          el('outcome').value="learn";draw()
+          test(el('results').rows.length===62)
+          el('reset').click()
+          el('project').value="pallets/jinja";draw()
+          test(el('results').rows.length===4)
+          el('rules').click()
+          test(el('tasks').hidden && el('entries').children.length===19)
+          el('en').click()
+          test(el('entries').innerText.includes('Successful transfers 1') || el('entries').textContent.includes('Successful transfers 1'))
+          el('method').click()
+          test(!el('notes').hidden && el('codeLang').textContent==="en")
+          document.title="REPORT_SUCCESS"
+          </script>
+          JS
+          google-chrome --headless --disable-gpu --disable-dev-shm-usage --dump-dom "file://$PWD/check.html" > "$RUNNER_TEMP/dom"
+          grep -q '<title>REPORT_SUCCESS</title>' "$RUNNER_TEMP/dom"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: viewer
+          path: rescue-report.html

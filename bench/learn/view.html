@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Ahsare Rescue / Field Preview 6</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#dfe9eb;background:#0b1520;font:16px/1.5 system-ui,sans-serif}
+main{width:min(1120px,93%);margin:auto}a{color:#77dbc8;text-decoration-thickness:1px;text-underline-offset:3px}
+h1{font-size:clamp(34px,6vw,63px);line-height:1.04;letter-spacing:-.05em;margin:.55em 0 .4em;max-width:920px}
+header,footer,.controls,nav{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{margin:27px 0 42px}header b,code,.num,summary{font-family:ui-monospace,monospace}
+header b{letter-spacing:.045em;font-size:13px;color:#8ce4ce}.lang{display:flex;gap:6px}
+button,input,select{background:#152331;color:inherit;font:inherit;padding:.6em .9em;border-radius:8px;border:1px solid #3c5165;min-width:0}
+button,select,summary{cursor:pointer}button[aria-pressed=true]{color:#091d24;background:#a0f1d7;border-color:transparent;font-weight:650}
+p{color:#adbfcb;max-width:820px}.numbers{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:26px 0}
+.numbers div,aside,.panel{background:#112130;border:1px solid #283b4c;border-radius:12px;padding:20px}
+.numbers div{display:flex;flex-direction:column;gap:8px;font-size:14px;color:#b8c5cb}
+.numbers strong{font-size:clamp(24px,4vw,36px);line-height:1.12;color:#f6faf8;letter-spacing:-.03em}
+aside{border-left:4px solid #89e2c7}aside p{margin:6px 0}aside h2{margin:0;font-size:20px}
+nav{margin:35px 0 12px;justify-content:start}section[hidden]{display:none}
+.controls{margin:20px 0}.controls input{flex:1 1 190px}.controls select{max-width:100%}
+.scroll{overflow:auto;max-height:70vh}table{border-collapse:collapse;font-size:14px;width:100%;text-align:left}
+td,th{padding:12px 9px;border-bottom:1px solid #304453;vertical-align:top}
+th{background:#183045;position:sticky;top:0}tr:hover{background:#182e40}
+td small,details small{display:block;color:#a6bac9}.hit{color:#84eed0}.miss{color:#ffca94}
+#catalog details{padding:17px 0;border-bottom:1px solid #2e4656;overflow-wrap:anywhere}
+code{display:inline-block;font-size:14px;overflow-wrap:anywhere;color:#bbe0f4}summary{color:#96e7cc;line-height:1.6}
+#catalog p{margin:.5em 0}footer{margin:25px 0 55px;color:#acbdc7;font-size:14px}
+@media(max-width:680px){.numbers{grid-template-columns:1fr 1fr}.numbers div,.panel,aside{padding:13px}header{margin-bottom:20px}button{font-size:14px}.controls>*{flex:1 1 100%}}
+</style>
+<main>
+<header><b>AHSARE / RESCUE &nbsp; 06</b><div class="lang"><button id="en">English</button><button id="tr">Türkçe</button></div></header>
+<h1 data-t="Can a fix travel between projects?|Bir düzeltme başka projede işe yarar mı?"></h1>
+<p data-t="An exception rule learned from SemVer reproduced a Jinja fix byte for byte. Both offline tools solved the same single case. The other 92 remain unresolved.|SemVer’den öğrenilen bir hata kuralı Jinja düzeltmesini birebir üretti. İki yerel araç da aynı tek hatayı çözdü. Diğer 92 görev açık kaldı."></p>
+<div class="numbers">
+<div><strong>10</strong><span data-t="New projects scored|Puanlanan yeni proje"></span></div>
+<div><strong>77 / 93</strong><span data-t="Right file ranked first|İlk seçimde doğru dosya"></span></div>
+<div><strong>1 / 93</strong><span data-t="Reproduced fixes per tool|Araç başına doğrulanan yama"></span></div>
+<div><strong>0</strong><span data-t="Model calls|Model çağrısı"></span></div>
+</div>
+<aside>
+<h2>SemVer → Jinja &nbsp; <code>+ OverflowError</code></h2>
+<p data-t="Case 36 passed 877 project tests. The 214 comparable calls from previously passing tests kept their outputs. The earlier tool handled this exception with a built-in rule.|36 numaralı görevde 877 proje testi geçti. Daha önce geçen testlerden karşılaştırılabilen 214 çağrının sonucu değişmedi. Önceki araç bu hatayı yerleşik bir kuralla çözdü."></p>
+<a href="https://github.com/python-semver/python-semver/commit/2555adfa259d560a3ef76b8ed3829f2eb45182a4" data-t="Teaching example|Öğretim örneği"></a> &nbsp;
+<a href="https://github.com/pallets/jinja/commit/2eb4542cbab101910d220229a8f09c94f76c19d1" data-t="Original Jinja fix|Özgün Jinja yaması"></a>
+</aside>
+<nav><button id="cases" data-t="93 cases|93 görev"></button><button id="rules" data-t="19 rules|19 kural"></button><button id="method" data-t="How to read this|Nasıl okunur?"></button></nav>
+<section id="tasks" class="panel">
+<div class="controls">
+<select id="project" aria-label="Project / Proje"></select>
+<select id="outcome" aria-label="Outcome / Sonuç">
+<option value="any" data-t="All outcomes|Tüm sonuçlar"></option>
+<option value="pass" data-t="Passed|Başarılı"></option>
+<option value="fail" data-t="Unresolved|Çözülemeyen"></option>
+<option value="wrong" data-t="Wrong first file|İlk dosya yanlış"></option>
+<option value="learn" data-t="Learned rule tried|Kural denendi"></option>
+</select>
+<input type="search" id="search" aria-label="Search / Ara">
+<button id="reset" data-t="Reset|Sıfırla"></button>
+</div>
+<p id="count" aria-live="polite"></p>
+<div class="scroll"><table>
+<thead><tr><th>ID</th><th data-t="Project and test|Proje ve test"></th><th data-t="First choice and target|İlk seçim ve hedef"></th><th data-t="Edits A / B / C|Deneme A / B / C"></th><th data-t="Learned in B|B’de öğrenilmiş"></th><th data-t="Pass A / B / C|Sonuç A / B / C"></th></tr></thead>
+<tbody id="results"></tbody></table></div>
+<p data-t="A is Rescue 5, B adds learned rules, C is a later repeat with the condition filter. Open a project link to see its upstream change.|A Rescue 5, B öğrenen sürüm, C koşul filtreli sonraki tekrardır. Özgün düzeltme için proje bağlantısını açın."></p>
+</section>
+<section id="catalog" class="panel" hidden>
+<p data-t="The learner reconstructed 20 of 143 earlier corrections. Repeated slots bind to the same name. Open a rule for its source and results in B.|Öğrenici önceki 143 düzeltmenin 20’sini yeniden üretti. Aynı değişken aynı ada karşılık gelir. Kaynağı ve B sonuçlarını görmek için bir kural açın."></p><div id="entries"></div>
+</section>
+<section id="notes" class="panel" hidden>
+<h2 data-t="Protocol|Yöntem"></h2>
+<p data-t="We froze 155 historical changes. The 93 included cases failed on old code and passed with the upstream fix. Both tools got the failing test module. The source path, message and reference edit were hidden during search.|155 tarihsel değişiklik sabitlendi. Ölçülen 93 görevde test eski kodda hata verdi ve özgün yamayla geçti. Her iki araca hatayı gösteren test dosyası verildi. Kaynak yolu, kayıt iletisi ve referans yama arama sırasında saklandı."></p>
+<p data-t="Both policies could try 16 edits. B used learned rules on 62 tasks and tried 174 learned edits. C skipped 87 matches and tried 129 learned edits. Total attempts were 1,242, 1,251 and 1,235 respectively. C was designed after observing B and used the same cases.|İki yöntemde de 16 deneme hakkı vardı. B 62 görevde 174 öğrenilmiş öneriyi sınadı. C 87 eşleşmeyi atlayıp 129 öğrenilmiş öneriyi sınadı. Toplamlar sırasıyla 1.242, 1.251 ve 1.235 oldu. C, B sonuçları görüldükten sonra geliştirildi ve aynı görevlerde denendi."></p>
+<p data-t="The local demo requires the separate Linux kit, Docker and Python 3.12. This report works offline. External links point to GitHub.|Yerel örnek için ayrı Linux paketi, Docker ve Python 3.12 gerekir. Bu rapor çevrimdışı çalışır. Dış bağlantılar GitHub’a gider."></p>
+<code>python3 scripts/learn_demo.py --lang <span id="codeLang"></span></code>
+</section>
+<footer><span>Field Preview 6 · 065f198</span><a id="evidence" data-t="Evidence and limitations|Kanıtlar ve sınırlar"></a></footer>
+</main>
+<script>
+"use strict"
+const data=__EVIDENCE__
+const el=id=>document.getElementById(id)
+const node=(tag,text,cl)=>{const a=document.createElement(tag);a.textContent=text;if(cl)a.className=cl;return a}
+const link=(text,url)=>{const a=node('a',text);a.href='https://github.com/'+url;return a}
+let lang=navigator.language.startsWith('tr')?1:0
+const tr=s=>s.split('|')[lang]
+function draw(){
+ const q=el('search').value.toLowerCase().trim(), project=el('project').value, filter=el('outcome').value
+ const list=data.cases.filter(c=>(project===''||c.repo===project)&&({any:true,pass:c.ok[1],fail:!c.ok[1],wrong:c.first!==c.target,learn:c.tried.length>0}[filter])&&[c.id,c.test,c.repo,c.first,c.target,c.sha].join(' ').toLowerCase().includes(q))
+ el('count').textContent=list.length+' / 93 · '+tr('Passes|Başarı')+' '+list.filter(c=>c.ok[1]).length
+ el('results').replaceChildren()
+ for(const c of list){
+  const row=node('tr',''), src=node('td',''), files=node('td','')
+  src.append(link(c.repo,c.repo+'/commit/'+c.sha),node('small',c.test))
+  files.append(node('span',c.first||'—',c.first===c.target?'hit':'miss'),node('small',c.target))
+  row.append(node('td',c.id,'num'),src,files,node('td',c.n.join(' / ')),node('td',c.tried.length),node('td',c.ok.map(x=>x?'✓':'×').join(' / '),c.ok[1]?'hit':'miss'))
+  el('results').append(row)
+ }
+}
+function refresh(){
+ document.documentElement.lang=lang?'tr':'en'
+ document.querySelectorAll('[data-t]').forEach(n=>n.textContent=tr(n.dataset.t))
+ el('tr').setAttribute('aria-pressed',String(!!lang))
+ el('en').setAttribute('aria-pressed',String(!lang))
+ el('codeLang').textContent=document.documentElement.lang
+ el('evidence').href='https://github.com/ocop0909/ahsare/blob/065f198a0683c5ef705c92931307a15860366e19/bench/learn/README.md#'+tr('english|türkçe')
+ el('search').placeholder=tr('Search files or ID|Dosya veya görev ara')
+ el('project').options[0].textContent=tr('All projects|Tüm projeler')
+ el('entries').replaceChildren()
+ for(const e of data.rules){
+  const details=node('details',''), rule=e.rule
+  const hits=data.cases.filter(c=>c.tried.includes(e.id))
+  details.append(node('summary',rule[0].join(' ')+' → '+rule[1].join(' ')),node('p',tr('Tasks attempted|Denenen görev')+' '+hits.length+' · '+tr('Successful transfers|Başarılı aktarım')+' '+hits.filter(c=>c.used===e.id&&c.ok[1]).length))
+  for(const s of e.sources){const repo=data.teachers[s];details.append(link(repo+' '+s.slice(0,7),repo+'/commit/'+s),node('br',''))}
+  el('entries').append(details)
+ }
+ draw()
+}
+function page(n){['tasks','catalog','notes'].forEach((x,i)=>el(x).hidden=i!==n);['cases','rules','method'].forEach((x,i)=>el(x).setAttribute('aria-pressed',String(n===i)))}
+el('project').add(new Option('',''))
+for(const name of [...new Set(data.cases.map(c=>c.repo))].sort())el('project').add(new Option(name,name))
+el('tr').onclick=()=>{lang=1;refresh()}
+el('en').onclick=()=>{lang=0;refresh()}
+;['cases','rules','method'].forEach((x,i)=>el(x).onclick=()=>page(i))
+el('search').oninput=el('project').onchange=el('outcome').onchange=draw
+el('reset').onclick=()=>{el('search').value='';el('project').selectedIndex=0;el('outcome').selectedIndex=0;draw()}
+page(0)
+refresh()
+</script>
+</html>
