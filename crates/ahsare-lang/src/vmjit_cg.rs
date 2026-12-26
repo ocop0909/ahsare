@@ -423,6 +423,9 @@ pub(crate) struct Meta {
     keep2: Vec<u8>,
     /// Per place that held a record: its shape and the tags of its field values.
     shapes: HashMap<usize, (&'static Shape, Vec<u8>)>,
+    /// Per place that held a record, per field of it that held a record: that record's
+    /// shape and the tags of its field values (`self.p.x`, docs/DESIGN_V200.md).
+    shapes2: HashMap<(usize, usize), (&'static Shape, Vec<u8>)>,
     /// The address of the [`UnitInfo`] the list ran with when it was last compiled.
     info: usize,
 }
@@ -510,6 +513,17 @@ impl Meta {
                         .map(|f| record.get(f).map_or(TAG_NONE, tag_of_value))
                         .collect();
                     self.shapes.insert(loc, (shape, tags));
+                    for (at, f) in shape.fields.iter().enumerate() {
+                        if let Some(Value::Model(inner)) = record.get(f) {
+                            let shape = inner.shape();
+                            let tags = shape
+                                .fields
+                                .iter()
+                                .map(|f| inner.get(f).map_or(TAG_NONE, tag_of_value))
+                                .collect();
+                            self.shapes2.insert((loc, at), (shape, tags));
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -1885,6 +1899,87 @@ impl<'a> Cg<'a> {
         let b = self.b.ins().icmp_imm_s(IntCC::NotEqual, any, 1);
         let shared = self.b.ins().bor(a, b);
         self.guard(shared);
+    }
+
+    /// `self.p.x`: a field of a place's record that holds a record (`Field` into a
+    /// temporary), then a field of that record (`Field` of the temporary), read in one step
+    /// with no record taken out: the inner record's shape is checked where it lies. Every
+    /// guess is the first instruction's, so a wrong one leaves before either has run
+    /// (docs/DESIGN_V200.md).
+    fn nested_field(&mut self, st: &mut St, t: u32, a: Src, name: u32) -> bool {
+        let pc = self.pc as usize;
+        let Some(&Op::Field {
+            dst: d2,
+            a: inner,
+            name: name2,
+        }) = self.vc.ops.get(pc + 1)
+        else {
+            return false;
+        };
+        if inner.kind() != TEMP
+            || inner.at() != t as usize
+            || d2 == t
+            || self.leaders.get(pc + 1).copied().unwrap_or(true)
+            || self.banned.get(pc + 1).copied().unwrap_or(true)
+        {
+            return false;
+        }
+        let loc = a.at();
+        let Some((shape, tags)) = self.meta.shapes.get(&loc) else {
+            return false;
+        };
+        let Some(at) = shape.find(&self.vc.fields[name as usize]) else {
+            return false;
+        };
+        if tags.get(at) != Some(&TAG_MODEL) {
+            return false;
+        }
+        let Some((shape2, tags2)) = self.meta.shapes2.get(&(loc, at)) else {
+            return false;
+        };
+        let shape2 = *shape2;
+        let Some(at2) = shape2.find(&self.vc.fields[name2 as usize]) else {
+            return false;
+        };
+        let Some(seen2) = tags2.get(at2).copied() else {
+            return false;
+        };
+        // Guesses 3 to 5 are the inner record's: none may have failed before.
+        if (3..=5).any(|k| self.meta.guesses.contains_key(&(self.pc << 8 | k))) {
+            return false;
+        }
+        let Some(kind) = Ty::of_tag(seen2).typed().then_some(Ty::of_tag(seen2)) else {
+            return false;
+        };
+        let Some((at, _, vals)) = self.record_of(st, loc, name) else {
+            return false;
+        };
+        let lay = layout();
+        let addr = self
+            .b
+            .ins()
+            .iadd_imm_s(vals, ARC_DATA as i64 + at as i64 * SIZE as i64);
+        let tag = self.b.ins().load(types::I8, trusted(), addr, 0);
+        self.miss_unless(tag, TAG_MODEL, 3);
+        let has = self.b.ins().load(types::I64, trusted(), addr, lay.rec_shape);
+        let other = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::NotEqual, has, shape2 as *const Shape as usize as i64);
+        let none = self.b.ins().iconst(types::I8, TAG_NONE as i64);
+        self.miss_if(other, none, 4);
+        let vals2 = self.b.ins().load(types::I64, trusted(), addr, lay.rec_vals);
+        let addr2 = self
+            .b
+            .ins()
+            .iadd_imm_s(vals2, ARC_DATA as i64 + at2 as i64 * SIZE as i64);
+        let tag2 = self.b.ins().load(types::I8, trusted(), addr2, 0);
+        self.miss_unless(tag2, kind.tag(), 5);
+        let v = self.load_item(addr2, kind);
+        self.prep_write(st, d2 as usize, false);
+        self.write(st, d2 as usize, kind, v);
+        self.skip = self.pc + 2;
+        true
     }
 
     /// The record the place `loc` holds, when it has the shape it had when the list was
@@ -3428,6 +3523,9 @@ impl<'a> Cg<'a> {
                 self.prep_write(st, dst as usize, false);
                 self.take(st, a);
                 self.write(st, dst as usize, Ty::B, v);
+                true
+            }
+            Op::Field { dst, a, name } if a.kind() == LOCAL && self.nested_field(st, dst, a, name) => {
                 true
             }
             Op::Field { dst, a, name } if a.kind() == LOCAL => {
