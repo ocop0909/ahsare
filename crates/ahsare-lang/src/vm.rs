@@ -6489,6 +6489,15 @@ impl AhsareInterpreter {
             clear(slots, base as Slot, (base + argc) as Slot);
             return Ok(r);
         }
+        if name == crate::par::PAR_FORK_TRY {
+            clear(slots, base as Slot, (base + argc) as Slot);
+            return Ok(self.par_fork_try((depth, nest)));
+        }
+        if name == crate::par::PAR_FORK {
+            let args: Vec<Value> = slots[base..base + argc].to_vec();
+            clear(slots, base as Slot, (base + argc) as Slot);
+            return self.par_fork(&args, (depth, nest));
+        }
         if name == crate::par::PAR_MAP || name == crate::par::PAR_PRE {
             let args: Vec<Value> = slots[base..base + argc].to_vec();
             clear(slots, base as Slot, (base + argc) as Slot);

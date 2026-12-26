@@ -1506,6 +1506,138 @@ thread_local! {
     static IN_PARALLEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+thread_local! {
+    /// Set on a thread that makes one of two calls side by side (docs/DESIGN_V172.md): two
+    /// calls inside it may go side by side too, while comprehensions stay on it.
+    static IN_FORK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The deepest call at which two calls of a recursive function go side by side.
+const FORK_DEPTH: usize = 12;
+
+/// Two calls that took less than this, in microseconds, at one place and depth are made one
+/// after the other there from then on.
+const FORK_SHORT_US: u128 = 300;
+
+/// The places and depths of two calls seen to be short (see [`FORK_SHORT_US`]).
+static FORK_SMALL: std::sync::Mutex<std::collections::BTreeSet<(u32, usize)>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Threads kept for two calls made side by side (docs/DESIGN_V172.md). A call is handed to
+/// a thread only when [`take`] has found one idle and set it aside, so every call handed
+/// over has a thread of its own, also when a thread hands over a call itself.
+mod forks {
+    use std::collections::VecDeque;
+    use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+
+    struct Task {
+        call: unsafe fn(usize),
+        data: usize,
+        done: Arc<(Mutex<Option<bool>>, Condvar)>,
+    }
+
+    /// # Safety
+    /// `data` is the address of an `F` that lives until the call returns.
+    unsafe fn call<F: Fn() + Sync>(data: usize) {
+        // SAFETY: as the function's contract says.
+        let f = unsafe { &*(data as *const F) };
+        f();
+    }
+
+    static QUEUE: Mutex<VecDeque<Task>> = Mutex::new(VecDeque::new());
+    static READY: Condvar = Condvar::new();
+    static IDLE: AtomicUsize = AtomicUsize::new(0);
+    static STARTED: Mutex<usize> = Mutex::new(0);
+
+    fn start() -> bool {
+        std::thread::Builder::new()
+            .name("ahsare-fork".into())
+            .stack_size(crate::stack::PROFILE_STACK_BYTES)
+            .spawn(|| {
+                crate::stack::declare_stack(crate::stack::PROFILE_STACK_BYTES);
+                loop {
+                    let task = {
+                        let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            if let Some(t) = q.pop_front() {
+                                break t;
+                            }
+                            q = READY.wait(q).unwrap_or_else(|e| e.into_inner());
+                        }
+                    };
+                    // SAFETY: `run` keeps the function alive until this call ends.
+                    let ok = catch_unwind(AssertUnwindSafe(|| unsafe { (task.call)(task.data) })).is_ok();
+                    IDLE.fetch_add(1, Ordering::AcqRel);
+                    let (m, c) = &*task.done;
+                    *m.lock().unwrap_or_else(|e| e.into_inner()) = Some(ok);
+                    c.notify_all();
+                }
+            })
+            .is_ok()
+    }
+
+    /// Whether a thread may be idle now.
+    pub(super) fn idle() -> bool {
+        IDLE.load(Ordering::Relaxed) > 0 || {
+            let started = STARTED.lock().map(|s| *s).unwrap_or(usize::MAX);
+            started < super::par_threads().saturating_sub(1)
+        }
+    }
+
+    /// Sets an idle thread aside for one call, starting threads up to the cores but one.
+    pub(super) fn take() -> bool {
+        {
+            let mut started = STARTED.lock().unwrap_or_else(|e| e.into_inner());
+            while *started < super::par_threads().saturating_sub(1) {
+                if !start() {
+                    break;
+                }
+                *started += 1;
+                IDLE.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        let mut n = IDLE.load(Ordering::Acquire);
+        while n > 0 {
+            match IDLE.compare_exchange_weak(n, n - 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return true,
+                Err(now) => n = now,
+            }
+        }
+        false
+    }
+
+    /// After [`take`] gave true: `f` on the thread set aside and `here` on this one; returns
+    /// when both have returned, and a panic of `f` goes on here.
+    pub(super) fn run<F: Fn() + Sync>(f: &F, here: impl FnOnce()) {
+        let done = Arc::new((Mutex::new(None), Condvar::new()));
+        QUEUE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(Task {
+                call: call::<F>,
+                data: f as *const F as usize,
+                done: done.clone(),
+            });
+        READY.notify_one();
+        let mine = catch_unwind(AssertUnwindSafe(here));
+        let (m, c) = &*done;
+        let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
+        while g.is_none() {
+            g = c.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+        let ok = g.unwrap_or(false);
+        drop(g);
+        if let Err(p) = mine {
+            resume_unwind(p);
+        }
+        if !ok {
+            resume_unwind(Box::new("a call made side by side panicked"));
+        }
+    }
+}
+
 /// Whether this thread works out items of a parallel comprehension.
 #[cfg_attr(
     not(all(feature = "jit", not(target_arch = "wasm32"))),
@@ -1857,6 +1989,114 @@ impl AhsareInterpreter {
             Err(e) => Err(e),
             Ok(_) if checked => none(),
             r => r,
+        }
+    }
+
+    /// `__par_fork_try()`: whether two calls of a recursive function at this depth may be
+    /// made side by side: near the top of the recursion, threads allowed and one idle
+    /// (docs/DESIGN_V172.md). Cheap, so the calls deeper down stay as written.
+    pub(crate) fn par_fork_try(&self, depth: (usize, usize)) -> Value {
+        Value::Bool(
+            depth.0 <= FORK_DEPTH
+                && self.trace_events.is_none()
+                && !crate::fault::caught_reported()
+                && (!IN_PARALLEL.with(std::cell::Cell::get) || IN_FORK.with(std::cell::Cell::get))
+                && par_threads() > 1
+                && forks::idle(),
+        )
+    }
+
+    /// `__par_fork(name, captured)` (see [`crate::par::PAR_FORK`]): `[name(0, ..), name(1,
+    /// ..)]`, the first on an idle thread and the second here when the two calls at this
+    /// place and depth have not been seen to be short, else one after the other. An error
+    /// is the first in order, worked out again here so that its report is one thread's.
+    pub(crate) fn par_fork(
+        &mut self,
+        args: &[Value],
+        depth: (usize, usize),
+    ) -> Result<Value, LangError> {
+        let (Some(Value::Str(name)), Some(caps)) = (args.first(), args.get(1)) else {
+            return Err(LangError::RuntimeError("`__par_fork` takes 2 arguments".into()));
+        };
+        let code = self.code.clone();
+        let Some(item) = code.fn_index.get(&**name).copied() else {
+            return Err(LangError::RuntimeError(format!("unknown function {name}")));
+        };
+        let caps: Vec<Value> = match caps {
+            Value::List(l) => l.iter().collect(),
+            _ => Vec::new(),
+        };
+        let key = (item, depth.0);
+        static EAGER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let eager = *EAGER.get_or_init(|| std::env::var_os("AHSARE_PAR_EAGER").is_some());
+        let small = !par_forced()
+            && !eager
+            && FORK_SMALL
+                .lock()
+                .map(|s| s.contains(&key))
+                .unwrap_or(true);
+        let started = Instant::now();
+        let mut kept = ParStack::take();
+        let stack = &mut kept.0;
+        let one = |interp: &mut Self, side: i64, stack: &mut Vec<Value>| {
+            interp.par_one(&code, (item, None), &Value::Int(side), &caps, depth, stack)
+        };
+        let (first, second) = if !small && forks::take() {
+            let python = crate::dict::python_rules_running();
+            let classes = crate::value::kinds();
+            let worker = std::sync::Mutex::new(Some(self.par_worker()));
+            let own_caps: Vec<Value> = caps.iter().map(copy_of).collect();
+            let out: std::sync::Mutex<Option<(ParItem, usize)>> = std::sync::Mutex::new(None);
+            let job = || {
+                let Some(mut w) = worker.lock().ok().and_then(|mut g| g.take()) else {
+                    return;
+                };
+                crate::dict::set_insertion_order(python);
+                crate::value::set_kinds(classes.clone());
+                IN_PARALLEL.with(|c| c.set(true));
+                IN_FORK.with(|c| c.set(true));
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    w.stack_floor = crate::stack::floor();
+                }
+                let before = par_made();
+                let mut s = ParStack::take();
+                let r = w.par_one(&code, (item, None), &Value::Int(0), &own_caps, depth, &mut s.0);
+                drop(s);
+                IN_FORK.with(|c| c.set(false));
+                IN_PARALLEL.with(|c| c.set(false));
+                if let Ok(mut o) = out.lock() {
+                    *o = Some((r, par_made() - before));
+                }
+            };
+            let mut second = None;
+            forks::run(&job, || second = Some(one(self, 1, stack)));
+            let first = match out.into_inner().ok().flatten() {
+                Some((r, made)) => {
+                    par_made_add(made);
+                    r
+                }
+                None => one(self, 0, stack),
+            };
+            (first, second.unwrap_or_else(|| one(self, 1, stack)))
+        } else {
+            let first = one(self, 0, stack);
+            let second = if first.is_ok() { one(self, 1, stack) } else { Ok(None) };
+            (first, second)
+        };
+        if started.elapsed().as_micros() < FORK_SHORT_US {
+            if let Ok(mut s) = FORK_SMALL.lock() {
+                s.insert(key);
+            }
+        }
+        // A call that failed: the statement runs as written, for its own error.
+        match (first, second) {
+            (Ok(a), Ok(b)) => Ok(Value::List(crate::List::new(vec![
+                Value::Bool(true),
+                a.unwrap_or(Value::Unit),
+                b.unwrap_or(Value::Unit),
+            ]))),
+            _ => Ok(Value::List(crate::List::new(vec![Value::Bool(false)]))),
         }
     }
 
