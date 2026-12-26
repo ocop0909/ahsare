@@ -121,7 +121,8 @@ print(len(r))
     );
     let (got, _) = run(&src2);
     assert!(
-        got.as_ref().is_err_and(|e| e.contains("Division by zero")),
+        got.as_ref()
+            .is_err_and(|e| e.contains("integer division or modulo by zero")),
         "{got:?}"
     );
     assert_eq!(got, single(&src2));

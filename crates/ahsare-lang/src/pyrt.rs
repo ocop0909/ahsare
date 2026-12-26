@@ -147,6 +147,9 @@ pub(crate) const RSPLITN_FN: &str = "__py_rsplit";
 pub(crate) const FINDFROM_FN: &str = "__py_find_from";
 pub(crate) const COUNTFROM_FN: &str = "__py_count_from";
 
+/// Python's `a // b` of a divisor held in a name: the quotient rounded down, with Python's
+/// errors (docs/DESIGN_V187.md).
+pub(crate) const FLOORDIV_FN: &str = crate::habit_calls::FLOOR_DIV_FN;
 /// `s.title()`, `s.swapcase()`, `s.capitalize()` of a text or of bytes (docs/DESIGN_V181.md).
 pub(crate) const TITLE_FN: &str = "__py_title";
 pub(crate) const SWAPCASE_FN: &str = "__py_swapcase";
@@ -263,6 +266,7 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         BISECTL_FN | BISECTR_FN | DIVMOD_FN | PARTITION_FN | RPARTITION_FN => 2,
         SPLITN_FN | RSPLITN_FN => 3,
         REPLACEN_FN | FINDFROM_FN | COUNTFROM_FN => 4,
+        FLOORDIV_FN => 2,
         TITLE_FN | SWAPCASE_FN | CAPITALIZE_FN | ISTITLE_FN => 1,
         ZFILL_FN => 2,
         CENTER_FN | LJUST_FN | RJUST_FN => 3,
@@ -1453,6 +1457,7 @@ pub(crate) fn call_with_arity(
         REPLACEN_FN => replace_n(args),
         SPLITN_FN | RSPLITN_FN => split_n(name == RSPLITN_FN, args),
         FINDFROM_FN | COUNTFROM_FN => find_from(name == COUNTFROM_FN, args),
+        FLOORDIV_FN => python_floordiv(&args[0], &args[1]),
         TITLE_FN | SWAPCASE_FN | CAPITALIZE_FN => recase(name, &args[0]),
         ISTITLE_FN => istitle(&args[0]),
         ZFILL_FN | CENTER_FN | LJUST_FN | RJUST_FN => pad(name, args),
@@ -2198,6 +2203,111 @@ fn python_fdiv(a: &Value, b: &Value) -> Result<Value, LangError> {
     }
 }
 
+/// [`FLOORDIV_FN`]: Python's `a // b`. Whole numbers divide with the quotient rounded down;
+/// a Float on a side takes CPython's float floor division; a value Python cannot divide stops
+/// with its `TypeError`; anything else (a library class) divides as the program's `/` does.
+fn python_floordiv(a: &Value, b: &Value) -> Result<Value, LangError> {
+    // An Ahsare program's `//` keeps Ahsare's words and kinds.
+    let python = crate::dict::python_rules_running();
+    let by_zero = |words: &str| {
+        err(if python {
+            format!("ZeroDivisionError: {words}")
+        } else {
+            "Division by zero".to_string()
+        })
+    };
+    let whole = |v: &Value| match v {
+        Value::Int(n) => Some(*n),
+        Value::Bool(b) if python => Some(i64::from(*b)),
+        _ => None,
+    };
+    if let (Some(x), Some(y)) = (whole(a), whole(b)) {
+        if y == 0 {
+            return Err(by_zero("integer division or modulo by zero"));
+        }
+        if let (Some(q), Some(r)) = (x.checked_div(y), x.checked_rem(y)) {
+            return Ok(Value::Int(if r != 0 && (r < 0) != (y < 0) {
+                q - 1
+            } else {
+                q
+            }));
+        }
+    }
+    let number = |v: &Value| {
+        matches!(v, Value::Int(_) | Value::Big(_) | Value::Float(_))
+            || (python && matches!(v, Value::Bool(_)))
+    };
+    if number(a) && number(b) {
+        let float = matches!(a, Value::Float(_)) || matches!(b, Value::Float(_));
+        let zero = match b {
+            Value::Int(0) | Value::Bool(false) => true,
+            Value::Float(f) => *f == 0.0,
+            _ => false,
+        };
+        if zero {
+            return Err(by_zero(if float {
+                "float floor division by zero"
+            } else {
+                "integer division or modulo by zero"
+            }));
+        }
+        if float {
+            let as_float = |v: &Value| match v {
+                Value::Big(n) => crate::value::big_to_float(n).map(Value::Float),
+                other => Ok(other.clone()),
+            };
+            return python_fdiv(&as_float(a)?, &as_float(b)?);
+        }
+        // Whole numbers past 64 bits: `(a - a % b) / b` is exact.
+        let m = python_mod(a, b)?;
+        return crate::value::eval_arith(
+            "/",
+            crate::value::eval_arith("-", a.clone(), m)?,
+            b.clone(),
+        );
+    }
+    let plain = |v: &Value| {
+        matches!(
+            v,
+            Value::Int(_)
+                | Value::Big(_)
+                | Value::Float(_)
+                | Value::Bool(_)
+                | Value::Str(_)
+                | Value::List(_)
+                | Value::Map(_)
+                | Value::Unit
+        )
+    };
+    if python && plain(a) && plain(b) {
+        return Err(err(format!(
+            "TypeError: unsupported operand type(s) for //: '{}' and '{}'",
+            kind_name(a),
+            kind_name(b)
+        )));
+    }
+    // A class of the library (a `Decimal`): its `/`, rounded down as the prelude did.
+    let q = crate::value::eval_arith("/", a.clone(), b.clone())?;
+    if matches!(q, Value::Float(_)) {
+        return python_fdiv(a, b);
+    }
+    let r = crate::value::eval_arith("%", a.clone(), b.clone())?;
+    let below = |v: &Value| -> Result<bool, LangError> {
+        Ok(matches!(
+            crate::value::eval_cmp("<", v.clone(), Value::Int(0))?,
+            Value::Bool(true)
+        ))
+    };
+    let nonzero = matches!(
+        crate::value::eval_cmp("!=", r, Value::Int(0))?,
+        Value::Bool(true)
+    );
+    if nonzero && below(a)? != below(b)? {
+        return crate::value::eval_arith("-", q, Value::Int(1));
+    }
+    Ok(q)
+}
+
 /// CPython's `_float_div_mod`, the quotient half.
 pub(crate) fn float_floor_div(vx: f64, wx: f64) -> f64 {
     let m = vx % wx;
@@ -2219,6 +2329,27 @@ pub(crate) fn float_floor_div(vx: f64, wx: f64) -> f64 {
 fn python_mod(a: &Value, b: &Value) -> Result<Value, LangError> {
     if let Value::Str(t) = a {
         return crate::pyfmt::percent(t, b).map(|s| Value::Str(crate::Text::from(s)));
+    }
+    // Two values Python cannot take a remainder of: its words (docs/DESIGN_V187.md).
+    let number = |v: &Value| {
+        matches!(
+            v,
+            Value::Int(_) | Value::Big(_) | Value::Float(_) | Value::Bool(_)
+        )
+    };
+    let plain = |v: &Value| {
+        number(v)
+            || matches!(
+                v,
+                Value::Str(_) | Value::List(_) | Value::Map(_) | Value::Unit
+            )
+    };
+    if crate::dict::python_rules_running() && plain(a) && plain(b) && !(number(a) && number(b)) {
+        return Err(err(format!(
+            "TypeError: unsupported operand type(s) for %: '{}' and '{}'",
+            kind_name(a),
+            kind_name(b)
+        )));
     }
     let r = crate::value::eval_arith("%", a.clone(), b.clone())?;
     let below = |v: &Value| match v {

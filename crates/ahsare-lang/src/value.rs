@@ -721,6 +721,9 @@ fn big_arith(op: &str, l: &Value, r: &Value) -> Result<Value, LangError> {
         }
     }
     if let (Value::Float(_), _) | (_, Value::Float(_)) = (l, r) {
+        if whole_by_float_zero(op, l, r) {
+            return Err(LangError::RuntimeError("Division by zero".into()));
+        }
         let f = |v: &Value| match v {
             Value::Float(x) => Ok(*x),
             other => big_to_float(&as_big(other).expect("a whole number")),
@@ -925,6 +928,9 @@ pub fn eval_arith(op: &str, left: Value, right: Value) -> Result<Value, LangErro
             eval_float_arith(op, l, r as f64)
         }
         ("+" | "-" | "*" | "/" | "%", Value::Int(l), Value::Float(r)) => {
+            if op == "/" && r == 0.0 {
+                return Err(LangError::RuntimeError("Division by zero".into()));
+            }
             eval_float_arith(op, l as f64, r)
         }
         ("+" | "-" | "*" | "/" | "%", Value::Float(l), Value::Float(r)) => {
@@ -1135,20 +1141,39 @@ fn eval_float_arith(op: &str, l: f64, r: f64) -> Result<Value, LangError> {
         "*" => Ok(Value::Float(l * r)),
         "/" => {
             if r == 0.0 {
-                Err(LangError::RuntimeError("Division by zero".into()))
+                Err(float_by_zero("Division by zero", "float division by zero"))
             } else {
                 Ok(Value::Float(l / r))
             }
         }
         "%" => {
             if r == 0.0 {
-                Err(LangError::RuntimeError("Modulo by zero".into()))
+                Err(float_by_zero("Modulo by zero", "float modulo by zero"))
             } else {
                 Ok(Value::Float(l % r))
             }
         }
         _ => unreachable!(),
     }
+}
+
+/// The error of a Float divided by zero: Python's words under Python's rules
+/// (docs/DESIGN_V187.md), Ahsare's otherwise.
+#[cold]
+fn float_by_zero(ahsare: &str, python: &str) -> LangError {
+    LangError::RuntimeError(if crate::dict::python_rules_running() {
+        format!("ZeroDivisionError: {python}")
+    } else {
+        ahsare.to_string()
+    })
+}
+
+/// Whether `l / r` divides a whole number by the zero a `.py` program's `/` made a Float:
+/// Python says `division by zero` of `1 / 0` (docs/DESIGN_V187.md).
+fn whole_by_float_zero(op: &str, l: &Value, r: &Value) -> bool {
+    op == "/"
+        && matches!(r, Value::Float(x) if *x == 0.0)
+        && matches!(l, Value::Int(_) | Value::Big(_) | Value::Bool(_))
 }
 
 /// `f(op, l, r)` for an Int and a Float (`int_left` says which is `l`): arithmetic always, a
