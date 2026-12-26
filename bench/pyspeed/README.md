@@ -125,7 +125,8 @@ Two walks written the way Python programmers write them (docs/DESIGN_V158.md):
 ## Tuple keys asked with no tuple made
 
 `flood_seen.py` (docs/DESIGN_V177.md): a recursive flood fill of a 30 by 30 grid, run 30
-times, with `(r, c) in seen` and `seen.add((r, c))` on a set handed down the calls.
+times, with `(r, c) in seen` and `seen.add((r, c))` on a set handed down the calls. `pair_counts.py`:
+`counts[(a, b)] = counts.get((a, b), 0) + 1` and a map filled under `(column, row)` keys.
 
 ## Classes that take operators
 

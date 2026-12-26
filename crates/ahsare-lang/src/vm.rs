@@ -3581,6 +3581,20 @@ fn meth_call(
                 (Value::Map(map), Value::Int(n)) => {
                     Ok(map.get_int(*n).cloned().unwrap_or_else(|| default.clone()))
                 }
+                // `counts.get((a, b), 0)`: a tuple of whole numbers asked with no text made.
+                (Value::Map(map), Value::List(t))
+                    if matches!(t.items(), Items::Int(_)) && !t.shape().is_bytes() =>
+                {
+                    let Items::Int(ns) = t.items() else {
+                        unreachable!("checked just above")
+                    };
+                    Ok(
+                        crate::map_keys::with_int_tuple_key(ns.iter().copied(), |k| {
+                            map.get(k).cloned()
+                        })
+                        .unwrap_or_else(|| default.clone()),
+                    )
+                }
                 _ => eval_method_call(target, &m.name, &[key.clone(), default.clone()]),
             }
         }
