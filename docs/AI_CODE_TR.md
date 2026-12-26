@@ -4,6 +4,8 @@
 
 İlk 24 hedefin ardından [genişletilmiş deney](AI_ORDER_TR.md) 115–126 arasındaki 12 hedefi kapsadı. Böylece 36 hedefin tamamı tanımlı deney kapsamında kontrol edildi. Kör ölçüm iki dış projeden altı yapılandırılmış görevi kapsıyor. Serbest cümlelerden oluşan ek denemede altı isteğin tamamı reddedildi. İlk 100 görevde üç başlangıçta denetimli önerilerden 88–89 tanesi doğru çıktı. Kalanlar için ek örnek istendi. Ayrı hazırlanan 24 görevde her koşuda 22 doğru ve iki ek soru görüldü.
 
+[Sıradaki 50 hedef](AI_INTENT_TR.md) Türkçe isteklerin doğrulanmış değişikliklere dönüşmesini ve toplam ajan maliyetini ele alır.
+
 ## Eğitim ve model dosyası
 
 - [x] 91. On işlem için 50 özgün Türkçe ifade hazırla. Her sınıfta beş farklı ifade bulunsun.
