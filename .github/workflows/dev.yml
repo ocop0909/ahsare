@@ -32,6 +32,13 @@ jobs:
           diff -u bench/field/results/summary.json "$RUNNER_TEMP/field-summary.json"
           python3 bench/field/cases_table.py > "$RUNNER_TEMP/field-table.md"
           diff -u bench/field/CASES.md "$RUNNER_TEMP/field-table.md"
+      - name: Check blind repair evidence
+        run: |
+          python3 bench/blind/test_report.py
+          python3 bench/blind/report.py > "$RUNNER_TEMP/repair.json"
+          diff -u bench/blind/results/summary.json "$RUNNER_TEMP/repair.json"
+          python3 bench/blind/table.py > "$RUNNER_TEMP/repair.md"
+          diff -u bench/blind/CASES.md "$RUNNER_TEMP/repair.md"
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 

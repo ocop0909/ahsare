@@ -1,5 +1,15 @@
 # Ahsare Roadmap (`0.4.0-alpha.14` → `1.0`)
 
+[Repair from a failing test](bench/blind/README.md) · [Başarısız testten onarıma](bench/blind/README_TR.md)
+
+Given a repository and a reproducing test, the solver ranked the correct file first in 10 of 14 eligible cases. Follow-up rules reproduced two selected repairs without a model. Four eligible tasks on new projects yielded zero repairs. [All 30 records and failures](bench/blind/CASES.md) include a wrong patch that passed 5,532 tests.
+
+Depo ve hatayı gösteren test verildiğinde çözücü, ölçüme uygun 14 görevin 10’unda doğru dosyayı ilk sırada buldu. Ek kurallarla seçili iki onarımı model çağırmadan tekrarladı. Yeni projelerdeki dört görevde başarı sıfırdı. [30 kaydın tamamında](bench/blind/CASES.md) 5.532 testi geçen hatalı yama da gösteriliyor.
+
+Next, improve line localization, measure why model replies fail and reject candidates that change unrelated behavior.
+
+Sırada satır seçimini iyileştirmek, model yanıtlarının neden geçersiz kaldığını ölçmek ve ilgisiz davranışları değiştiren adayları elemek var.
+
 [Historical field tests](bench/field/README.md) cover bounded source retrieval and reversible edits in nine Python projects for the first 71 tasks. The native packer matched all approved bytes and undo restored all 71 originals. In the separate model trial on 17 SymPy bugs, Qwen2.5-Coder-3B solved 0/17 with Ahsare and 0/17 with BM25. Total savings per successful repair remain unknown. The next trial needs unseen projects, an unknown target file and full test suites. Keep end-to-end savings open.
 
 [Geçmiş hata kayıtları](bench/field/README_TR.md) ile ilk 71 görevde dokuz Python projesinde kod arama ve geri alınabilir düzenleme sınandı. Onaylı 71 değişiklik birebir uygulandı ve dosyalar eksiksiz geri alındı. Ayrı bir deneyde Qwen2.5-Coder-3B, 17 SymPy hatasında hem Ahsare hem de BM25 ile 0/17 yaptı. Başarılı onarım başına toplam tasarruf bilinmiyor. Sonraki sınamada yeni projeler, başlangıçta bilinmeyen hedef dosya ve tam test takımları kullanılmalı. Uçtan uca tasarruf açık kalıyor.

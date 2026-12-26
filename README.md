@@ -15,6 +15,12 @@ Run `node demo.mjs en` in the [preview kit](https://github.com/ocop0909/ahsare/r
 
 [Ön sürüm paketinde](https://github.com/ocop0909/ahsare/releases/tag/edits-preview-1) `node demo.mjs tr` çalıştırın. Altı ayrı işlemi tek onaylı toplu değişiklikle karşılaştırın ve yasaklı işlemi sınayın. Node.js 20+ ile çevrimdışı çalışır.
 
+[Repair from a failing test](bench/blind/README.md) · [Başarısız testten onarıma](bench/blind/README_TR.md)
+
+Given a repository and a reproducing test, the solver ranked the correct file first in 10 of 14 eligible cases. Follow-up rules reproduced two selected repairs without a model. Four eligible tasks on new projects yielded zero repairs. [All 30 records and failures](bench/blind/CASES.md) include a wrong patch that passed 5,532 tests.
+
+Depo ve hatayı gösteren test verildiğinde çözücü, ölçüme uygun 14 görevin 10’unda doğru dosyayı ilk sırada buldu. Ek kurallarla seçili iki onarımı model çağırmadan tekrarladı. Yeni projelerdeki dört görevde başarı sıfırdı. [30 kaydın tamamında](bench/blind/CASES.md) 5.532 testi geçen hatalı yama da gösteriliyor.
+
 **[Historical Python patches](bench/field/README.md) · [Gerçek projelerin yamaları](bench/field/README_TR.md)**
 
 `ahsare edit --pack` reproduced 71/71 approved changes and restored all originals with `undo`. The edit payload used 31.6% fewer o200k_base tokens than a zero-context Git diff. In the separate model trial on 17 SymPy bugs, Qwen2.5-Coder-3B solved 0/17 with Ahsare and 0/17 with BM25. Total savings per successful repair remain unknown.

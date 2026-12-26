@@ -1,0 +1,2 @@
+{"path": "networkx/algorithms/operators/product.py", "line": 465, "attempts": 1, "candidate": "15091221db8ebfecf592d57389dd93e34ef9f52f819807d39726bcf15cadb997", "original": "8b70ed50e7ccab5235fbf00b65fa9dd3b156dd1618ff79a7544cb954cc8db8aa", "suite": {"passed": 5406, "skipped": 55}, "failuresBefore": 1}
+{"path": "src/packaging/utils.py", "line": 47, "attempts": 1, "candidate": "c0fb7bc4e9add78682e844034ff09908d4667ea7b508dff18b14f142d2111d3e", "original": "d05dc787d385b9182b8538066549792b6d85bf560fdad665d73ff680eea42620", "suite": {"passed": 27096}, "failuresBefore": 1}

@@ -46,7 +46,7 @@ def decision(record, arm, ref):
         selected=int(selected),
         input=0,
         output=0,
-        seconds=record["seconds"],
+        seconds=record.get("seconds", 0),
     )
     for attempt in attempts:
         assert attempt["result"] in (
@@ -89,7 +89,10 @@ def audit(case, control, result):
     )
     if "excluded" in result:
         assert not control["valid"] or result["excluded"] == "empty trace"
-        return {**details, "reason": result["excluded"]}
+        reason = result["excluded"]
+        if before["code"] and not result["lines"]:
+            reason = "no production trace"
+        return {**details, "reason": reason}
     assert before["code"] == 1 and before["counts"].get("failed") and result["lines"]
     details.update(
         valid=control["valid"], fileRank=result["fileRank"], lineRank=result["lineRank"]
@@ -104,7 +107,7 @@ def audit(case, control, result):
             and green(arm["suite"])
             and arm["suite"]["counts"] == control["suite"]["counts"]
         )
-        metrics.update(success=int(ok), exact=int(ok and arm["exact"]))
+        metrics.update(suitePass=int(ok), exact=int(ok and arm["exact"]))
         details[key] = metrics
     hybrid = details["rules"].copy()
     if not hybrid["selected"]:
@@ -117,12 +120,17 @@ def summarize(tasks):
     tried = [r for r in tasks if "rules" in r]
     valid = [r for r in tried if r["valid"]]
     totals = {}
-    for key in ("rules", "model", "replay"):
+    for key in ("rules", "model", "replay", "context", "exception"):
         c = Counter()
         for r in tried:
-            c.update(r[key])
-        c["seconds"] = round(c["seconds"], 2)
-        c["tokensPerPass"] = c["tokens"] / c["success"] if c["success"] else None
+            c.update(r.get(key, {}))
+        if not c:
+            continue
+        if key in ("context", "exception"):
+            del c["seconds"]
+        else:
+            c["seconds"] = round(c["seconds"], 2)
+        c["tokensPerExact"] = c["tokens"] / c["exact"] if c["exact"] else None
         totals[key] = c
     return {
         "screened": len(tasks),
@@ -139,17 +147,100 @@ def summarize(tasks):
     }
 
 
-def report(root):
-    cases = inputs()
+def followup(details, arm, ref, control):
+    assert arm.get("before") == control.get("before")
+    if "rules" not in details:
+        assert arm.get("excluded")
+        return None
+    if "suite" in arm:
+        assert arm["reference"] == ref
+    counters = decision(arm, "rules", ref)
+    passed = bool(
+        control["valid"]
+        and counters["selected"]
+        and green(arm["suite"])
+        and arm["suite"]["counts"] == control["suite"]["counts"]
+    )
+    counters.update(suitePass=int(passed), exact=int(passed and arm["exact"]))
+    return counters
+
+
+def cohort(root, cases, prefix=""):
     ids = [c["fix"] for c in cases]
-    assert len(ids) == len(set(ids)) == 21
-    controls = index(load(root / "controls.jsonl"), ids)
-    trials = index(load(root / "trial.jsonl"), ids)
-    rows = [audit(c, controls[c["fix"]], trials[c["fix"]]) for c in cases]
-    result = {"total": summarize(rows), "tasks": rows}
-    for project in sorted({r["project"] for r in rows}):
-        result[project] = summarize([r for r in rows if r["project"] == project])
-    return result
+    assert len(set(ids)) == len(ids)
+
+    def rows(name):
+        return index(load(root / (prefix + name + ".jsonl")), ids)
+
+    controls, trials = rows("controls"), rows("trial")
+    others = {"context": rows("context")}
+    if not prefix:
+        others["exception"] = rows("exception")
+    results = []
+    for case in cases:
+        k = case["fix"]
+        d = audit(case, controls[k], trials[k])
+        for name, records in others.items():
+            step = followup(d, records[k], trials[k].get("reference"), controls[k])
+            if step is not None:
+                d[name] = step
+        results.append(d)
+    return results
+
+
+def comparisons(root, rows):
+    ids = [r["id"] for r in rows]
+    outcomes = {r["id"]: r for r in rows}
+    pairs = load(root / "witness.jsonl")
+    assert len(pairs) == len({r["id"] for r in pairs}) == 3
+    for row in pairs:
+        k = row["id"]
+        run = row["source"]
+        entry = index(load(root / (run + ".jsonl")), ids)[k]
+        arm = entry["rules"] if run == "trial" else entry
+        assert arm["attempts"][-1]["candidate"] == row["hash"]
+        assert entry["reference"] == row["reference"]
+        assert green(arm["suite"])
+        assert len({row[a]["count"] for a in ("before", "candidate", "upstream")}) == 1
+        same = row["candidate"]["digest"] == row["upstream"]["digest"]
+        assert not same or row["before"]["digest"] != row["upstream"]["digest"]
+        outcomes[k]["differential"] = {
+            "search": run,
+            "calls": row["candidate"]["count"],
+            "matches": same,
+        }
+
+
+def report(root):
+    initial = cohort(root, inputs())
+    extra = cohort(root, json.loads((HERE / "transfer.json").read_text()), "transfer-")
+    assert len(initial) == 21 and len(extra) == 9
+    comparisons(root, initial)
+    replay = load(root / "replay.jsonl")
+    assert len(replay) == 2
+    for repeated, arm, short in zip(
+        replay, ["exception", "context"], ["fbd96ec", "258202e"], strict=True
+    ):
+        row = next(
+            r for r in load(root / (arm + ".jsonl")) if r["id"].startswith(short)
+        )
+        assert repeated["suite"] == row["suite"]["counts"]
+        assert repeated["candidate"] == row["attempts"][-1]["candidate"]
+        assert repeated["failuresBefore"] == len(row["before"]["failed"])
+        assert (
+            repeated["attempts"] == 1 and repeated["original"] != repeated["candidate"]
+        )
+    rows = initial + extra
+    assert len({r["id"] for r in rows}) == 30
+    return {
+        "first": summarize(initial),
+        "transfer": summarize(extra),
+        "tasks": rows,
+        "byProject": {
+            k: summarize([r for r in rows if r["project"] == k])
+            for k in sorted({r["project"] for r in rows})
+        },
+    }
 
 
 if __name__ == "__main__":

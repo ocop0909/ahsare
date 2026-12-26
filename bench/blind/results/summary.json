@@ -1,0 +1,1692 @@
+{
+  "byProject": {
+    "attrs": {
+      "context": {
+        "attempts": 118,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 118,
+        "tokens": 0,
+        "tokensPerExact": null
+      },
+      "excluded": {
+        "no production trace": 1
+      },
+      "fileSeen": 3,
+      "firstFile": 3,
+      "lineSeen": 3,
+      "lineTop10": 1,
+      "model": {
+        "attempts": 6,
+        "exact": 0,
+        "input": 7498,
+        "output": 456,
+        "seconds": 309.34,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 7954,
+        "tokensPerExact": null
+      },
+      "replay": {
+        "attempts": 126,
+        "exact": 0,
+        "input": 7498,
+        "output": 456,
+        "seconds": 422.53,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 97,
+        "tokens": 7954,
+        "tokensPerExact": null
+      },
+      "rules": {
+        "attempts": 120,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 113.19,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 97,
+        "tokens": 0,
+        "tokensPerExact": null
+      },
+      "screened": 4,
+      "tried": 3,
+      "valid": 3
+    },
+    "click": {
+      "context": {
+        "attempts": 80,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 80,
+        "tokens": 0,
+        "tokensPerExact": null
+      },
+      "excluded": {
+        "no reproducible failure": 1
+      },
+      "fileSeen": 1,
+      "firstFile": 0,
+      "lineSeen": 1,
+      "lineTop10": 0,
+      "model": {
+        "attempts": 4,
+        "exact": 0,
+        "input": 5040,
+        "output": 512,
+        "seconds": 264.39,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 5552,
+        "tokensPerExact": null
+      },
+      "replay": {
+        "attempts": 84,
+        "exact": 0,
+        "input": 5040,
+        "output": 512,
+        "seconds": 306.91,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 68,
+        "tokens": 5552,
+        "tokensPerExact": null
+      },
+      "rules": {
+        "attempts": 80,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 42.52,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 68,
+        "tokens": 0,
+        "tokensPerExact": null
+      },
+      "screened": 3,
+      "tried": 2,
+      "valid": 1
+    },
+    "jinja": {
+      "context": {
+        "attempts": 40,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 40,
+        "tokens": 0,
+        "tokensPerExact": null
+      },
+      "excluded": {
+        "no reproducible failure": 1
+      },
+      "fileSeen": 0,
+      "firstFile": 0,
+      "lineSeen": 0,
+      "lineTop10": 0,
+      "model": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 2809,
+        "output": 256,
+        "seconds": 142.61,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 3065,
+        "tokensPerExact": null
+      },
+      "replay": {
+        "attempts": 42,
+        "exact": 0,
+        "input": 2809,
+        "output": 256,
+        "seconds": 282.64,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 35,
+        "tokens": 3065,
+        "tokensPerExact": null
+      },
+      "rules": {
+        "attempts": 40,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 140.03,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 35,
+        "tokens": 0,
+        "tokensPerExact": null
+      },
+      "screened": 2,
+      "tried": 1,
+      "valid": 0
+    },
+    "more-itertools": {
+      "context": {
+        "attempts": 1,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "selected": 1,
+        "suitePass": 1,
+        "tested": 1,
+        "tokens": 0,
+        "tokensPerExact": null
+      },
+      "exception": {
+        "attempts": 0,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tokens": 0,
+        "tokensPerExact": null
+      },
+      "excluded": {
+        "no reproducible failure": 1
+      },
+      "fileSeen": 2,
+      "firstFile": 2,
+      "lineSeen": 2,
+      "lineTop10": 2,
+      "model": {
+        "attempts": 4,
+        "exact": 0,
+        "input": 1214,
+        "output": 512,
+        "seconds": 83.01,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 1726,
+        "tokensPerExact": null
+      },
+      "replay": {
+        "attempts": 6,
+        "exact": 0,
+        "input": 1214,
+        "output": 512,
+        "seconds": 83.52,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 1,
+        "tokens": 1726,
+        "tokensPerExact": null
+      },
+      "rules": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0.51,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 1,
+        "tokens": 0,
+        "tokensPerExact": null
+      },
+      "screened": 3,
+      "tried": 2,
+      "valid": 2
+    },
+    "networkx": {
+      "context": {
+        "attempts": 90,
+        "exact": 1,
+        "input": 0,
+        "output": 0,
+        "selected": 1,
+        "suitePass": 1,
+        "tested": 90,
+        "tokens": 0,
+        "tokensPerExact": 0.0
+      },
+      "exception": {
+        "attempts": 1,
+        "exact": 1,
+        "input": 0,
+        "output": 0,
+        "selected": 1,
+        "suitePass": 1,
+        "tested": 1,
+        "tokens": 0,
+        "tokensPerExact": 0.0
+      },
+      "excluded": {
+        "fixture": 1,
+        "no reproducible failure": 5
+      },
+      "fileSeen": 4,
+      "firstFile": 2,
+      "lineSeen": 3,
+      "lineTop10": 1,
+      "model": {
+        "attempts": 8,
+        "exact": 0,
+        "input": 10610,
+        "output": 514,
+        "seconds": 429.9,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 11124,
+        "tokensPerExact": null
+      },
+      "replay": {
+        "attempts": 139,
+        "exact": 0,
+        "input": 7872,
+        "output": 466,
+        "seconds": 564.46,
+        "selected": 1,
+        "suitePass": 1,
+        "tested": 120,
+        "tokens": 8338,
+        "tokensPerExact": null
+      },
+      "rules": {
+        "attempts": 133,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 224.12,
+        "selected": 1,
+        "suitePass": 1,
+        "tested": 120,
+        "tokens": 0,
+        "tokensPerExact": null
+      },
+      "screened": 10,
+      "tried": 4,
+      "valid": 4
+    },
+    "packaging": {
+      "context": {
+        "attempts": 84,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "selected": 1,
+        "suitePass": 1,
+        "tested": 84,
+        "tokens": 0,
+        "tokensPerExact": null
+      },
+      "exception": {
+        "attempts": 0,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tokens": 0,
+        "tokensPerExact": null
+      },
+      "excluded": {
+        "no reproducible failure": 1
+      },
+      "fileSeen": 4,
+      "firstFile": 3,
+      "lineSeen": 3,
+      "lineTop10": 3,
+      "model": {
+        "attempts": 14,
+        "exact": 0,
+        "input": 14855,
+        "output": 943,
+        "seconds": 612.09,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 15798,
+        "tokensPerExact": null
+      },
+      "replay": {
+        "attempts": 163,
+        "exact": 0,
+        "input": 12702,
+        "output": 687,
+        "seconds": 593.06,
+        "selected": 1,
+        "suitePass": 0,
+        "tested": 142,
+        "tokens": 13389,
+        "tokensPerExact": null
+      },
+      "rules": {
+        "attempts": 151,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 87.09,
+        "selected": 1,
+        "suitePass": 0,
+        "tested": 142,
+        "tokens": 0,
+        "tokensPerExact": null
+      },
+      "screened": 8,
+      "tried": 7,
+      "valid": 4
+    }
+  },
+  "first": {
+    "context": {
+      "attempts": 175,
+      "exact": 1,
+      "input": 0,
+      "output": 0,
+      "selected": 3,
+      "suitePass": 3,
+      "tested": 175,
+      "tokens": 0,
+      "tokensPerExact": 0.0
+    },
+    "exception": {
+      "attempts": 1,
+      "exact": 1,
+      "input": 0,
+      "output": 0,
+      "selected": 1,
+      "suitePass": 1,
+      "tested": 1,
+      "tokens": 0,
+      "tokensPerExact": 0.0
+    },
+    "excluded": {
+      "fixture": 1,
+      "no reproducible failure": 7
+    },
+    "fileSeen": 10,
+    "firstFile": 7,
+    "lineSeen": 8,
+    "lineTop10": 6,
+    "model": {
+      "attempts": 26,
+      "exact": 0,
+      "input": 26679,
+      "output": 1969,
+      "seconds": 1125.0,
+      "selected": 0,
+      "suitePass": 0,
+      "tested": 0,
+      "tokens": 28648,
+      "tokensPerExact": null
+    },
+    "replay": {
+      "attempts": 308,
+      "exact": 0,
+      "input": 21788,
+      "output": 1665,
+      "seconds": 1241.04,
+      "selected": 2,
+      "suitePass": 1,
+      "tested": 263,
+      "tokens": 23453,
+      "tokensPerExact": null
+    },
+    "rules": {
+      "attempts": 286,
+      "exact": 0,
+      "input": 0,
+      "output": 0,
+      "seconds": 311.72,
+      "selected": 2,
+      "suitePass": 1,
+      "tested": 263,
+      "tokens": 0,
+      "tokensPerExact": null
+    },
+    "screened": 21,
+    "tried": 13,
+    "valid": 10
+  },
+  "tasks": [
+    {
+      "id": "7e8665b75fca2cfa4450d6231da67d49244d8003",
+      "project": "networkx",
+      "reason": "no reproducible failure"
+    },
+    {
+      "id": "7c8d9f6cc1ca28f56f0d48f84e092ae34d2e28f3",
+      "project": "networkx",
+      "reason": "no reproducible failure"
+    },
+    {
+      "id": "50d0e03e1252cdb8da491c820286f228bff265f3",
+      "project": "networkx",
+      "reason": "fixture"
+    },
+    {
+      "id": "d9e78f835a8182760835c059925c9acfded75eec",
+      "project": "networkx",
+      "reason": "no reproducible failure"
+    },
+    {
+      "id": "ff4b3c3948e6b616ce67916f6dc2b5de6583d0d2",
+      "project": "networkx",
+      "reason": "no reproducible failure"
+    },
+    {
+      "context": {
+        "attempts": 10,
+        "exact": 1,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 1,
+        "suitePass": 1,
+        "tested": 10,
+        "tokens": 0
+      },
+      "differential": {
+        "calls": 5,
+        "matches": false,
+        "search": "trial"
+      },
+      "exception": {
+        "attempts": 0,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tokens": 0
+      },
+      "fileRank": 1,
+      "id": "0989e064614d01b16ff8e14e1b0e9079d6960aca",
+      "lineRank": 8,
+      "model": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 2738,
+        "output": 48,
+        "seconds": 89.56,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 2786
+      },
+      "project": "networkx",
+      "replay": {
+        "attempts": 13,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 93.25,
+        "selected": 1,
+        "suitePass": 1,
+        "tested": 13,
+        "tokens": 0
+      },
+      "rules": {
+        "attempts": 13,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 93.25,
+        "selected": 1,
+        "suitePass": 1,
+        "tested": 13,
+        "tokens": 0
+      },
+      "valid": true
+    },
+    {
+      "context": {
+        "attempts": 15,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 15,
+        "tokens": 0
+      },
+      "exception": {
+        "attempts": 1,
+        "exact": 1,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 1,
+        "suitePass": 1,
+        "tested": 1,
+        "tokens": 0
+      },
+      "fileRank": 1,
+      "id": "fbd96ecfb58b39d0265c6011504a00f1534eb727",
+      "lineRank": null,
+      "model": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 2398,
+        "output": 156,
+        "seconds": 67.19,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 2554
+      },
+      "project": "networkx",
+      "replay": {
+        "attempts": 42,
+        "exact": 0,
+        "input": 2398,
+        "output": 156,
+        "seconds": 99.1,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 34,
+        "tokens": 2554
+      },
+      "rules": {
+        "attempts": 40,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 31.91,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 34,
+        "tokens": 0
+      },
+      "valid": true
+    },
+    {
+      "id": "9ec62ab39e6f6a0eccda291b7eadaf3934eae727",
+      "project": "networkx",
+      "reason": "no reproducible failure"
+    },
+    {
+      "context": {
+        "attempts": 25,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 25,
+        "tokens": 0
+      },
+      "exception": {
+        "attempts": 0,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tokens": 0
+      },
+      "fileRank": 2,
+      "id": "489a9d5427406a0892e3693fd949b4eb654f9d61",
+      "lineRank": 13,
+      "model": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 2669,
+        "output": 256,
+        "seconds": 142.74,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 2925
+      },
+      "project": "networkx",
+      "replay": {
+        "attempts": 42,
+        "exact": 0,
+        "input": 2669,
+        "output": 256,
+        "seconds": 195.64000000000001,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 38,
+        "tokens": 2925
+      },
+      "rules": {
+        "attempts": 40,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 52.9,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 38,
+        "tokens": 0
+      },
+      "valid": true
+    },
+    {
+      "context": {
+        "attempts": 40,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 40,
+        "tokens": 0
+      },
+      "exception": {
+        "attempts": 0,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tokens": 0
+      },
+      "fileRank": 10,
+      "id": "b7816afaf560542cb0892bbabfab1c343b6f9936",
+      "lineRank": 120,
+      "model": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 2805,
+        "output": 54,
+        "seconds": 130.41,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 2859
+      },
+      "project": "networkx",
+      "replay": {
+        "attempts": 42,
+        "exact": 0,
+        "input": 2805,
+        "output": 54,
+        "seconds": 176.47,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 35,
+        "tokens": 2859
+      },
+      "rules": {
+        "attempts": 40,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 46.06,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 35,
+        "tokens": 0
+      },
+      "valid": true
+    },
+    {
+      "context": {
+        "attempts": 9,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 9,
+        "tokens": 0
+      },
+      "exception": {
+        "attempts": 0,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tokens": 0
+      },
+      "fileRank": 2,
+      "id": "6da1c50d1354284da3b1cfe3ba6cf495162421ee",
+      "lineRank": 2,
+      "model": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 2446,
+        "output": 77,
+        "seconds": 115.12,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 2523
+      },
+      "project": "packaging",
+      "replay": {
+        "attempts": 29,
+        "exact": 0,
+        "input": 2446,
+        "output": 77,
+        "seconds": 132.48000000000002,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 26,
+        "tokens": 2523
+      },
+      "rules": {
+        "attempts": 27,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 17.36,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 26,
+        "tokens": 0
+      },
+      "valid": true
+    },
+    {
+      "context": {
+        "attempts": 1,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 1,
+        "suitePass": 1,
+        "tested": 1,
+        "tokens": 0
+      },
+      "differential": {
+        "calls": 354312,
+        "matches": true,
+        "search": "context"
+      },
+      "exception": {
+        "attempts": 0,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tokens": 0
+      },
+      "fileRank": 1,
+      "id": "258202ed7f796bdb8a65252a66c3fbd3e69e97f6",
+      "lineRank": null,
+      "model": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 407,
+        "output": 46,
+        "seconds": 13.11,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 453
+      },
+      "project": "packaging",
+      "replay": {
+        "attempts": 4,
+        "exact": 0,
+        "input": 407,
+        "output": 46,
+        "seconds": 14.709999999999999,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 2,
+        "tokens": 453
+      },
+      "rules": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 1.6,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 2,
+        "tokens": 0
+      },
+      "valid": true
+    },
+    {
+      "context": {
+        "attempts": 29,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 29,
+        "tokens": 0
+      },
+      "exception": {
+        "attempts": 0,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tokens": 0
+      },
+      "fileRank": 1,
+      "id": "cf2cbe2aec28f87c6228a6fb136c27931c9af407",
+      "lineRank": 7,
+      "model": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 2723,
+        "output": 74,
+        "seconds": 107.93,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 2797
+      },
+      "project": "packaging",
+      "replay": {
+        "attempts": 42,
+        "exact": 0,
+        "input": 2723,
+        "output": 74,
+        "seconds": 129.20000000000002,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 35,
+        "tokens": 2797
+      },
+      "rules": {
+        "attempts": 40,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 21.27,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 35,
+        "tokens": 0
+      },
+      "valid": true
+    },
+    {
+      "id": "57a6a7ff661930a8b0dde55663947b80cf3c196a",
+      "project": "packaging",
+      "reason": "no reproducible failure"
+    },
+    {
+      "context": {
+        "attempts": 5,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 5,
+        "tokens": 0
+      },
+      "exception": {
+        "attempts": 0,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tokens": 0
+      },
+      "fileRank": 1,
+      "id": "a2b3e346b03c0446df2ab8e7f9c997d65495dc6d",
+      "lineRank": 1,
+      "model": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 1627,
+        "output": 198,
+        "seconds": 61.32,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 1825
+      },
+      "project": "packaging",
+      "replay": {
+        "attempts": 25,
+        "exact": 0,
+        "input": 1627,
+        "output": 198,
+        "seconds": 76.01,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 23,
+        "tokens": 1825
+      },
+      "rules": {
+        "attempts": 23,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 14.69,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 23,
+        "tokens": 0
+      },
+      "valid": true
+    },
+    {
+      "context": {
+        "attempts": 6,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 6,
+        "tokens": 0
+      },
+      "exception": {
+        "attempts": 0,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tokens": 0
+      },
+      "fileRank": 1,
+      "id": "7013a6048fe13f5c937de33179763100a57d7658",
+      "lineRank": 19,
+      "model": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 2587,
+        "output": 256,
+        "seconds": 138.8,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 2843
+      },
+      "project": "packaging",
+      "replay": {
+        "attempts": 26,
+        "exact": 0,
+        "input": 2587,
+        "output": 256,
+        "seconds": 152.22,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 24,
+        "tokens": 2843
+      },
+      "rules": {
+        "attempts": 24,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 13.42,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 24,
+        "tokens": 0
+      },
+      "valid": false
+    },
+    {
+      "context": {
+        "attempts": 10,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 10,
+        "tokens": 0
+      },
+      "exception": {
+        "attempts": 0,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tokens": 0
+      },
+      "fileRank": 1,
+      "id": "e7ce051e9191c461e0a536a84c4d66a87518de66",
+      "lineRank": null,
+      "model": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 2912,
+        "output": 36,
+        "seconds": 69.69,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 2948
+      },
+      "project": "packaging",
+      "replay": {
+        "attempts": 35,
+        "exact": 0,
+        "input": 2912,
+        "output": 36,
+        "seconds": 86.02,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 31,
+        "tokens": 2948
+      },
+      "rules": {
+        "attempts": 33,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 16.33,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 31,
+        "tokens": 0
+      },
+      "valid": false
+    },
+    {
+      "context": {
+        "attempts": 24,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 24,
+        "tokens": 0
+      },
+      "exception": {
+        "attempts": 0,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tokens": 0
+      },
+      "fileRank": 1,
+      "id": "c5f1db976c89074e5f18f15b04cfa21132161a73",
+      "lineRank": 14,
+      "model": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 2153,
+        "output": 256,
+        "seconds": 106.12,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 2409
+      },
+      "project": "packaging",
+      "replay": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 2.42,
+        "selected": 1,
+        "suitePass": 0,
+        "tested": 1,
+        "tokens": 0
+      },
+      "rules": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 2.42,
+        "selected": 1,
+        "suitePass": 0,
+        "tested": 1,
+        "tokens": 0
+      },
+      "valid": false
+    },
+    {
+      "context": {
+        "attempts": 1,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 1,
+        "suitePass": 1,
+        "tested": 1,
+        "tokens": 0
+      },
+      "differential": {
+        "calls": 6,
+        "matches": false,
+        "search": "context"
+      },
+      "exception": {
+        "attempts": 0,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tokens": 0
+      },
+      "fileRank": 1,
+      "id": "7de169f7ad39eb1f95f8358225476e6f1a59d3d7",
+      "lineRank": 4,
+      "model": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 739,
+        "output": 256,
+        "seconds": 43.12,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 995
+      },
+      "project": "more-itertools",
+      "replay": {
+        "attempts": 3,
+        "exact": 0,
+        "input": 739,
+        "output": 256,
+        "seconds": 43.61,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 1,
+        "tokens": 995
+      },
+      "rules": {
+        "attempts": 1,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0.49,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 1,
+        "tokens": 0
+      },
+      "valid": true
+    },
+    {
+      "id": "5049304bdc8fe0049dcd520d163d107367cf5329",
+      "project": "more-itertools",
+      "reason": "no reproducible failure"
+    },
+    {
+      "context": {
+        "attempts": 0,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tokens": 0
+      },
+      "exception": {
+        "attempts": 0,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tokens": 0
+      },
+      "fileRank": 1,
+      "id": "76f51e4f11c9ff99ed080ca536fbd4735bbfae3f",
+      "lineRank": 1,
+      "model": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 475,
+        "output": 256,
+        "seconds": 39.89,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 731
+      },
+      "project": "more-itertools",
+      "replay": {
+        "attempts": 3,
+        "exact": 0,
+        "input": 475,
+        "output": 256,
+        "seconds": 39.910000000000004,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 731
+      },
+      "rules": {
+        "attempts": 1,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0.02,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 0
+      },
+      "valid": true
+    },
+    {
+      "context": {
+        "attempts": 40,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 40,
+        "tokens": 0
+      },
+      "fileRank": 45,
+      "id": "0be2bd385064053bb75f92db317de128db729d52",
+      "lineRank": 62,
+      "model": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 2663,
+        "output": 256,
+        "seconds": 141.99,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 2919
+      },
+      "project": "click",
+      "replay": {
+        "attempts": 42,
+        "exact": 0,
+        "input": 2663,
+        "output": 256,
+        "seconds": 162.20000000000002,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 33,
+        "tokens": 2919
+      },
+      "rules": {
+        "attempts": 40,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 20.21,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 33,
+        "tokens": 0
+      },
+      "valid": true
+    },
+    {
+      "id": "b0538dffe889ff5d03934927c31a9b71e5129848",
+      "project": "click",
+      "reason": "no reproducible failure"
+    },
+    {
+      "context": {
+        "attempts": 40,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 40,
+        "tokens": 0
+      },
+      "fileRank": 1,
+      "id": "4262661a0fffabe3803f1bd876b19244f587dafa",
+      "lineRank": 117,
+      "model": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 2377,
+        "output": 256,
+        "seconds": 122.4,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 2633
+      },
+      "project": "click",
+      "replay": {
+        "attempts": 42,
+        "exact": 0,
+        "input": 2377,
+        "output": 256,
+        "seconds": 144.71,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 35,
+        "tokens": 2633
+      },
+      "rules": {
+        "attempts": 40,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 22.31,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 35,
+        "tokens": 0
+      },
+      "valid": false
+    },
+    {
+      "context": {
+        "attempts": 40,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 40,
+        "tokens": 0
+      },
+      "fileRank": 1,
+      "id": "3b0378dd66d33ebddb52be85b8c4aac6a914b1a2",
+      "lineRank": 171,
+      "model": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 2661,
+        "output": 256,
+        "seconds": 78.02,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 2917
+      },
+      "project": "attrs",
+      "replay": {
+        "attempts": 42,
+        "exact": 0,
+        "input": 2661,
+        "output": 256,
+        "seconds": 94.77,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 36,
+        "tokens": 2917
+      },
+      "rules": {
+        "attempts": 40,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 16.75,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 36,
+        "tokens": 0
+      },
+      "valid": true
+    },
+    {
+      "context": {
+        "attempts": 38,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 38,
+        "tokens": 0
+      },
+      "fileRank": 1,
+      "id": "1c962d15a743a3c18401f0c788f0fd0cb3d9acf8",
+      "lineRank": 1,
+      "model": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 2475,
+        "output": 46,
+        "seconds": 113.81,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 2521
+      },
+      "project": "attrs",
+      "replay": {
+        "attempts": 42,
+        "exact": 0,
+        "input": 2475,
+        "output": 46,
+        "seconds": 134.54,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 32,
+        "tokens": 2521
+      },
+      "rules": {
+        "attempts": 40,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 20.73,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 32,
+        "tokens": 0
+      },
+      "valid": true
+    },
+    {
+      "context": {
+        "attempts": 40,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 40,
+        "tokens": 0
+      },
+      "fileRank": 1,
+      "id": "13105a64f2de2e257a537ad20c06ffdd1c9d7f94",
+      "lineRank": 111,
+      "model": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 2362,
+        "output": 154,
+        "seconds": 117.51,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 2516
+      },
+      "project": "attrs",
+      "replay": {
+        "attempts": 42,
+        "exact": 0,
+        "input": 2362,
+        "output": 154,
+        "seconds": 193.22,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 29,
+        "tokens": 2516
+      },
+      "rules": {
+        "attempts": 40,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 75.71,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 29,
+        "tokens": 0
+      },
+      "valid": true
+    },
+    {
+      "id": "a08bfb90ef5104675d96b427858063a638774484",
+      "project": "attrs",
+      "reason": "no production trace"
+    },
+    {
+      "context": {
+        "attempts": 40,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 0,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 40,
+        "tokens": 0
+      },
+      "fileRank": 34,
+      "id": "139c3eee816ce24fdf94fc7f26a05a6623fb9831",
+      "lineRank": null,
+      "model": {
+        "attempts": 2,
+        "exact": 0,
+        "input": 2809,
+        "output": 256,
+        "seconds": 142.61,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 0,
+        "tokens": 3065
+      },
+      "project": "jinja",
+      "replay": {
+        "attempts": 42,
+        "exact": 0,
+        "input": 2809,
+        "output": 256,
+        "seconds": 282.64,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 35,
+        "tokens": 3065
+      },
+      "rules": {
+        "attempts": 40,
+        "exact": 0,
+        "input": 0,
+        "output": 0,
+        "seconds": 140.03,
+        "selected": 0,
+        "suitePass": 0,
+        "tested": 35,
+        "tokens": 0
+      },
+      "valid": false
+    },
+    {
+      "id": "8ab9db26f36a976212debd02a7a46265fa6dd1c1",
+      "project": "jinja",
+      "reason": "no reproducible failure"
+    }
+  ],
+  "transfer": {
+    "context": {
+      "attempts": 238,
+      "exact": 0,
+      "input": 0,
+      "output": 0,
+      "selected": 0,
+      "suitePass": 0,
+      "tested": 238,
+      "tokens": 0,
+      "tokensPerExact": null
+    },
+    "excluded": {
+      "no production trace": 1,
+      "no reproducible failure": 2
+    },
+    "fileSeen": 4,
+    "firstFile": 3,
+    "lineSeen": 4,
+    "lineTop10": 1,
+    "model": {
+      "attempts": 12,
+      "exact": 0,
+      "input": 15347,
+      "output": 1224,
+      "seconds": 716.34,
+      "selected": 0,
+      "suitePass": 0,
+      "tested": 0,
+      "tokens": 16571,
+      "tokensPerExact": null
+    },
+    "replay": {
+      "attempts": 252,
+      "exact": 0,
+      "input": 15347,
+      "output": 1224,
+      "seconds": 1012.08,
+      "selected": 0,
+      "suitePass": 0,
+      "tested": 200,
+      "tokens": 16571,
+      "tokensPerExact": null
+    },
+    "rules": {
+      "attempts": 240,
+      "exact": 0,
+      "input": 0,
+      "output": 0,
+      "seconds": 295.74,
+      "selected": 0,
+      "suitePass": 0,
+      "tested": 200,
+      "tokens": 0,
+      "tokensPerExact": null
+    },
+    "screened": 9,
+    "tried": 6,
+    "valid": 4
+  }
+}
