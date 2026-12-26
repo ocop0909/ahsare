@@ -1,7 +1,7 @@
-name: Reproduce two historical repairs
+name: Reproduce five historical repairs
 on:
   push:
-    branches: [blind/proof]
+    branches: [blind/proof, blind/five]
 permissions:
   contents: read
 jobs:
@@ -20,6 +20,21 @@ jobs:
             repo: pypa/packaging
             base: 033854a05229074ddb191d67da1f8e0165e665da
             fix: 258202ed7f796bdb8a65252a66c3fbd3e69e97f6
+            test: tests/test_utils.py
+          - id: holdout-8af7590
+            repo: pypa/packaging
+            base: 9c6f09ba6b313a561d6a64d988647ff3115e82ae
+            fix: 8af75907bf1140071a6a706874fcf1d73cc39c71
+            test: tests/test_utils.py
+          - id: holdout-ae9d39c
+            repo: pypa/packaging
+            base: 332d716676eb934b67ede4054a3e3e0d4022b2d3
+            fix: ae9d39c13b5f5485b6295eb100b08ef9c3dde852
+            test: tests/test_pylock.py
+          - id: holdout-0625596
+            repo: pypa/packaging
+            base: 959bb79c06cb883bf1ecd1ddc94a079294907e0f
+            fix: 0625596e502163179b9a82796aee82c178efc16d
             test: tests/test_utils.py
     steps:
       - uses: actions/checkout@v4
@@ -47,6 +62,7 @@ jobs:
           curl -fsSL --retry 4 "https://raw.githubusercontent.com/${{ matrix.repo }}/${{ matrix.fix }}/${{ matrix.test }}" -o "original/${{ matrix.test }}"
       - name: Run the same solver with no target path, reference patch or model
         run: |
+          set -eo pipefail
           test ! -d bench/blind/results
           docker build -t blind-nx bench/blind
           python3 bench/blind/replay.py "$RUNNER_TEMP/original" "${{ matrix.test }}" | tee ${{ matrix.id }}.json
@@ -82,4 +98,23 @@ jobs:
                   assert fresh['candidate']==witness['hash']
                   assert witness['candidate']['digest']==witness['upstream']['digest']
               print(project,fresh['suite'])
+          import hashlib, urllib.request
+          checks=list(map(json.loads,(data/'fresh-witness.jsonl').read_text().splitlines()))
+          rows=list(map(json.loads,(data/'fresh.jsonl').read_text().splitlines()))
+          for short in ['8af7590','ae9d39c','0625596']:
+              row=next(r for r in rows if r['id'].startswith(short))
+              result=json.loads(pathlib.Path('reports','holdout-'+short+'.json').read_text())
+              assert result==row['choice']
+              assert result['suite']==row['control']['counts']
+              url="https://raw.githubusercontent.com/pypa/packaging/"+row['id']+"/"+result["path"]
+              with urllib.request.urlopen(url,timeout=30) as f:
+                  assert hashlib.sha256(f.read()).hexdigest()==row['reference']
+              if short=='8af7590':
+                  assert result['candidate']==row['reference']
+              else:
+                  proof=next(w for w in checks if w['id']==row['id'])
+                  assert result['candidate']==proof['hash']
+                  assert row['reference']==proof['reference']
+                  assert proof['before']['digest']!=proof['candidate']['digest']==proof['upstream']['digest']
+              print(short,result['suite'])
           PY
