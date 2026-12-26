@@ -1,9 +1,10 @@
 name: Learn from corrections
 on:
   push:
-    branches: [learn/control]
+    branches: [learn/control, learn/teach]
 permissions:
   contents: read
+  actions: read
 jobs:
   control:
     if: github.ref_name == 'learn/control'
@@ -28,3 +29,30 @@ jobs:
         with:
           name: control-${{ matrix.shard }}
           path: records.jsonl
+
+  teach:
+    if: github.ref_name == 'learn/teach'
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: ${{ github.workspace }}/bench/wild:${{ github.workspace }}/scripts:${{ github.workspace }}/bench/live:${{ github.workspace }}/bench/blind:${{ github.workspace }}/bench/hundred
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: wild-cli
+          run-id: 51980762684
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/cli
+      - run: |
+          export AHSARE_CLI="$RUNNER_TEMP/cli/ahsare"
+          chmod +x "$AHSARE_CLI"
+          python3 bench/learn/test_memory.py
+          python3 bench/learn/train.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: library
+          path: |
+            rules.json
+            training.json

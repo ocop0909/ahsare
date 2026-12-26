@@ -1,0 +1,66 @@
+# A correction is two token streams. Bind distinct project names once.
+# Only slot names and approved fixed tokens survive in the learned rule.
+fn slots() -> List:
+    return ["$A","$B","$C","$D","$E","$F","$G","$H","$I","$J","$L","$M"]
+
+fn encode(words: List, names: List, extend: Bool, option: String) -> List:
+    let keys = slots()
+    var out = []
+    for word in words:
+        if word[0:1]!="@":
+            out.push(word)
+        elif not extend and word==option and not names.contains(word):
+            out.push("$K")
+        else:
+            if not names.contains(word):
+                if not extend: return []
+                if len(names)>=len(keys): return []
+                names.push(word)
+            for i in 0..len(names):
+                if names[i]==word: out.push(keys[i])
+    return out
+
+fn learn(before: List, after: List, gaps: List, option: String) -> List:
+    var names = []
+    let left = encode(before,names,true,"")
+    if len(left)==0: return []
+    let right = encode(after,names,false,option)
+    if len(right)==0 or left==right or len(gaps)!=len(right): return []
+    if len(names)==0 and left[0]!="except": return []
+    if len(left)==1 and left[0]=="$A": return []
+    return [left,right,gaps]
+
+fn suggest(words: List, option: String, rules: List) -> List:
+    let keys = slots()
+    var names = []
+    let shape = encode(words,names,true,"")
+    var out = []
+    if len(shape)==0: return out
+    for i in 0..len(rules):
+        let rule = rules[i]
+        if rule[0]==shape and (option!="" or not rule[1].contains("$K")):
+            var line = ""
+            for j in 0..len(rule[1]):
+                let part = rule[1][j]
+                line += rule[2][j]
+                if part=="$K":
+                    line += option[1:len(option)]
+                elif keys.contains(part):
+                    for k in 0..len(names):
+                        if keys[k]==part: line += names[k][1:len(names[k])]
+                else:
+                    line += part
+            out.push([i,line])
+    return out
+
+fn main():
+    for i in 0..4096:
+        let row = sys.stdin.readline()
+        if row=="": return
+        let r = json_decode_exact(row)
+        if r[0]=="learn":
+            print(json_encode(learn(r[1],r[2],r[3],r[4])))
+        elif r[0]=="suggest":
+            print(json_encode(suggest(r[1],r[2],r[3])))
+        else: raise "E_ACTION"
+    assert sys.stdin.readline()=="", "E_LIMIT"
