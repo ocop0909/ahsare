@@ -293,6 +293,8 @@ mod v181_tests;
 #[cfg(test)]
 mod v185_tests;
 #[cfg(test)]
+mod v186_tests;
+#[cfg(test)]
 mod v173_tests;
 #[cfg(test)]
 mod v175_tests;
@@ -307,7 +309,7 @@ mod v182_tests;
 #[cfg(test)]
 mod v183_tests;
 #[cfg(test)]
-mod v186_tests;
+mod v187_tests;
 #[cfg(test)]
 mod v188_tests;
 #[cfg(test)]
