@@ -24,6 +24,27 @@ fn variants(text: String, spans: List) -> List:
         if text.contains(pair[0]): out.push([2,text.replace(pair[0],pair[1])])
     return out
 
+# Follow-up proposals. Python supplies the exact expression and AST operands.
+fn structural(r: List) -> String:
+    let kind = r[1]
+    let line = r[2]
+    let expr = r[3]
+    let name = r[4]
+    let arg = r[5]
+    if kind=="forward":
+        return line.replace(expr,expr[0:len(expr)-1]+", "+arg+"="+arg+")")
+    if kind=="membership":
+        return line.replace(expr,"tuple("+name+")")
+    if kind=="signed":
+        return line.replace(expr,name+".removeprefix('-').isdecimal()")
+    if kind=="prefix":
+        let k = "_prefix_pos"
+        let test = arg+" and "+name+".startswith("+arg+", "+k+")"
+        let trimmed = name+"["+k+":]"
+        let use = "("+trimmed+" if "+arg+" else "+expr+")"
+        return k+" = 0\nwhile "+test+":\n    "+k+" += len("+arg+")\n"+line.replace(expr,use)
+    raise "E_KIND"
+
 fn main():
     for i in 0..1024:
         let line = sys.stdin.readline()
@@ -31,5 +52,6 @@ fn main():
         let r = json_decode_exact(line)
         if r[0]=="align": print(json_encode(align(r[1],r[2])))
         elif r[0]=="variants": print(json_encode(variants(r[1],r[2])))
+        elif r[0]=="structural": print(json_encode(structural(r)))
         else: raise "E_REQUEST"
     assert sys.stdin.readline()=="", "E_LIMIT"

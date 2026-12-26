@@ -1,7 +1,7 @@
 name: Guarded edits
 on:
   push:
-    branches: [guard/freeze, guard/cli, guard/control, guard/paired, guard/replay]
+    branches: [guard/freeze, guard/cli, guard/control, guard/paired, guard/replay, guard/patterns]
 permissions:
   contents: read
 jobs:
@@ -126,7 +126,7 @@ jobs:
   replay:
     needs: guard
     timeout-minutes: 65
-    if: github.ref_name == 'guard/replay'
+    if: github.ref_name == 'guard/replay' || github.ref_name == 'guard/patterns'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -155,3 +155,13 @@ jobs:
           chmod +x "$RUNNER_TEMP/cli/ahsare"
           export AHSARE_CLI="$RUNNER_TEMP/cli/ahsare"
           python3 bench/transfer/replay.py
+      - name: Evaluate follow-up rules separately from the model trial
+        if: github.ref_name == 'guard/patterns'
+        run: |
+          export AHSARE_CLI="$RUNNER_TEMP/cli/ahsare"
+          python3 bench/transfer/followup.py
+      - uses: actions/upload-artifact@v4
+        if: github.ref_name == 'guard/patterns'
+        with:
+          name: patterns-${{ matrix.task }}
+          path: patterns.json

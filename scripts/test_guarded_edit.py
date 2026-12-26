@@ -155,6 +155,44 @@ class GuardTests(unittest.TestCase):
                 hashlib.sha256(p.read_bytes()).hexdigest(), item["candidate"]
             )
 
+    def test_patterns(self):
+        source = b"""def trans(data, options=None):
+    return data
+
+def run(value, options, codes, sep):
+    a = trans(value)
+    keys = set(codes)
+    found = a in keys
+    if a.isdecimal():
+        a = int(a)
+    if value.isdecimal():
+        value = int(value)
+    parts = value.lstrip(sep).split(sep)
+"""
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "subject.py"
+            p.write_bytes(source)
+            command = [
+                sys.executable,
+                Path(__file__).with_name("guarded_edit.py").resolve(),
+                "subject.py",
+                "--patterns",
+                "--lines",
+            ]
+            rows = subprocess.check_output([*command, "4:12"], cwd=d).splitlines()
+            proposals = {
+                json.loads(row)["rule"]: json.loads(row)["answer"] for row in rows
+            }
+            self.assertEqual(
+                set(proposals), {"forward", "prefix", "membership", "signed"}
+            )
+            self.assertEqual(len(proposals["signed"]["edits"]), 2)
+            self.assertIn(
+                "options=options", proposals["forward"]["edits"][0]["replacement"]
+            )
+            self.assertFalse(subprocess.check_output([*command, "7:7"], cwd=d))
+            self.assertEqual(p.read_bytes(), source)
+
     def test_cli(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "sum.py"

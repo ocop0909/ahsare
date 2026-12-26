@@ -12,6 +12,7 @@ import tokenize
 from pathlib import Path
 
 from edit_protocol import Invalid, reply, request, unique
+from structural_edits import patterns
 
 RULES = Path(__file__).resolve().parents[1] / "examples/ai/guarded_edit.ahs"
 LIMIT = 32768
@@ -215,6 +216,11 @@ def main():
     parser.add_argument("--lines", help="Editable interval, inclusive START:END")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
+        "--patterns",
+        action="store_true",
+        help="List AST-based proposals for review as JSON Lines",
+    )
+    mode.add_argument(
         "--variants",
         action="store_true",
         help="List local edit proposals as JSON Lines without reading stdin",
@@ -248,16 +254,25 @@ def main():
         if not 1 <= lo <= hi <= before.count(b"\n") + 1:
             raise Invalid("interval")
     guard = Guard(before, range(lo, hi + 1))
-    if args.variants:
-        if args.retry or args.previous or not args.lines:
-            raise Invalid("variants requires --lines and no retry")
-        for n, body, data in guard.variants():
+    if args.variants or args.patterns:
+        if args.retry or args.previous or not args.lines or hi - lo >= 512:
+            raise Invalid("require --lines up to 512 and no retry")
+        proposals = (
+            patterns(guard, run_ahsare)
+            if args.patterns
+            else (
+                ("variant", {"edits": [{"line": n, "replacement": body}]}, data)
+                for n, body, data in guard.variants()
+            )
+        )
+        for kind, answer, data in proposals:
             print(
                 json.dumps(
                     {
+                        "rule": kind,
                         "sha256": hashlib.sha256(before).hexdigest(),
                         "candidate": hashlib.sha256(data).hexdigest(),
-                        "answer": {"edits": [{"line": n, "replacement": body}]},
+                        "answer": answer,
                     }
                 )
             )
