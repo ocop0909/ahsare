@@ -14,7 +14,7 @@ CLI = os.environ["AHSARE_CLI"]
 PROGRAM = Path(__file__).resolve().parents[2] / "examples/ai/repair.ahs"
 
 
-def ahsare(data,program=PROGRAM):
+def ahsare(data, program=PROGRAM):
     if not data:
         return []
     output = subprocess.run(
@@ -51,7 +51,7 @@ def rank(root, trace, example):
     for path, line, fail, ok, order in trace:
         if (
             not re.fullmatch(
-                r"(?:networkx|src/packaging|packaging|more_itertools)/(?:\w+/)*\w+\.py",
+                r"(?:networkx|src|packaging|more_itertools)/(?:\w+/)*\w+\.py",
                 path,
             )
             or "/tests/" in path

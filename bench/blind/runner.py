@@ -10,8 +10,14 @@ import uuid
 from pathlib import Path
 
 HERE = Path(__file__).parent.resolve()
-EXTENDED = os.environ.get("BLIND_EXTRA") == "1"
-CASES = json.loads((HERE / ("extra.json" if EXTENDED else "cases.json")).read_text())
+TRANSFER = os.environ.get("BLIND_TRANSFER") == "1"
+EXTENDED = TRANSFER or os.environ.get("BLIND_EXTRA") == "1"
+CASES = json.loads(
+    (
+        HERE
+        / ("transfer.json" if TRANSFER else "extra.json" if EXTENDED else "cases.json")
+    ).read_text()
+)
 REPO = Path(os.environ["RUNNER_TEMP"]) / "nx.git"
 
 

@@ -1,0 +1,65 @@
+[
+  {
+    "repo": "click",
+    "fix": "0be2bd385064053bb75f92db317de128db729d52",
+    "base": "c88f333de440c5066ff563f784a6561f4713cf78",
+    "date": "2025-07-22",
+    "test": "tests/test_options.py"
+  },
+  {
+    "repo": "click",
+    "fix": "b0538dffe889ff5d03934927c31a9b71e5129848",
+    "base": "cd7b51cf98b8ac1d773ac726326a041bf4eafc14",
+    "date": "2023-05-03",
+    "test": "tests/test_arguments.py"
+  },
+  {
+    "repo": "click",
+    "fix": "4262661a0fffabe3803f1bd876b19244f587dafa",
+    "base": "422cb2064eed146dbe03ba3aed5be35daeb70414",
+    "date": "2022-02-20",
+    "test": "tests/test_options.py"
+  },
+  {
+    "repo": "attrs",
+    "fix": "3b0378dd66d33ebddb52be85b8c4aac6a914b1a2",
+    "base": "19943b775d40c018e844f2cb1728442f58112a3b",
+    "date": "2025-03-13",
+    "test": "tests/test_hooks.py"
+  },
+  {
+    "repo": "attrs",
+    "fix": "1c962d15a743a3c18401f0c788f0fd0cb3d9acf8",
+    "base": "6bde3618237cdae312e4e7fb006690be2a3ee0f6",
+    "date": "2025-03-08",
+    "test": "tests/test_annotations.py"
+  },
+  {
+    "repo": "attrs",
+    "fix": "13105a64f2de2e257a537ad20c06ffdd1c9d7f94",
+    "base": "e21793e90a25c7ea47a9c0369150067cc8322de0",
+    "date": "2024-11-25",
+    "test": "tests/test_converters.py"
+  },
+  {
+    "repo": "attrs",
+    "fix": "a08bfb90ef5104675d96b427858063a638774484",
+    "base": "9ba7fad855996da483674fc59d9432ec7080e0f8",
+    "date": "2023-06-13",
+    "test": "tests/test_packaging.py"
+  },
+  {
+    "repo": "jinja",
+    "fix": "139c3eee816ce24fdf94fc7f26a05a6623fb9831",
+    "base": "fd001b216a80a40cdc5c9afc6c863ed763095470",
+    "date": "2021-04-05",
+    "test": "tests/test_api.py"
+  },
+  {
+    "repo": "jinja",
+    "fix": "8ab9db26f36a976212debd02a7a46265fa6dd1c1",
+    "base": "ab9cd8c66426c753df7ea3a952ffa6f8f8619b2e",
+    "date": "2021-02-24",
+    "test": "tests/test_filters.py"
+  }
+]

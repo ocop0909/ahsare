@@ -27,7 +27,7 @@ if Path("networkx").is_dir():
     )
     (meta / "METADATA").write_text("Name: networkx\nVersion: 0\n")
 sys.path.insert(0, root)
-if Path("src/packaging").is_dir():
+if Path("src").is_dir():
     sys.path.insert(0, root + "/src")
 if Path("packaging").is_dir() or Path("src/packaging").is_dir():
     # pytest imports its own runner dependency before the target checkout.
@@ -42,6 +42,10 @@ prefix = root + "/"
 # Keep an eager consumer of an infinite iterator below the container ceiling.
 if Path("more_itertools").is_dir():
     resource.setrlimit(resource.RLIMIT_AS, (768 * 1024**2, 768 * 1024**2))
+for package in ["click", "attr", "jinja2"]:
+    if Path("src", package).is_dir():
+        os.environ["PYTHONPATH"] = root + "/src"
+        assert __import__(package).__file__.startswith(root + "/src/")
 mode = sys.argv[1]
 outcomes = Counter()
 failed = []
@@ -59,7 +63,7 @@ def trace(frame, event, arg):
                     for k in (
                         "networkx/",
                         "more_itertools/",
-                        "src/packaging/",
+                        "src/",
                         "packaging/",
                     )
                 )

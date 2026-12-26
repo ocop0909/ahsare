@@ -16,7 +16,7 @@ def options(root, trace, example):
     for path, line, fail, ok, order in trace:
         if (
             not re.fullmatch(
-                r"(?:networkx|src/packaging|packaging|more_itertools)/(?:\w+/)*\w+\.py",
+                r"(?:networkx|src|packaging|more_itertools)/(?:\w+/)*\w+\.py",
                 path,
             )
             or "/tests/" in path
