@@ -33,11 +33,12 @@ export function proposals(cli,model,requests) {
 // Independent allowlist for the small output language. Exactly one
 // variable, one to three operations, no free identifiers or effects.
 function grammar(kind) {
+  const n='(?:0|-?[1-9][0-9]{0,2})';
   let prev='x';
   const ints=[],bools=[];
   for(let i=0;i<3;i++) {
-    bools.push('\\('+prev+' (?:>|<|==) [1-9]\\)');
-    prev='(?:\\('+prev+' [*+-] [1-9]\\)|\\([1-9] - '+prev+'\\)|m(?:ax|in)\\('+prev+', [1-9]\\)|abs\\('+prev+' - [1-9]\\))';
+    bools.push('\\('+prev+' (?:>|<|==) '+n+'\\)');
+    prev='(?:\\('+prev+' [*+-] '+n+'\\)|\\('+n+' - '+prev+'\\)|m(?:ax|in)\\('+prev+', '+n+'\\)|abs\\('+prev+' - '+n+'\\))';
     ints.push(prev);
   }
   return new RegExp('^(?:'+(kind==='Int'?ints:bools).join('|')+')$');

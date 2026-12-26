@@ -1,0 +1,113 @@
+import "codegen"
+
+fn order_classes() -> List:
+    return ["sub","rsub","gt","rgt","lt","rlt","above","below","atleast","atmost"]
+
+# The control sees exactly the same features averaged across positions.
+fn order_vector(terms: List, words: List, ordered: Bool) -> List:
+    let width = len(terms)
+    assert len(words)>0 and len(words)<=3, "E_PHRASE"
+    var row = [0.0]*(3*width)
+    for i in 0..len(words):
+        let j = code_id(terms,words[i])
+        assert j>=0, "E_WORD"
+        if ordered:
+            row[i*width+j] = 1.0
+        else:
+            for k in 0..3:
+                row[k*width+j] = row[k*width+j]+1.0/3.0
+    return row
+
+fn order_fit(lines: List, seed: Int, ordered: Bool):
+    let classes = order_classes()
+    var labels = []
+    var terms = []
+    var phrases = []
+    for line in lines:
+        if len(line.trim())>0:
+            let fields = line.trim().split("|")
+            assert len(fields)==2, "E_ROW"
+            let id = code_id(classes,fields[0])
+            assert id>=0, "E_LABEL"
+            let words = fields[1].split()
+            assert not phrases.contains(words), "E_DUPLICATE"
+            for word in words:
+                assert word.isalpha(), "E_WORD"
+                if not terms.contains(word): terms.push(word)
+            labels.push(id)
+            phrases.push(words)
+    assert len(terms)<=128 and len(labels)<=256, "E_SIZE"
+    for i in 0..len(classes):
+        assert labels.contains(i), "E_MISSING_CLASS"
+    let x = [order_vector(terms,words,ordered) for words in phrases]
+    let fit = fit_operations(x,labels,len(classes),seed)
+    return {"format":"ahsare.order.v1","classes":classes,"terms":terms,"ordered":ordered,"seed":seed,"samples":len(labels),"weights":fit[0],"before":fit[1],"after":fit[2]}
+
+fn order_load(raw: String):
+    assert len(raw)<=262144, "E_SIZE"
+    let saved = json_decode_exact(raw)
+    assert saved["format"]=="ahsare.order.v1" and saved["classes"]==order_classes(), "E_MODEL"
+    assert type(saved["ordered"])=="Bool", "E_MODEL"
+    let terms = saved["terms"]
+    assert len(terms)>0 and len(terms)<=128, "E_SIZE"
+    var seen = []
+    for word in terms:
+        assert word.isalpha() and not seen.contains(word), "E_TERMS"
+        seen.push(word)
+    assert dims(saved["weights"])==[3*len(terms),len(order_classes())], "E_SHAPE"
+    for row in saved["weights"]:
+        for v in row:
+            assert type(v)=="Float" and abs(v)<=100.0, "E_WEIGHT"
+    return saved
+
+fn order_predict(saved, words: List) -> Int:
+    let x = order_vector(saved["terms"],words,saved["ordered"])
+    return label_of(matmul([x],saved["weights"])[0])
+
+# Closed parameter vocabulary. Never interpolate unchecked identifiers.
+fn order_param(name: String) -> String:
+    let allowed = "a b x y left right price tax amount limit total fee debit credit income cost score target first second".split()
+    assert allowed.contains(name), "E_NAME"
+    return name
+
+fn pair_code(saved, a: String, b: String, prompt: String) -> String:
+    assert a!=b, "E_NAME"
+    let names = [order_param(a),order_param(b)]
+    let words = prompt.split()
+    assert len(words)==3 and words[0]!=words[2], "E_PAIR"
+    assert names.contains(words[0]) and names.contains(words[2]), "E_PAIR"
+    assert "eksi subtract minus büyüktür greater gt küçüktür less lt".split().contains(words[1]), "E_PAIR"
+    let slots = ["first","second"]
+    let id = order_predict(saved,[slots[code_id(names,words[0])],words[1],slots[code_id(names,words[2])]])
+    assert id<6, "E_TYPE_CONFLICT"
+    let left = names[id%2]
+    let right = names[1-id%2]
+    let op = ["-","-",">",">","<","<"][id]
+    let kind = "Int" if id<2 else "Bool"
+    return "fn apply({a}: Int, {b}: Int) -> {kind}:\n    return {left} {op} {right}"
+
+fn order_int(n: Int) -> Int:
+    assert type(n)=="Int" and n>=-999 and n<=999, "E_RANGE"
+    return n
+
+fn threshold_code(saved, prompt: String, cutoff: Int, yes: Int, no: Int) -> String:
+    let words = prompt.split()
+    for word in words:
+        assert not ["first","second"].contains(word), "E_PHRASE"
+    let id = order_predict(saved,words)
+    assert id>=6, "E_TYPE_CONFLICT"
+    let op = [">","<",">=","<="][id-6]
+    let n = order_int(cutoff)
+    let hit = order_int(yes)
+    let miss = order_int(no)
+    return "fn apply(x: Int) -> Int:\n    return {hit} if x {op} {n} else {miss}"
+
+fn list_code(base, prompt: String) -> String:
+    let expr = code_expressions(base,prompt,"Int")[0]
+    return "fn apply(xs: List) -> List:\n    return [{expr} for x in xs]"
+
+fn structured_code(saved, base, req: List) -> String:
+    if len(req)==4 and req[0]=="pair": return pair_code(saved,req[1],req[2],req[3])
+    if len(req)==5 and req[0]=="if": return threshold_code(saved,req[1],req[2],req[3],req[4])
+    if len(req)==2 and req[0]=="map": return list_code(base,req[1])
+    raise "E_REQUEST"

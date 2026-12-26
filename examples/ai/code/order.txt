@@ -1,0 +1,30 @@
+sub|first eksi second
+sub|first subtract second
+sub|first minus second
+rsub|second eksi first
+rsub|second subtract first
+rsub|second minus first
+gt|first büyüktür second
+gt|first greater second
+gt|first gt second
+rgt|second büyüktür first
+rgt|second greater first
+rgt|second gt first
+lt|first küçüktür second
+lt|first less second
+lt|first lt second
+rlt|second küçüktür first
+rlt|second less first
+rlt|second lt first
+above|üstünde
+above|eşik üstünde
+above|daha büyük
+below|altında
+below|eşik altında
+below|daha küçük
+atleast|en az
+atleast|eşit veya büyük
+atleast|az değil
+atmost|en çok
+atmost|eşit veya küçük
+atmost|çok değil

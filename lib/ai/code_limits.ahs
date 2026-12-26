@@ -1,0 +1,7 @@
+# @id CODE_HIGH
+fn code_upper(n: Int) -> Bool:
+    return n <= 999
+
+# @id CODE_LOW
+fn code_lower(n: Int) -> Bool:
+    return n >= -999

@@ -1,4 +1,5 @@
 import "transformer"
+import "code_limits"
 
 # Small, closed expression language. The network predicts operation IDs.
 # Constants are copied as bounded integers. No user text becomes source.
@@ -41,8 +42,15 @@ fn code_fit(lines: List, seed: Int):
     for id in 0..len(ops):
         assert labels.contains(id), "E_MISSING_CLASS"
     let x = [word_vector(terms,words) for words in phrases]
+    let trained = fit_operations(x,labels,len(ops),seed)
+    let weights = trained[0]
+    let before = trained[1]
+    let after = trained[2]
+    return {"format":"ahsare.operations.v1","classes":ops,"terms":terms,"weights":weights,"seed":seed,"samples":len(labels),"before":before,"after":after}
+
+fn fit_operations(x: List, labels: List, classes: Int, seed: Int) -> List:
     let xt = trans(x)
-    var weights = uniform_matrix(len(terms),len(ops),seed,0.2)
+    var weights = uniform_matrix(len(x[0]),classes,seed,0.2)
     var moments = zero_state([weights])
     let before = cross_entropy(matmul(x,weights),labels,len(labels))[0]
     for step in 0..48:
@@ -53,7 +61,7 @@ fn code_fit(lines: List, seed: Int):
         moments = update[1]
     let after = cross_entropy(matmul(x,weights),labels,len(labels))[0]
     assert after<before, "E_LEARNING"
-    return {"format":"ahsare.operations.v1","classes":ops,"terms":terms,"weights":weights,"seed":seed,"samples":len(labels),"before":before,"after":after}
+    return [weights,before,after]
 
 fn code_load(raw: String):
     assert len(raw)<=262144, "E_SIZE"
@@ -84,17 +92,30 @@ fn render_op(id: Int, x: String, n: Int) -> String:
     if id==9: return "({x} == {n})"
     raise "E_LABEL"
 
+fn code_number(word: String) -> Int:
+    let start = 1 if word[0]=="-" else 0
+    assert len(word)>start, "E_CONSTANT"
+    for i in start..len(word):
+        assert "0123456789".contains(word[i]), "E_WORD"
+    assert word=="0" or word[start]!="0", "E_CONSTANT"
+    assert len(word)-start<=3, "E_RANGE"
+    let n = int(word)
+    assert code_lower(n) and code_upper(n), "E_RANGE"
+    return n
+
 fn code_clause(text: String, terms: List) -> List:
     var n = 0
+    var found = false
     var words = []
     for word in text.split():
-        if len(word)==1 and "123456789".contains(word):
-            assert n==0, "E_CONSTANT"
-            n = int(word)
-        else:
-            assert terms.contains(word), "E_WORD"
+        if terms.contains(word):
             words.push(word)
-    assert n>0 and len(words)>0 and len(words)<=8, "E_CLAUSE"
+        else:
+            let value = code_number(word)
+            assert not found, "E_CONSTANT"
+            n = value
+            found = true
+    assert found and len(words)>0 and len(words)<=8, "E_CLAUSE"
     return [word_vector(terms,words),n,words]
 
 # Scores differ from log probabilities by a shared offset per clause.
@@ -110,7 +131,7 @@ fn best_three(entries: List) -> List:
         best.push(entries[at])
     return best
 
-fn code_candidates(saved, prompt: String, kind: String) -> List:
+fn code_expressions(saved, prompt: String, kind: String) -> List:
     assert kind=="Int" or kind=="Bool", "E_TYPE"
     assert len(prompt)<=192, "E_DEPTH"
     let clauses = " ".join(prompt.split()).split(" sonra ")
@@ -139,7 +160,8 @@ fn code_candidates(saved, prompt: String, kind: String) -> List:
                     let expr = render_op(j,candidate[1],clause[1])
                     entries.push([candidate[0]+scores[j],expr,candidate[2]+[j]])
         beam = best_three(entries)
-    var results = []
-    for item in beam:
-        results.push("fn apply(x: Int) -> {kind}:\n    return "+item[1])
-    return results
+    return [item[1] for item in beam]
+
+fn code_candidates(saved, prompt: String, kind: String) -> List:
+    let header = "fn apply(x: Int) -> {kind}:\n    return "
+    return [header+expr for expr in code_expressions(saved,prompt,kind)]
