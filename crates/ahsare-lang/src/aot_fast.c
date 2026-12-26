@@ -114,11 +114,19 @@ AHS_INLINE AV ahs_w_abs(int64_t a) {
 
 /* Float division and remainder: `ahs_arith` on two numbers that are not both Ints. */
 AHS_INLINE double ahs_d_div(double a, double b) {
+    if (AHS_RARE(b == 0.0))
+        ahs_fail(ahs_py_order ? "ZeroDivisionError: float division by zero" : "Division by zero");
+    return a / b;
+}
+/* The same with a whole number on the left: Python says `division by zero` of `1 / 0`, whose
+   right side a `.py` program's `/` made a Float. */
+AHS_INLINE double ahs_d_divi(double a, double b) {
     if (AHS_RARE(b == 0.0)) ahs_fail("Division by zero");
     return a / b;
 }
 AHS_INLINE double ahs_d_rem(double a, double b) {
-    if (AHS_RARE(b == 0.0)) ahs_fail("Modulo by zero");
+    if (AHS_RARE(b == 0.0))
+        ahs_fail(ahs_py_order ? "ZeroDivisionError: float modulo by zero" : "Modulo by zero");
     return fmod(a, b);
 }
 /* Python's `a // k` for a whole number and a literal `k` from 1 to 2^30. */
@@ -953,7 +961,18 @@ AHS_FN AV ahs_f___py_setgenb(AV n) {
 AHS_FN AV ahs_f___py_shl(AV a, AV n) { return ahs_whole_shift(a, n, 1); }
 AHS_FN AV ahs_f___py_shr(AV a, AV n) { return ahs_whole_shift(a, n, 0); }
 AHS_FN AV ahs_f___py_mod(AV a, AV b) {
-    AV r = ahs_arith('%', a, b);
+    AV r;
+#define AHS_NUMT(v) ((v).tag == AT_INT || (v).tag == AT_BIG || (v).tag == AT_FLOAT || (v).tag == AT_BOOL)
+#define AHS_PLAINT(v) (AHS_NUMT(v) || (v).tag == AT_LIST || (v).tag == AT_MAP || (v).tag == AT_UNIT)
+    /* Two values Python cannot take a remainder of: its words (`python_mod` in pyrt.rs). A
+       text on the left is a format, which `ahs_arith` reads. */
+    if (ahs_py_order && a.tag != AT_STR && AHS_PLAINT(a) && (AHS_PLAINT(b) || b.tag == AT_STR) &&
+        !(AHS_NUMT(a) && AHS_NUMT(b)))
+        ahs_fail("TypeError: unsupported operand type(s) for %%: '%s' and '%s'", ahs_kind_name(a),
+                 ahs_kind_name(b));
+#undef AHS_NUMT
+#undef AHS_PLAINT
+    r = ahs_arith('%', a, b);
     if (AHS_RARE(r.tag == AT_BIG || b.tag == AT_BIG) && (r.tag == AT_INT || r.tag == AT_BIG) &&
         (b.tag == AT_INT || b.tag == AT_BIG)) {
         if (ahs_whole_sign(r) != 0 && ahs_whole_sign(r) != ahs_whole_sign(b)) {
@@ -987,6 +1006,61 @@ AHS_FN AV ahs_f___py_fdiv(AV a, AV b) {
     x = a.tag == AT_FLOAT ? a.u.f : (double)a.u.i;
     y = b.tag == AT_FLOAT ? b.u.f : (double)b.u.i;
     return ahs_float(ahs_d_floordiv(x, y));
+}
+/* Python's `a // b` of a divisor held in a name (`python_floordiv` in pyrt.rs). */
+AHS_FN AV ahs_f___py_floordiv(AV a, AV b) {
+    int na, nb, fl, zero;
+    AV m, d, q;
+    if (ahs_py_order) {
+        if (a.tag == AT_BOOL) a = ahs_int(a.u.b ? 1 : 0);
+        if (b.tag == AT_BOOL) b = ahs_int(b.u.b ? 1 : 0);
+    }
+    if (a.tag == AT_INT && b.tag == AT_INT) {
+        if (b.u.i == 0)
+            ahs_fail(ahs_py_order ? "ZeroDivisionError: integer division or modulo by zero"
+                                  : "Division by zero");
+        if (!(a.u.i == INT64_MIN && b.u.i == -1)) {
+            int64_t qi = a.u.i / b.u.i, r = a.u.i % b.u.i;
+            return ahs_int(r != 0 && ((r < 0) != (b.u.i < 0)) ? qi - 1 : qi);
+        }
+    }
+    na = a.tag == AT_INT || a.tag == AT_FLOAT || a.tag == AT_BIG;
+    nb = b.tag == AT_INT || b.tag == AT_FLOAT || b.tag == AT_BIG;
+    if (na && nb) {
+        fl = a.tag == AT_FLOAT || b.tag == AT_FLOAT;
+        zero = (b.tag == AT_INT && b.u.i == 0) || (b.tag == AT_FLOAT && b.u.f == 0.0);
+        if (zero)
+            ahs_fail(!ahs_py_order ? "Division by zero"
+                     : fl          ? "ZeroDivisionError: float floor division by zero"
+                                   : "ZeroDivisionError: integer division or modulo by zero");
+        if (fl) return ahs_f___py_fdiv(a, b);
+        m = ahs_f___py_mod(a, b);
+        d = ahs_arith('-', a, m);
+        ahs_release(m);
+        q = ahs_arith('/', d, b);
+        ahs_release(d);
+        return q;
+    }
+    if (ahs_py_order &&
+        (a.tag == AT_UNIT || a.tag == AT_STR || a.tag == AT_LIST || a.tag == AT_MAP || na) &&
+        (b.tag == AT_UNIT || b.tag == AT_STR || b.tag == AT_LIST || b.tag == AT_MAP || nb))
+        ahs_fail("TypeError: unsupported operand type(s) for //: '%s' and '%s'", ahs_kind_name(a),
+                 ahs_kind_name(b));
+    /* Anything else divides as the program's `/` does, rounded down. */
+    q = ahs_arith('/', a, b);
+    if (q.tag == AT_FLOAT) {
+        ahs_release(q);
+        return ahs_f___py_fdiv(a, b);
+    }
+    m = ahs_arith('%', a, b);
+    if (ahs_truth(ahs_cmp(AHS_NE, m, ahs_int(0))) &&
+        ahs_truth(ahs_cmp(AHS_LT, a, ahs_int(0))) != ahs_truth(ahs_cmp(AHS_LT, b, ahs_int(0)))) {
+        AV one = ahs_arith('-', q, ahs_int(1));
+        ahs_release(q);
+        q = one;
+    }
+    ahs_release(m);
+    return q;
 }
 /* The key `@cache` keeps a result under (`cache_key` in pyrt.rs): one number for small whole
    numbers, the list of the arguments otherwise. */

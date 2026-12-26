@@ -122,6 +122,7 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (crate::pyrt::RSPLITN_FN, &[3]),
     (crate::pyrt::FINDFROM_FN, &[4]),
     (crate::pyrt::COUNTFROM_FN, &[4]),
+    (crate::pyrt::FLOORDIV_FN, &[2]),
     (crate::pyrt::TITLE_FN, &[1]),
     (crate::pyrt::SWAPCASE_FN, &[1]),
     (crate::pyrt::CAPITALIZE_FN, &[1]),
@@ -2539,6 +2540,8 @@ impl<'p> Emitter<'p> {
                 let (a, b) = (format!("(double)({})", l.c), format!("(double)({})", r.c));
                 let init = match op {
                     BinOp::Add | BinOp::Sub | BinOp::Mul => format!("{a} {ch} {b}"),
+                    // A whole number divided by zero has its own words (docs/DESIGN_V186.md).
+                    BinOp::Div if l.rep == Rep::Int => format!("ahs_d_divi({a}, {b})"),
                     _ => format!("ahs_d_{name}({a}, {b})"),
                 };
                 self.scalar(Rep::Float, &init)

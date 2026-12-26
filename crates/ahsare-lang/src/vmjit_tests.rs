@@ -331,7 +331,7 @@ fn function_values_and_methods_in_machine_code_loops() {
 fn errors_inside_values_and_methods_are_the_interpreters() {
     fails(
         &py("def a(x, y):\n    return x + y\ndef b(x, y):\n    return x // y\nops = {'a': a, 'b': b}\nkeys = ['a', 'b']\ns = 0\nfor i in range(3000):\n    s = ops[keys[i % 2]](s % 50, 2999 - i)\nprint(s)\n"),
-        "Division by zero",
+        "integer division or modulo by zero",
     );
     fails(
         &py("class C:\n    def __init__(self):\n        self.n = 0\n    def go(self, k):\n        if k == 2900:\n            raise ValueError('stop at ' + str(k))\n        self.n += 1\nc = C()\nfor i in range(3000):\n    c.go(i)\n"),
