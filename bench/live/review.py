@@ -15,25 +15,31 @@ def verify(src, ids):
     with tempfile.TemporaryDirectory() as d:
         root = Path(d) / "tree"
         shutil.copytree(src, root)
-        subprocess.run(
-            ["git", "apply", *[HERE / "reviewed" / f"{k}.patch" for k in ids]],
-            cwd=root,
-            check=True,
-        )
-        changed = {}
-        for p in (root / "src").rglob("*.py"):
-            before = (src / p.relative_to(root)).read_bytes()
-            if p.read_bytes() != before:
-                changed[p] = p.read_bytes()
-                p.write_bytes(before)
+        staged = Path(d) / "staged"
+        shutil.copytree(src, staged)
+        changed = []
+        for k in ids:
+            change = HERE / "reviewed" / f"{k}.patch"
+            subprocess.run(
+                ["git", "apply", "--include=tests/*", change], cwd=root, check=True
+            )
+            before = {p: p.read_bytes() for p in (staged / "src").rglob("*.py")}
+            subprocess.run(
+                ["git", "apply", "--include=src/*", change], cwd=staged, check=True
+            )
+            (target,) = [
+                p for p, original in before.items() if p.read_bytes() != original
+            ]
+            changed.append((k, root / target.relative_to(staged), target.read_bytes()))
         red = check(root, "suite")
         assert (
             red["code"] == 1
             and f"{len(ids)} failed, 909 passed, 2 skipped" in red["summary"]
         ), red
         paths = {}
-        for p, data in sorted(changed.items()):
-            paths[str(p.relative_to(root))] = {
+        for k, p, data in changed:
+            paths[k] = {
+                "file": str(p.relative_to(root)),
                 "payload": pack(root, p, data),
                 "result": digest(data),
             }

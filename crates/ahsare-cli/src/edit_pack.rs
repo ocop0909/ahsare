@@ -60,24 +60,48 @@ pub(super) fn run(name: &str) -> Result<()> {
         .split('\n')
         .map(|s| s.strip_suffix('\r').unwrap_or(s))
         .collect();
-    if before.len() != after.len() || before.len() > 200_000 {
+    if before.len().max(after.len()) > 200_000 {
         return Err(error("line count"));
     }
-    let mut changed = (0..before.len()).filter(|&i| before[i] != after[i]);
-    let start = changed.next().ok_or_else(|| error("unchanged"))?;
-    let end = changed.next_back().unwrap_or(start) + 1;
-    if end - start > MAX_SPAN {
+    // The edit engine keeps a trailing newline as a sentinel outside its search range.
+    if file.was.as_ref().is_some_and(|s| s.ends_with('\n')) != wanted.ends_with('\n') {
+        return Err(error("line ending"));
+    }
+    let start = before.iter().zip(&after).take_while(|(a, b)| a == b).count();
+    let suffix = before[start..]
+        .iter()
+        .rev()
+        .zip(after[start..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let end = before.len() - suffix;
+    let new_end = after.len() - suffix;
+    if start == end && start == new_end {
+        return Err(error("unchanged"));
+    }
+    if end.max(new_end) - start > MAX_SPAN {
         return Err(error("span"));
     }
-    let left = unique_start(&before, start, end)?;
-    if before[left..end].iter().any(|s| s.trim() == "...") {
+    // A pure insertion needs an existing anchor. At the beginning only the
+    // following row is available. Elsewhere prefer the preceding context.
+    let (anchor, right) = match (start == end, start) {
+        (true, 0) => (0, 1),
+        (true, _) => (start - 1, end),
+        _ => (start, end),
+    };
+    let left = unique_start(&before, anchor, right)?;
+    if start - left > MAX_SPAN {
+        return Err(error("ambiguous"));
+    }
+    if before[left..right].iter().any(|s| s.trim() == "...") {
         return Err(error("reserved line"));
     }
     let mut payload = format!("@ {name}\n");
     for (sign, lines) in [
         ('=', &before[left..start]),
         ('-', &before[start..end]),
-        ('+', &after[start..end]),
+        ('+', &after[start..new_end]),
+        ('=', &before[end..right]),
     ] {
         for line in lines {
             payload.push(sign);

@@ -305,3 +305,41 @@ fn pack_rejects_unrepresentable_requests_and_preserves_crlf() {
     assert!(p.run(&["edit"], &edit).0);
     assert_eq!(p.text("a.txt"), after);
 }
+
+#[test]
+fn pack_round_trips_insertions_deletions_and_resized_replacements() {
+    let p = Place::new("pack-resize");
+    for (before, after) in [
+        ("a\nb\n", "head\na\nb\n"),
+        ("a\nb\n", "a\nx\n\ny\nb\n"),
+        ("a\nb\n", "a\nb\nson\n"),
+        ("a\nb", "a\nb\nlast"),
+        ("one\r\ntwo\r\n", "one\r\nüç\r\ntwo\r\n"),
+        ("one\ntwo\nthree\n", "one\nthree\n"),
+        ("x\ny\nz\n", "a\nb\ny\nz\n"),
+        ("a\nx\nb\nx\n", "a\nx\nb\nx\nend\n"),
+    ] {
+        p.put("notes.txt", before);
+        let (ok, edit) = p.run(&["edit", "--pack", "notes.txt"], after);
+        assert!(ok, "{before:?} -> {after:?}: {edit}");
+        assert_eq!(p.text("notes.txt"), before);
+        p.good(&edit);
+        assert_eq!(p.text("notes.txt"), after);
+        assert!(p.run(&["undo"], "").0);
+        assert_eq!(p.text("notes.txt"), before);
+    }
+}
+
+#[test]
+fn pack_still_rejects_unbounded_or_ambiguous_insertions() {
+    let p = Place::new("pack-resize-reject");
+    p.put("a.txt", "a\nb\na\n");
+    for after in [
+        "new\na\nb\na\n".to_string(),
+        format!("a\n{}b\na\n", "new\n".repeat(33)),
+        "a\nb\na".to_string(),
+    ] {
+        assert!(!p.run(&["edit", "--pack", "a.txt"], &after).0);
+        assert_eq!(p.text("a.txt"), "a\nb\na\n");
+    }
+}
