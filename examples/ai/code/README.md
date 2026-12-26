@@ -77,3 +77,7 @@ Bir ek deneyde sorulan girdinin doğru yanıtı puanlayıcıdan alındı. Bu yan
 | Üç tohumun her biri | 21 | 23 | 1 | 22 | 0 | 2 | 0 |
 
 Bu takip sınaması aynı dar görev ailesindedir. Serbest Türkçeyi, gerçek depolarda düzenleme yapmayı, ajan token maliyetini veya her olası girdi için doğru davranışı sınamaz. Komut öneri verir ve proje dosyalarını değiştirmez. Model ve görev kaynakları depodadır. Eğitimden çıkan dosyayı yukarıdaki komutla tekrar oluşturabilirsiniz.
+
+## Platformlar arasında karşılaştırma
+
+Her işletim sisteminde `node scripts/check_codegen.mjs "$CLI" reports` komutu o sistemin karar dosyasını oluşturur. `code-linux.json`, `code-darwin.json` ve `code-win32.json` dosyalarını aynı dizine alın. Depo kökünden `node scripts/check_codegen.mjs compare reports` çalıştırın. Karşılaştırma her başlangıç ve sözcük sayımı için 124 görevin ilk önerisini, seçilen işlevi, varsa ayırıcı girdiyi ve puanlama sonucunu eşleştirir. Platformlar arasında eğitim kaybının son ondalık basamakları değişebilir. [Taşınabilirlik iş akışı](../../../.github/workflows/ai-portability.yml) bu dosyaları GitHub üzerinde bir araya getirir.
