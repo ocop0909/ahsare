@@ -127,7 +127,7 @@ with (
         ],
         plugins=[Probe()],
     )
-result = dict(code=int(code), counts=dict(outcomes), failed=failed)
+result = {"code": int(code), "counts": dict(outcomes), "failed": failed}
 if mode == "trace":
     result["hits"] = [[p, n, *info] for (p, n), info in frames.items() if info[0]]
 print(json.dumps(result))

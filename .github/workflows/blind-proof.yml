@@ -1,0 +1,85 @@
+name: Reproduce two historical repairs
+on:
+  push:
+    branches: [blind/proof]
+permissions:
+  contents: read
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: networkx
+            repo: networkx/networkx
+            base: 74af3e63d21406680ae21a60975135472d3ca412
+            fix: fbd96ecfb58b39d0265c6011504a00f1534eb727
+            test: networkx/algorithms/operators/tests/test_product.py
+          - id: packaging
+            repo: pypa/packaging
+            base: 033854a05229074ddb191d67da1f8e0165e665da
+            fix: 258202ed7f796bdb8a65252a66c3fbd3e69e97f6
+            test: tests/test_utils.py
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /examples/ai/repair*.ahs
+            /bench/blind/Dockerfile
+            /bench/blind/runner.py
+            /bench/blind/solve.py
+            /bench/blind/expand.py
+            /bench/blind/localize.py
+            /bench/blind/probe.py
+            /bench/blind/replay.py
+      - run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 4 https://github.com/ocop0909/ahsare/releases/download/field-preview-1/ahsare-field-linux-x64.zip -o kit.zip
+          echo 'a9656be731f090522a9266835e9accd5e598de535fad3c7e6f06835bff56ee34  kit.zip' | sha256sum --check
+          unzip -q kit.zip
+          chmod +x ahsare-field/ahsare
+          echo "AHSARE_CLI=$RUNNER_TEMP/ahsare-field/ahsare" >> "$GITHUB_ENV"
+          mkdir original
+          curl -fsSL --retry 4 "https://codeload.github.com/${{ matrix.repo }}/tar.gz/${{ matrix.base }}" | tar -xz --strip-components=1 -C original
+          curl -fsSL --retry 4 "https://raw.githubusercontent.com/${{ matrix.repo }}/${{ matrix.fix }}/${{ matrix.test }}" -o "original/${{ matrix.test }}"
+      - name: Run the same solver with no target path, reference patch or model
+        run: |
+          test ! -d bench/blind/results
+          docker build -t blind-nx bench/blind
+          python3 bench/blind/replay.py "$RUNNER_TEMP/original" "${{ matrix.test }}" | tee ${{ matrix.id }}.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: proof-${{ matrix.id }}
+          path: ${{ matrix.id }}.json
+  verify:
+    runs-on: ubuntu-latest
+    needs: discover
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: reports
+          merge-multiple: true
+      - name: Compare selected bytes with the frozen evidence
+        run: |
+          python3 - <<'PY'
+          import json,pathlib
+          data=pathlib.Path('bench/blind/results')
+          for project,case,arm in [('networkx','fbd96ec','exception'),('packaging','258202e','context')]:
+              row=next(r for r in map(json.loads,(data/(arm+'.jsonl')).read_text().splitlines()) if r['id'].startswith(case))
+              fresh=json.loads(pathlib.Path('reports',project+'.json').read_text())
+              assert fresh['candidate']==row['attempts'][-1]['candidate']
+              assert fresh['suite']==row['suite']['counts']
+              if project=='networkx':
+                  assert fresh['candidate']==row['reference']
+              else:
+                  witness=next(r for r in map(json.loads,(data/'witness.jsonl').read_text().splitlines()) if r['id']==row['id'])
+                  assert fresh['candidate']==witness['hash']
+                  assert witness['candidate']['digest']==witness['upstream']['digest']
+              print(project,fresh['suite'])
+          PY

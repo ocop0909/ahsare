@@ -23,13 +23,13 @@ def exception_pairs(text, actual, errors):
             r"(?:[a-zA-Z]\w*\.)?[A-Z]\w*", expected
         ):
             continue
-        module, _, name = expected.rpartition(".")
+        module, _, _ = expected.rpartition(".")
         if module and module in aliases and actual.startswith(module + "."):
             pairs.append([actual, expected])
     return pairs
 
 
-def options(root, trace, example):
+def options(root, trace, example, include_aliases=False):
     rows = rank(root, trace, example)
     files = {}
     errors = re.findall(r"\braises\(\s*([\w.]+)", example)
@@ -82,6 +82,8 @@ def options(root, trace, example):
                     indexes.append(i)
             continue
         if raised:
+            if include_aliases:
+                pairs.extend(exception_pairs("\n".join(lines), raised[1], errors))
             for e in errors:
                 if e != raised[1] and e in "\n".join(lines):
                     pairs.append([raised[1], e])

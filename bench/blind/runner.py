@@ -12,12 +12,13 @@ from pathlib import Path
 HERE = Path(__file__).parent.resolve()
 TRANSFER = os.environ.get("BLIND_TRANSFER") == "1"
 EXTENDED = TRANSFER or os.environ.get("BLIND_EXTRA") == "1"
-CASES = json.loads(
-    (
-        HERE
-        / ("transfer.json" if TRANSFER else "extra.json" if EXTENDED else "cases.json")
-    ).read_text()
-)
+
+
+def manifest():
+    name = "transfer.json" if TRANSFER else "extra.json" if EXTENDED else "cases.json"
+    return json.loads((HERE / name).read_text())
+
+
 REPO = Path(os.environ["RUNNER_TEMP"]) / "nx.git"
 
 
@@ -131,7 +132,7 @@ def control(case, root):
 
 def run(action):
     with open("result.jsonl", "x") as out:
-        for i, case in enumerate(CASES):
+        for i, case in enumerate(manifest()):
             if os.environ.get("ONLY_CASE") and case["fix"] != os.environ["ONLY_CASE"]:
                 continue
             if i % 5 != int(os.environ["SHARD"]):

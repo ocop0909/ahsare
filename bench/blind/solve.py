@@ -19,15 +19,15 @@ def infer(prompt, choices):
         + " | ".join(json.dumps(str(i)) for i in range(choices))
         + r') " | " [^\r\n]+ "\n"'
     )
-    body = dict(
-        prompt=prompt,
-        grammar=grammar,
-        temperature=0,
-        seed=117,
-        n_predict=128,
-        cache_prompt=False,
-        stop=["<|im_end|>"],
-    )
+    body = {
+        "prompt": prompt,
+        "grammar": grammar,
+        "temperature": 0,
+        "seed": 117,
+        "n_predict": 128,
+        "cache_prompt": False,
+        "stop": ["<|im_end|>"],
+    }
     request = urllib.request.Request(
         "http://127.0.0.1:19473/completion",
         data=json.dumps(body).encode(),
@@ -36,11 +36,11 @@ def infer(prompt, choices):
     with urllib.request.urlopen(request, timeout=420) as response:
         result = json.load(response)
     content = result["content"]
-    return content, dict(
-        input=result["tokens_evaluated"],
-        output=result["tokens_predicted"],
-        reply=digest(content.encode()),
-    )
+    return content, {
+        "input": result["tokens_evaluated"],
+        "output": result["tokens_predicted"],
+        "reply": digest(content.encode()),
+    }
 
 
 def model_requests(ranked, example):
@@ -170,7 +170,7 @@ def search(root, test, nodes, ranked, example, model):
                 break
         else:
             proposal = next(stream, None)
-    return dict(attempts=history, seconds=round(time.monotonic() - start, 2)), chosen
+    return {"attempts": history, "seconds": round(time.monotonic() - start, 2)}, chosen
 
 
 def evaluate(case, root):
@@ -178,7 +178,7 @@ def evaluate(case, root):
     test = case["test"]
     old = check(root, "trace", test)
     trace = old.pop("hits", [])
-    report = dict(id=case["fix"], before=old, lines=len(trace))
+    report = {"id": case["fix"], "before": old, "lines": len(trace)}
     if not (old["code"] == 1 and old["counts"].get("failed") and trace):
         return {**report, "excluded": "no reproducible failure"}
     example = reproducer(root, test, old["failed"])

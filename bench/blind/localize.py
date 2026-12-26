@@ -132,7 +132,7 @@ def candidates(ranked):
     options = ahsare([["mutate", body, spans(body)] for score, (p, n, body) in head])
     pool = []
     for i, changes in enumerate(options):
-        score, (path, line, old) = head[i]
+        score, (_path, _line, old) = head[i]
         for cost, new in changes:
             if old.strip() != new.strip():
                 pool.append((cost - score + i, i, new))
