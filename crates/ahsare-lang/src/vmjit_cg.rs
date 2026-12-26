@@ -758,6 +758,16 @@ fn bans(
             }
         }
     }
+    // A function whose machine code would mostly hand its work over, as a method whose
+    // operators all meet objects, runs quicker as a list from the call on, though a call
+    // to it from machine code is then handed over too (docs/DESIGN_V188.md).
+    if vc.unit != 0 && !out[0] {
+        let whole: i64 = (0..n).filter(|pc| !out[*pc]).map(|pc| total[pc]).sum();
+        if whole < -HAND_OVER {
+            out.fill(true);
+            changed = true;
+        }
+    }
     changed.then_some(out)
 }
 
@@ -766,6 +776,9 @@ pub(crate) struct Module {
     jit: Option<JITModule>,
     pub(crate) natives: Vec<*mut Native>,
     pub(crate) metas: Metas,
+    /// The last compile found the whole function quicker as a list (`bans`): it is not
+    /// asked again.
+    pub(crate) declined: bool,
     fctx: FunctionBuilderContext,
     cctx: Context,
 }
@@ -802,6 +815,7 @@ impl Module {
             jit: Some(jit),
             natives: Vec::new(),
             metas: HashMap::new(),
+            declined: false,
             fctx: FunctionBuilderContext::new(),
             cctx,
         })
@@ -904,6 +918,7 @@ pub(crate) fn compile(
         }
         ret_prev = ret_now;
     }
+    module.declined = vc.unit != 0 && banned[0];
     let (entries, script_len, ret) = done?;
     if entries.is_empty() {
         return None;

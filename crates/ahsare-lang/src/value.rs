@@ -202,6 +202,12 @@ impl Record {
         Record { shape, values }
     }
 
+    /// Its shape's place, which no other shape has while the process runs (shapes are kept).
+    #[inline]
+    pub(crate) fn shape_id(&self) -> usize {
+        std::ptr::from_ref(self.shape) as usize
+    }
+
     /// The name of the model.
     pub fn name(&self) -> &str {
         &self.shape.name
