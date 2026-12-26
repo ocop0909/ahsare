@@ -1,5 +1,7 @@
 # Ahsare ile eğitim, ölçek ve farklı konulara aktarım
 
+Bu sayfa ilk ölçek ölçümünü kaydeder. [Yeni deneyde](AI_ADAPT_TR.md) eğitim genişliği sınırı 384'ten 792'ye çıkarıldı.
+
 **Özet.** İki bloklu karakter modeli 2.383.104 parametreyle eğitildi. Aynı 48 cümlede bir tur sonunda üç model de önceki karaktere göre tahmin yapan basit yöntemin gerisinde kaldı. 69.504 parametreli model 12 turdan sonra tanıdık cümle kalıplarında öne geçti. Farklı konularda üç başlangıcın hepsinde kaybetti.
 
 ## Bir modeli eğitip kayıttan sürdürmek

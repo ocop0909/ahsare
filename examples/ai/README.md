@@ -1,5 +1,7 @@
 # Ahsare ile yapay zekâ yazmak
 
+[Tek katman uyarlaması](../../docs/AI_ADAPT_TR.md) için `adapt.ahs` ve `scripts/adapt.sh` kullanın. Hazır temel modeli koruyarak başka bir konu için küçük bir çıktı katmanı üretebilirsiniz.
+
 Model kodu [yerel ai paketinde](../../lib/ai/README.md) bulunur. Bu dizindeki `ahsare.toml` paketi göreli yolla yükler. Örnekleri kopyalarken iki dizini ve aralarındaki yolu koruyun.
 
 [Eğitime ara vermek ve devam etmek](../../docs/AI_SCALE_TR.md) için [session.ahs](session.ahs) kullanın. `plan` parametre sayısını hesaplar. `start` ve `resume` tam eğitim kaydını, `export` yalnız ağırlıkları ve üst veriyi yazar. `score` ve `generate` iki kaydı da okur.

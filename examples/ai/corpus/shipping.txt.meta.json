@@ -1,0 +1,7 @@
+{
+  "source": "Ahsare, original synthetic Turkish shipping requests",
+  "permission": "Apache-2.0",
+  "split": "16 adaptation, 8 separate shipping test",
+  "version": "1",
+  "checksum": "1640148637"
+}

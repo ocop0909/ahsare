@@ -1,5 +1,7 @@
 # Ahsare ile yapay zekâ yazmak için 60 hedef
 
+Sonraki [30 hedef ve yayım ölçütleri](AI_NEXT_TR.md) 61–90 arasında izleniyor.
+
 Bir geliştirici ham veriden başlayıp öğrenen bir sistemi yalnızca Ahsare kaynaklarıyla kurabilmeli. Model mimarisi, veri hazırlama, türevler, eğitim döngüsü, karar politikası ve değerlendirme okunabilir `.ahs` dosyalarında yaşamalı. Donanım hızlandırması çıkarıldığında aynı deneyi CPU üzerinde çalıştıran bir Ahsare uygulaması kalmalı. Modelin karar verdiği yerlerle kesin kuralların çalıştığı yerler ayırt edilebilmeli.
 
 [İlk sinir ağı ve iki bloklu Transformer](../examples/ai/README.md) sıfırdan eğitiliyor. Model kaynaklarının tümü Ahsare dilinde. Derleyici ve çalışma zamanı Rust kullanıyor.
