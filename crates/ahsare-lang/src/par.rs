@@ -2350,6 +2350,7 @@ pub(crate) fn aot_rewrite(program: &Program) -> AotRewrite {
     {
         let effects = Effects::new(program);
         let recursive = effects.recursive();
+        let python = crate::effects::reads_as_python(program);
         let mut rewrite = |e: &mut Expr| {
             let Expr::ListComp {
                 item,
@@ -2424,8 +2425,13 @@ pub(crate) fn aot_rewrite(program: &Program) -> AotRewrite {
         for f in out.functions.iter_mut() {
             if recursive.contains(f.name.as_str()) {
                 // Two calls of a function that calls itself, side by side
-                // (docs/DESIGN_V184.md).
-                fork_stmts(&mut f.body, &effects, &mut loops.forked, &mut loops.forks);
+                // (docs/DESIGN_V184.md). A function of plain numbers in a program of
+                // Ahsare's own rules stays as written: the typed backend makes it plain C,
+                // faster on one core than this on several. Python's whole numbers have no
+                // bound, so its programs take the dynamic backend anyway.
+                if python || !numbers_only(&f.body) {
+                    fork_stmts(&mut f.body, &effects, &mut loops.forked, &mut loops.forks);
+                }
                 continue;
             }
             aot_loops(&mut f.body, &effects, &mut loops);

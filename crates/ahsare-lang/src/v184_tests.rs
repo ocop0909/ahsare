@@ -1,6 +1,6 @@
 //! Tests for docs/DESIGN_V184.md: in a built program, a function that calls itself makes two
 //! calls of its own functions that change nothing (`total(n.l) + total(n.r)`,
-//! `merge(msort(a), msort(b))`, `fib(n - 1) + fib(n - 2)`) side by side near the top of the
+//! `merge(msort(a), msort(b))`, `fib(n - 1) + fib(n - 2)` in Python's programs) side by side near the top of the
 //! recursion, and prints what one core and the interpreter print, errors included.
 
 use crate::aot_dyn_tests::{assert_same_run_env, native_toolchain_ready};
@@ -31,9 +31,13 @@ const PROGRAMS: &[&str] = &[
 #[test]
 fn recursive_calls_are_built_side_by_side() {
     let c = dynamic_c(&python(&format!("{WORK}{}", PROGRAMS[0])));
-    assert_eq!(c.matches("ahs_fork_two(ahs_pw_").count(), 5, "five places, `build` among them");
-    // A number the calls give stays a number.
-    assert!(c.contains("static int64_t f_fib(int64_t"), "fib keeps whole numbers");
+    // `build` and `fib` among them: a Python program's whole numbers have no bound, so it
+    // takes the dynamic backend anyway.
+    assert_eq!(c.matches("ahs_fork_two(ahs_pw_").count(), 5, "five places");
+    // In a program of Ahsare's own rules, a function of plain numbers is left to the typed
+    // backend.
+    let ahs = "fn fib(n):\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\nprint(fib(20))\n";
+    assert_eq!(dynamic_c(ahs).matches("ahs_fork_two(ahs_pw_").count(), 0, "{ahs}");
 }
 
 #[test]
