@@ -261,6 +261,8 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
         sigs: Vec::new(),
         raw: false,
         last_fn_value: false,
+        genexp_arg: false,
+        lazy_all_any: [false; 2],
         fn_head: false,
         loop_head: false,
         fn_name: None,
@@ -278,6 +280,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
         example_fns: Vec::new(),
         global_names,
     };
+    parser.lazy_all_any = [!own_name(tokens, "all"), !own_name(tokens, "any")];
     parser
         .parse_program()
         .map_err(|e| crate::hints::explain_parse_error(e, tokens, python))
@@ -297,6 +300,8 @@ pub(crate) fn parse_raw(tokens: &[Token]) -> Result<Program, LangError> {
         sigs: Vec::new(),
         raw: true,
         last_fn_value: false,
+        genexp_arg: false,
+        lazy_all_any: [false; 2],
         fn_head: false,
         loop_head: false,
         fn_name: None,
@@ -332,6 +337,11 @@ const INTERP_DEPTH_COST: usize = 4;
 
 /// Name bound by `for xs:` and `xs where cond` to the current element.
 pub const IT: &str = "it";
+
+/// `all(...)` and `any(...)` of a sole generator expression in a program read by Python's
+/// rules: helpers of `habit_calls.rs` that `vm.rs` runs as a loop that stops early.
+pub(crate) const ALL_GEN: &str = "__py_allg";
+pub(crate) const ANY_GEN: &str = "__py_anyg";
 
 struct Parser<'a> {
     tokens: &'a [Token],
@@ -379,6 +389,12 @@ struct Parser<'a> {
     global_names: Vec<String>,
     /// Whether the last `fn` parsed was `fn name(...) = value`.
     last_fn_value: bool,
+    /// Whether the last argument list parsed was a sole generator expression, as in
+    /// `all(x for x in xs)` (docs/DESIGN_V192.md).
+    genexp_arg: bool,
+    /// The program gives `all` and `any` no meaning of its own (a `def`, a name set or
+    /// passed on): only then are they the built-ins that stop early (docs/DESIGN_V192.md).
+    lazy_all_any: [bool; 2],
     /// Whether the line being parsed is in the head of a function body, where contract lines
     /// stand: no statement of the body has been parsed yet.
     fn_head: bool,
@@ -409,6 +425,21 @@ enum ContractKind {
 /// Contract words (`requires`, `ensures`, `example` and their Turkish forms) that the program
 /// declares as functions (`fn example(x):`, `example(x) = ...`, a method) or as a model: there the word
 /// keeps its old meaning everywhere, so no program written before contract lines changes.
+/// Whether `word` is anything in `tokens` but a call of the built-in: a function of that
+/// name (`def word(` or `fn word(`), or the name written without a call after it.
+fn own_name(tokens: &[Token], word: &str) -> bool {
+    tokens.iter().enumerate().any(|(i, t)| {
+        matches!(&t.kind, TokenKind::Ident(w) if w == word)
+            && (!matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokenKind::LParen))
+                || matches!(
+                    i.checked_sub(1).map(|p| &tokens[p].kind),
+                    Some(TokenKind::Kw(Keyword::Fn))
+                )
+                || matches!(i.checked_sub(1).map(|p| &tokens[p].kind),
+                    Some(TokenKind::Ident(d)) if d == "def"))
+    })
+}
+
 fn declared_contract_words(tokens: &[Token]) -> Vec<String> {
     let mut found = Vec::new();
     for (i, t) in tokens.iter().enumerate() {
@@ -5690,6 +5721,7 @@ impl<'a> Parser<'a> {
 
     fn parse_arg_list(&mut self) -> Result<Vec<Expr>, LangError> {
         let mut args = Vec::new();
+        let mut genexp = false;
         while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
             let line = self.line();
             // `f(*xs)`, `f(**opts)` (docs/DESIGN_V33.md): a list spread into the arguments,
@@ -5720,6 +5752,7 @@ impl<'a> Parser<'a> {
             // `sum(x * x for x in xs)`: a sole comprehension argument needs no brackets.
             if args.is_empty() && matches!(self.peek_kind(), TokenKind::Kw(Keyword::For)) {
                 args.push(self.parse_comp_tail(arg, line)?);
+                genexp = true;
                 break;
             }
             args.push(arg);
@@ -5729,6 +5762,8 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
+        // Set last, so that argument lists inside this one do not decide it.
+        self.genexp_arg = genexp;
         Ok(args)
     }
 
@@ -5810,6 +5845,17 @@ impl<'a> Parser<'a> {
                     } else {
                         let args = self.parse_arg_list()?;
                         self.expect_kind(&TokenKind::RParen, ")")?;
+                        // Python's `all(x for x in xs)` and `any(...)` stop at the first
+                        // element that settles them (docs/DESIGN_V192.md).
+                        let name = match name.as_str() {
+                            "all" if self.python && self.genexp_arg && self.lazy_all_any[0] => {
+                                ALL_GEN.to_string()
+                            }
+                            "any" if self.python && self.genexp_arg && self.lazy_all_any[1] => {
+                                ANY_GEN.to_string()
+                            }
+                            _ => name,
+                        };
                         Ok(Expr::Call { name, args, line })
                     }
                 } else {
@@ -6088,6 +6134,8 @@ impl<'a> Parser<'a> {
                         sigs: Vec::new(),
                         raw: false,
                         last_fn_value: false,
+        genexp_arg: false,
+        lazy_all_any: [false; 2],
                         fn_head: false,
                         loop_head: false,
                         fn_name: None,
@@ -6191,6 +6239,8 @@ impl<'a> Parser<'a> {
             sigs: Vec::new(),
             raw: false,
             last_fn_value: false,
+        genexp_arg: false,
+        lazy_all_any: [false; 2],
             fn_head: false,
             loop_head: false,
             fn_name: None,

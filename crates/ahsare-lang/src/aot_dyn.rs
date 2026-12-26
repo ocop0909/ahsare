@@ -242,6 +242,10 @@ struct Emitter<'p> {
     /// The comprehension about to be emitted is `__py_dict`'s pairs: each goes straight
     /// into a map (docs/DESIGN_V107.md). Taken by the comprehension, so none inside it sees it.
     comp_into_map: bool,
+    /// The comprehension being emitted is `all(..)` (`Some(true)`) or `any(..)` of a
+    /// generator: it stops at the first element that settles the answer, which is the
+    /// value it gives (docs/DESIGN_V192.md).
+    comp_settle: Option<bool>,
     user_fns: HashSet<&'p str>,
     models: HashMap<&'p str, &'p ModelDecl>,
     globals: HashMap<String, String>,
@@ -787,6 +791,7 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         bounded: HashMap::new(),
         acc_upper: None,
         comp_into_map: false,
+        comp_settle: None,
         user_fns: program.functions.iter().map(|f| f.name.as_str()).collect(),
         models: program
             .models
@@ -3832,6 +3837,23 @@ impl<'p> Emitter<'p> {
                 return Ok(TV::dynamic(out));
             }
         }
+        // `all(x for x in xs)`, `any(...)`: a loop that stops at the first element that
+        // settles the answer (docs/DESIGN_V192.md).
+        if let (
+            crate::parser::ALL_GEN | crate::parser::ANY_GEN,
+            [Expr::ListComp {
+                item,
+                vars,
+                iter,
+                cond,
+                ..
+            }],
+        ) = (name, args)
+        {
+            self.comp_settle = Some(name == crate::parser::ALL_GEN);
+            let out = self.emit_list_comp(item, vars, iter, cond.as_deref())?;
+            return Ok(TV::dynamic(out));
+        }
         let is_user = self.user_fns.contains(name);
         if !is_user {
             if let Some(model) = self.models.get(name) {
@@ -4182,17 +4204,19 @@ impl<'p> Emitter<'p> {
             return self.emit_range_comp(item, vars, start, end, cond);
         }
         let into_map = std::mem::take(&mut self.comp_into_map);
-        let out = self.owned(if into_map {
-            "ahs_map_new()"
-        } else {
-            "ahs_list_new(0)"
+        let settle = self.comp_settle.take();
+        let out = self.owned(match (settle, into_map) {
+            (Some(_), _) => "ahs_bool(false)",
+            (None, true) => "ahs_map_new()",
+            (None, false) => "ahs_list_new(0)",
         });
+        let stop = self.settle_flag(settle);
         let src = self.emit_expr(iter)?;
         let it = self.owned(&format!("ahs_iter({src})"));
         self.line(&format!(
             "if ({it}.u.l->len > AHS_MAX_LOOP_ITERATIONS) ahs_loop_limit();"
         ));
-        let par = if into_map {
+        let par = if into_map || settle.is_some() {
             None
         } else {
             self.par_site(item, vars, cond)
@@ -4203,7 +4227,8 @@ impl<'p> Emitter<'p> {
         }
         let k = self.fresh("k");
         self.line(&format!(
-            "for (size_t {k} = 0; {k} < {it}.u.l->len; {k}++) {{"
+            "for (size_t {k} = 0; {k} < {it}.u.l->len{}; {k}++) {{",
+            stop.as_ref().map_or(String::new(), |f| format!(" && !{f}"))
         ));
         self.indent += 1;
         self.push_frame();
@@ -4234,7 +4259,7 @@ impl<'p> Emitter<'p> {
         }
         self.line(&format!("if ({keep})"));
         self.open();
-        self.emit_comp_item(item, &out, into_map)?;
+        self.emit_comp_step(item, &out, into_map, settle, stop.as_deref())?;
         self.close();
         // The names come after the unpacked item (rooted first), so they leave first.
         self.pop_frame();
@@ -4249,6 +4274,7 @@ impl<'p> Emitter<'p> {
             self.indent -= 1;
             self.line("}");
         }
+        self.settle_end(&out, settle, stop.as_deref());
         Ok(out)
     }
 }
@@ -4266,11 +4292,13 @@ impl<'p> Emitter<'p> {
         cond: Option<&Expr>,
     ) -> Result<String, LangError> {
         let into_map = std::mem::take(&mut self.comp_into_map);
-        let out = self.owned(if into_map {
-            "ahs_map_new()"
-        } else {
-            "ahs_list_new(0)"
+        let settle = self.comp_settle.take();
+        let out = self.owned(match (settle, into_map) {
+            (Some(_), _) => "ahs_bool(false)",
+            (None, true) => "ahs_map_new()",
+            (None, false) => "ahs_list_new(0)",
         });
+        let stop = self.settle_flag(settle);
         let a = self.emit_tv(start)?;
         let b = self.emit_tv(end)?;
         let (s, e) = (self.fresh("s"), self.fresh("e"));
@@ -4278,12 +4306,12 @@ impl<'p> Emitter<'p> {
         self.line(&format!("const int64_t {e} = {};", self.range_bound(&b)));
         let n = self.fresh("n");
         self.line(&format!("const size_t {n} = ahs_q_range_len({s}, {e});"));
-        if cond.is_none() && !into_map {
+        if cond.is_none() && !into_map && settle.is_none() {
             self.line(&format!("ahs_q_list_reserve({out}, {n});"));
         } else {
             self.line(&format!("(void){n};"));
         }
-        let par = if into_map {
+        let par = if into_map || settle.is_some() {
             None
         } else {
             self.par_site(item, vars, cond)
@@ -4295,7 +4323,10 @@ impl<'p> Emitter<'p> {
             r?;
         }
         let k = self.fresh("k");
-        self.line(&format!("for (int64_t {k} = {s}; {k} < {e}; {k}++) {{"));
+        self.line(&format!(
+            "for (int64_t {k} = {s}; {k} < {e}{}; {k}++) {{",
+            stop.as_ref().map_or(String::new(), |f| format!(" && !{f}"))
+        ));
         self.indent += 1;
         self.push_frame();
         self.temps.push(Vec::new());
@@ -4324,7 +4355,7 @@ impl<'p> Emitter<'p> {
         }
         self.line(&format!("if ({keep})"));
         self.open();
-        self.emit_comp_item(item, &out, into_map)?;
+        self.emit_comp_step(item, &out, into_map, settle, stop.as_deref())?;
         self.close();
         // The names come after the unpacked item (rooted first), so they leave first.
         self.pop_frame();
@@ -4339,6 +4370,7 @@ impl<'p> Emitter<'p> {
             self.indent -= 1;
             self.line("}");
         }
+        self.settle_end(&out, settle, stop.as_deref());
         Ok(out)
     }
 }
@@ -4346,6 +4378,42 @@ impl<'p> Emitter<'p> {
 impl<'p> Emitter<'p> {
     /// One element of a comprehension into `out`: pushed onto the list, or with `into_map`
     /// the pair `[k, v]` stored as `m[k] = v` stores it.
+    /// The flag that ends a settling comprehension's loop (`comp_settle`).
+    fn settle_flag(&mut self, settle: Option<bool>) -> Option<String> {
+        settle.map(|_| {
+            let stop = self.fresh("stop");
+            self.line(&format!("bool {stop} = false;"));
+            stop
+        })
+    }
+
+    /// A settling comprehension's answer, once its loop is over.
+    fn settle_end(&mut self, out: &str, settle: Option<bool>, stop: Option<&str>) {
+        if let (Some(all), Some(stop)) = (settle, stop) {
+            self.line(&format!("{out} = ahs_bool({stop} ? {} : {all});", !all));
+        }
+    }
+
+    /// The element of a comprehension: pushed, put into the map, or for `all` and `any`
+    /// tested, the loop ending at the first that settles the answer.
+    fn emit_comp_step(
+        &mut self,
+        item: &Expr,
+        out: &str,
+        into_map: bool,
+        settle: Option<bool>,
+        stop: Option<&str>,
+    ) -> Result<(), LangError> {
+        let (Some(all), Some(stop)) = (settle, stop) else {
+            return self.emit_comp_item(item, out, into_map);
+        };
+        let v = self.emit_tv(item)?;
+        let t = self.truth(&v);
+        let not = if all { "!" } else { "" };
+        self.line(&format!("if ({not}({t})) {stop} = true;"));
+        Ok(())
+    }
+
     fn emit_comp_item(&mut self, item: &Expr, out: &str, into_map: bool) -> Result<(), LangError> {
         if let (true, Expr::ListLit(pair, _)) = (into_map, item) {
             let k = self.emit_expr(&pair[0])?;

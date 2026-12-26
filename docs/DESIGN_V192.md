@@ -1,0 +1,56 @@
+# DESIGN V192: `all(..)` and `any(..)` of a generator stop at the first element that settles
+
+## What was wrong
+
+Python's `all(x for x in xs)` and `any(...)` walk a generator one element at a time and stop
+at the first element that settles the answer: the first false one for `all`, the first true
+one for `any`. Ahsare read a generator expression in an argument as a list comprehension, so
+the whole list was made first and then tested. That is slower, and it is not what Python
+does when an element after the settling one has an effect or raises:
+
+```python
+def check(x):
+    if x == 2:
+        raise ValueError("no")
+    return x < 2
+print(all(check(x) for x in [1, 3, 2]))   # Python: False. Ahsare raised ValueError.
+```
+
+The prime generator of `bench/pyspeed/gen_take.py` (`if all(n % p for p in found if p * p
+<= n)`) worked out every remainder for every number: 1,986 ms without machine code, 213 ms
+with it, against Python's 117 ms.
+
+## What changed
+
+1. The parser (`parse_arg_list`, `genexp_arg`) notes an argument list that is a sole
+   generator expression. In a program read by Python's rules, `all(...)` and `any(...)` of
+   one become calls of the helpers `__py_allg` and `__py_anyg` (`parser::ALL_GEN`,
+   `ANY_GEN`; in `habit_calls::PRELUDE`, each simply `all(xs)` / `any(xs)`). A program that
+   gives `all` or `any` a meaning of its own (a `def`, or the name used other than in a
+   call) keeps its calls as they are (`own_name`).
+2. `vm.rs` (`comp_settle`) builds such a call as the comprehension's loop with no list: each
+   element is tested by Python's truth as it comes (`jump`), the first that settles the
+   answer ends the walk, and the answer is `True`/`False` as Python gives it.
+3. Built programs (`aot_dyn.rs`, `comp_settle`): the comprehension's C loop gets a stop flag
+   in its condition, set by the element that settles the answer, so the loop ends after that
+   element's own clean-up.
+4. `par.rs` (`lazy_comps`) works no element of such a generator out ahead in parallel.
+
+Everything else that reads the helper (the tree walker, a generator whose comprehension the
+VM does not take) calls `all`/`any` of the list, as before.
+
+## Numbers
+
+`bench/pyspeed/gen_take.py`, fastest of 9 runs, wall ms: NUMS
+
+## Checked
+
+CHECKS
+
+## Left
+
+- A range of more than 10,000,000 numbers is refused before the walk starts
+  (`Range size exceeds limit`), as for any comprehension, even where the answer would be
+  settled early.
+- A program's own function that is handed a generator still gets the whole list (older
+  than this change).
