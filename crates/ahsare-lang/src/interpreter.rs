@@ -1013,7 +1013,7 @@ pub(crate) fn eval_index(target: &Value, index: Value) -> Result<Value, LangErro
             if let Value::List(t) = &index {
                 if let (crate::list::Items::Int(ns), false) = (t.items(), t.shape().is_bytes()) {
                     let found = crate::map_keys::with_int_tuple_key(ns.iter().copied(), |k| {
-                        map.get(k).cloned()
+                        map.find_formless(k).and_then(|at| map.value_at(at)).cloned()
                     });
                     if let Some(v) = found {
                         return Ok(v);
