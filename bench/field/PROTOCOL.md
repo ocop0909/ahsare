@@ -24,3 +24,7 @@ Repeat the 17 SymPy tasks with both retrievers using the entire report. Compare 
 ## Transport control
 
 Supply the correct before and after lines of all 71 original tasks to the public preview in isolated directories. Compare the edit payload including its path with a zero-context Git patch verified with git apply --unidiff-zero. Measure o200k_base payload only, exact resulting bytes and exact undo. Report all rejections or unexpected bytes. No retries. These are known answers and measure transport only. A shorter payload cannot establish lower model costs or independent task success.
+
+## Exploratory grammar constraint
+
+The first nine completed title-only tasks produced no acceptable replacements. On all 17 reused IDs, compare the full-report Ahsare arm with its constrained version. Keep the same report, prompt, source view, model, retry policy and grading. Only the old line in the output grammar changes. Allow exactly the nonempty, stripped, unique source lines visible in that view, except the reserved ellipsis. Use no patch or test to construct the grammar. Measure match failures, tested candidates, test successes and total inference tokens. This follow-up can diagnose failure modes on these IDs. Fresh tasks are still needed to claim a benefit.

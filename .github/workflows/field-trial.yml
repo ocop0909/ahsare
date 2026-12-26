@@ -1,7 +1,7 @@
 name: Historical SymPy repairs
 on:
   push:
-    branches: [field/repair, field/issue-repair]
+    branches: [field/repair, field/issue-repair, field/constraint]
 permissions:
   contents: read
 jobs:
@@ -9,18 +9,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        if: github.ref_name == 'field/issue-repair'
+        if: github.ref_name != 'field/repair'
         with:
           persist-credentials: false
           ref: 3c4ec085f53607821c763cc501e17b6e3072fdfe
       - uses: dtolnay/rust-toolchain@stable
-        if: github.ref_name == 'field/issue-repair'
+        if: github.ref_name != 'field/repair'
       - uses: Swatinem/rust-cache@v2
-        if: github.ref_name == 'field/issue-repair'
+        if: github.ref_name != 'field/repair'
       - run: cargo build --locked --release -p ahsare-cli
-        if: github.ref_name == 'field/issue-repair'
+        if: github.ref_name != 'field/repair'
       - uses: actions/upload-artifact@v4
-        if: github.ref_name == 'field/issue-repair'
+        if: github.ref_name != 'field/repair'
         with:
           name: issue-cli
           path: target/release/ahsare
@@ -58,7 +58,7 @@ jobs:
           curl -fsSL --retry 4 https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/f74adce6aa16316c625447af059dbebe4983757c/qwen2.5-coder-3b-instruct-q4_k_m.gguf -o field.gguf
           echo '724fb256bec1ff062b2f65e4569e871ad2e95ab2a3989723d1769c54294730b7  field.gguf' | sha256sum --check
       - uses: actions/download-artifact@v4
-        if: github.ref_name == 'field/issue-repair'
+        if: github.ref_name != 'field/repair'
         with:
           name: issue-cli
           path: ${{ runner.temp }}/issue-cli
@@ -79,9 +79,12 @@ jobs:
             sleep 1
           done
           export AHSARE_CLI="$RUNNER_TEMP/ahsare-edits/ahsare" FIELD="$RUNNER_TEMP/field"
-          if [[ "$GITHUB_REF_NAME" == field/issue-repair ]]; then
+          if [[ "$GITHUB_REF_NAME" != field/repair ]]; then
             export AHSARE_CLI="$RUNNER_TEMP/issue-cli/ahsare" FIELD_ISSUE=1
             chmod +x "$AHSARE_CLI"
+          fi
+          if [[ "$GITHUB_REF_NAME" == field/constraint ]]; then
+            export FIELD_CONSTRAINT=1
           fi
           python3 bench/field/trial.py
       - uses: actions/upload-artifact@v4

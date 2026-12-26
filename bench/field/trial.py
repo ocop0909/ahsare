@@ -9,6 +9,7 @@ import urllib.request
 from pathlib import Path
 
 from cases import ROOT, digest, targets
+from constraint import grammar
 from grade import controls, test
 from search import ARMS, CLI, context
 
@@ -16,10 +17,10 @@ GRAMMAR = r'root ::= "- " [^\n\r]+ "\n+ " [^\n\r]+ "\n"'
 MODEL = "Qwen2.5-Coder-3B-Instruct-Q4_K_M"
 
 
-def generate(prompt):
+def generate(prompt, rules):
     body = {
         "prompt": prompt,
-        "grammar": GRAMMAR,
+        "grammar": rules,
         "temperature": 0,
         "seed": 117,
         "n_predict": 160,
@@ -93,9 +94,10 @@ def solve(root, path, issue, arm, before, check):
         + view
         + "<|im_end|>\n<|im_start|>assistant\n"
     )
+    rules = grammar(before, view) if os.getenv("FIELD_CONSTRAINT") == "1" else GRAMMAR
     attempts = []
     for trial in range(2):
-        content, counts = generate(prompt)
+        content, counts = generate(prompt, rules)
         data, reason = proposal(before, content, arm)
         if data is not None:
             reason = check(data)
@@ -147,6 +149,8 @@ def evaluate(r, index):
 
     if control["valid"]:
         arms = ["bm25_full", "issue"] if os.getenv("FIELD_ISSUE") == "1" else ARMS
+        if os.getenv("FIELD_CONSTRAINT") == "1":
+            arms = ["issue"]
         for arm in arms if index % 2 == 0 else arms[::-1]:
             result[arm] = solve(
                 root, r["path"], r["problem_statement"], arm, before, check
