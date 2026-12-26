@@ -1350,6 +1350,14 @@ impl Dict {
         self.find_hashed(key, h).is_some()
     }
 
+    /// Adds `key`, which a search just found is not there, and gives its entry number: no
+    /// second search is made.
+    pub(crate) fn push_known_absent(&mut self, key: Text, value: Value) -> usize {
+        debug_assert!(self.find(&key).is_none());
+        self.push_new_hashed(key, value, None);
+        self.entries.len() - 1
+    }
+
     /// Adds `key`, whose hash is `h` and which is not there: no search is made.
     pub(crate) fn push_absent(&mut self, key: &Text, h: u64, value: Value) {
         debug_assert!(self.find(key).is_none());
