@@ -69,7 +69,6 @@ pub fn print_short_help() {
 
 /// Prints every command and option.
 pub fn print_help() {
-    println!("  ahsare run --gpu-matmul FILE     Use hardware GPU f32 matrix products");
     println!(
         "ahsare {} - General-Purpose & 1.58-Bit AI Systems Language\n",
         env!("CARGO_PKG_VERSION")
@@ -177,6 +176,7 @@ pub fn print_help() {
     println!("  ahsare cache [clear]                     Show (or empty) the built programs `ahsare run` keeps");
     println!();
     println!("AI Kernel & Matrix Compute:");
+    println!("  ahsare run --gpu-matmul FILE     Use hardware GPU f32 matrix products");
     println!("  ahsare kernel-check <file.ahs>           Verify 3-line AI-DSL kernel shapes (alias: ai-check)");
     println!("  ahsare gpu-emit <file.ahs> --target wgsl|cuda [-o out]");
     println!(

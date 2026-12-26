@@ -1,0 +1,7 @@
+{
+  "source": "Ahsare, original synthetic Turkish sentences for scale experiments",
+  "permission": "Apache-2.0",
+  "split": "48 train, 12 validation, 12 final test",
+  "version": "1",
+  "checksum": "1241614124"
+}

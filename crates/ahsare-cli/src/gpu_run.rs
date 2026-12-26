@@ -10,10 +10,14 @@ pub fn run(file: &str, opts: RunOptions) -> Result<()> {
     eprintln!("ahsare: matmul=gpu dtype=f32 adapter={}", device.adapter);
     let device = Mutex::new(device);
     let calls = Arc::new(AtomicU64::new(0));
+    let trace = std::env::var_os("AHSARE_GPU_TRACE").is_some();
     let dispatched = Arc::clone(&calls);
     if !ahsare_lang::install_f32_matmul(move |a, b, shape| {
         let mut gpu = device.lock().map_err(|_| "E_GPU_LOCK".to_string())?;
         let values = gpu.multiply(a, b, shape).map_err(|e| e.to_string())?;
+        if trace {
+            eprintln!("ahsare: gpu_shape={shape:?}");
+        }
         dispatched.fetch_add(1, Ordering::Relaxed);
         Ok(values)
     }) {

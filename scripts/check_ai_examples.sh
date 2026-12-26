@@ -52,6 +52,7 @@ for suite in tensors_test optim_test codec_test lm_test sampling_test execution_
 done
 if [[ "${GITHUB_WORKFLOW:-}" == Dev || "${FULL_AI:-0}" == 1 ]]; then
     bash ../../scripts/check_training.sh "$cli" 8
+    run data_check.ahs corpus/train.txt corpus/validation.txt corpus/test.txt
     run lm_eval.ahs lm_train.txt lm_test.txt 6
     run lm_eval.ahs lm_train.txt lm_test.txt 24
     run lm_train.ahs lm_train.txt 789 >"$scratch/lm"

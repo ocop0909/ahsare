@@ -5,12 +5,18 @@ import assert from 'node:assert/strict';
 import {resolve} from 'node:path';
 
 const binary = resolve(process.argv[2]);
+for (const flag of ['--native','--jit','--sandbox','--tool-pipe']) {
+  const r = spawnSync(binary,['run','--gpu-matmul',flag,'examples/ai/scale_probe.ahs','8'],{encoding:'utf8'});
+  assert.equal(r.status,1);
+  assert.match(r.stderr,/--gpu-matmul requires a plain interpreted run/);
+  assert.equal(r.stdout,'');
+}
 function probe(width, gpu) {
   const cmd = ['run','--interp','--no-return-value'];
   if (gpu) cmd.push('--gpu-matmul');
   const start = Date.now();
   const r = spawnSync(binary,[...cmd,'examples/ai/scale_probe.ahs',String(width)],{
-    encoding:'utf8', env:{...process.env,AHSARE_PYTHON:'0'},timeout:180000
+    encoding:'utf8', env:{...process.env,AHSARE_PYTHON:'0',AHSARE_GPU_TRACE:'1'},timeout:180000
   });
   const ms = Date.now()-start;
   if (r.error) throw r.error;
@@ -28,8 +34,41 @@ function probe(width, gpu) {
   if (gpu) {
     console.log(r.stderr.trim());
     const count = Number(/gpu_products=(\d+)/.exec(r.stderr)?.[1]);
-    // 30 products in each forward, 60 in reverse, plus one tile probe.
-    assert.equal(count,121);
+    const shapes = Array.from(r.stderr.matchAll(/gpu_shape=(\[.*?\])/g),m=>JSON.parse(m[1]).join('x'));
+    assert.equal(shapes.length,count);
+    // Each forward needs AB twice (before and after), backward needs
+    // dC B^T and A^T dC. Check coverage by dimensions, including Q K^T.
+    const expected = new Map();
+    function requireShape(m,k,n) {
+      const key = [m,k,n].join('x');
+      expected.set(key,(expected.get(key)??0)+1);
+    }
+    function product(m,k,n) {
+      requireShape(m,k,n);
+      requireShape(m,k,n);
+      requireShape(m,n,k);
+      requireShape(k,m,n);
+    }
+    requireShape(13,17,11);
+    product(5,21,width);
+    product(5,width,21);
+    for(let i=0;i<2;i++) {
+      for(let j=0;j<2;j++) {
+        for(let l=0;l<3;l++) product(5,width,width/2);
+        for(let l=0;l<2;l++) {
+          requireShape(5,width/2,5);
+          requireShape(5,5,width/2);
+        }
+        product(5,5,width/2);
+        product(5,width/2,width);
+      }
+      product(5,width,width*2);
+      product(5,width*2,width);
+    }
+    for(const [key,min] of expected) {
+      const actual = shapes.filter(shape=>shape===key).length;
+      assert.ok(actual>=min,key+' dispatched '+actual+' expected at least '+min);
+    }
   }
   console.log(gpu?'gpu':'cpu',result.parameters,'parameters',ms,'ms',result.before,'->',result.after,'norm',result.norm);
   return result;

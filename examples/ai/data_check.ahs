@@ -1,0 +1,20 @@
+import "@ai/model_io"
+import "@ai/baselines"
+fn main() uses FS:
+    let args = sys.argv
+    assert len(args)==4, "training validation test"
+    let train = read_docs(args[1])
+    let valid = read_docs(args[2])
+    let test = read_docs(args[3])
+    let meta = provenance(json_decode_exact(file_read(args[1]+".meta.json")),train)
+    let vocab = alphabet(train)
+    let docs = train+valid+test
+    var tokens = 0
+    for i in 0..len(docs):
+        tokens += len(tokenize_chars(docs[i],vocab))+1
+        for j in 0..i:
+            assert not similar(docs[i],docs[j]), "near duplicates {i}, {j}"
+    print("documents",len(train),len(valid),len(test),"vocabulary",len(vocab),"all tokens",tokens)
+    assert abs(bigram_loss(["ab"],["aa"],["","a","b"])+log(0.75*0.25)/2.0)<0.000001, "bigram fixture"
+    print("validation unigram/bigram",unigram(train,valid,vocab),bigram_loss(train,valid,vocab))
+    print("test unigram/bigram",unigram(train,test,vocab),bigram_loss(train,test,vocab))

@@ -1,0 +1,27 @@
+import "transformer"
+
+# Additive smoothing with alpha=1/2 for each possible next character.
+# ID 0 is the start marker. The score excludes the end token, like
+# language_score and unigram.
+fn bigram_loss(train: List, docs: List, vocab: List) -> Float:
+    let n = len(vocab)
+    var counts = [[0]*n]*n
+    var totals = [0]*n
+    for doc in train:
+        var prev = 0
+        for id in tokenize_chars(doc,vocab):
+            counts[prev][id] += 1
+            totals[prev] += 1
+            prev = id
+    var loss_value = 0.0
+    var bytes = 0
+    for doc in docs:
+        var prev = 0
+        for id in tokenize_chars(doc,vocab):
+            let numer = float(counts[prev][id])+0.5
+            let denom = float(totals[prev])+0.5*float(n-1)
+            loss_value -= log(numer/denom)
+            prev = id
+        bytes += len(utf8_bytes(doc))
+    assert bytes>0, "empty evaluation"
+    return loss_value/float(bytes)
