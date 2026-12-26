@@ -130,3 +130,8 @@ generator and `take` a function that walks its parameter with `for` and `break`.
 
 `made_objects.py` (docs/DESIGN_V168.md): a `plus` method that returns a new object, and a
 method that sets a field to a new object, each run 200,000 times.
+
+## `@lru_cache` of two whole numbers
+
+`cache_ways.py` (docs/DESIGN_V171.md): the partitions of 300 counted by a function of two
+arguments under `@lru_cache(maxsize=None)`, about 90,000 kept results.
