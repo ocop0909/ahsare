@@ -1,7 +1,7 @@
 name: Compare selected repairs against upstream
 on:
   push:
-    branches: [blind/compare]
+    branches: [blind/compare, blind/year-check]
 permissions:
   contents: read
 jobs:
@@ -17,7 +17,9 @@ jobs:
             git clone -q --bare --shallow-since=2019-01-01 "https://github.com/$repo.git" "$RUNNER_TEMP/${repo##*/}.git"
           done
       - run: docker build -t blind-nx bench/blind
-      - run: python3 bench/blind/compare.py > witness.jsonl
+      - run: |
+          if [[ "$GITHUB_REF_NAME" == blind/year-check ]]; then export HOLDOUT=1; fi
+          python3 bench/blind/compare.py > witness.jsonl
       - uses: actions/upload-artifact@v4
         with:
           name: comparisons

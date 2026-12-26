@@ -50,7 +50,12 @@ def compare(case, source, operator, root):
     result = next(t for t in results if t["id"] == case["fix"])
     selected = result["rules"] if source == "trial" else result
     key = selected["attempts"][-1]["candidate"]
-    assert selected["file"] and digest(expected) == result["reference"]
+    assert digest(expected) == result["reference"]
+    if source == "fresh":
+        assert selected["rightFile"] and key == selected["choice"]["candidate"]
+        repo = {"pylock.py": "pylock", "utils.py": "wheel"}[file.name]
+    else:
+        assert selected["file"]
     lines = file.read_text().splitlines(keepends=True)
     matches = []
     for i, line in enumerate(lines):
@@ -84,7 +89,7 @@ if __name__ == "__main__":
     )
     import runner
 
-    for start, origin, edit in [
+    targets = [
         ("0989e06", "trial", ("d - 1", "d + 1")),
         ("258202e", "context", (".match(", ".fullmatch(")),
         (
@@ -95,7 +100,14 @@ if __name__ == "__main__":
                 "callable(getattr(iterable, '__reversed__', None))",
             ),
         ),
-    ]:
+    ]
+    if os.getenv("HOLDOUT"):
+        cases = json.loads((HERE / "fresh.json").read_text())
+        targets = [
+            ("ae9d39c", "fresh", ("$", r"\Z")),
+            ("0625596", "fresh", (".match(", ".fullmatch(")),
+        ]
+    for start, origin, edit in targets:
         case = next(c for c in cases if c["fix"].startswith(start))
         runner.EXTENDED = "repo" in case
         with tempfile.TemporaryDirectory() as d:

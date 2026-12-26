@@ -28,6 +28,35 @@ def sample(project):
                 name = "".join(letters)
                 for validate in (False, True):
                     yield observe(canonicalize_name, name, validate=validate)
+    elif project in ("pylock", "wheel"):
+        from pathlib import Path
+
+        import packaging
+
+        assert packaging.__file__.startswith("/src/")
+        if project == "pylock":
+            from packaging.pylock import is_valid_pylock_path
+        else:
+            from packaging.utils import parse_wheel_filename
+
+            def wheel(name):
+                dist, ver, build, tags = parse_wheel_filename(name)
+                return dist, str(ver), build, sorted(map(str, tags))
+
+        alphabet = "a19_-. /\n\rİ٣"
+        for n in range(5):
+            for letters in product(alphabet, repeat=n):
+                part = "".join(letters)
+                if project == "pylock":
+                    for name in (
+                        f"pylock.{part}.toml",
+                        f"pylock.dev.toml{part}",
+                        f"{part}pylock.toml",
+                    ):
+                        yield observe(is_valid_pylock_path, Path(name))
+                else:
+                    for build in (part, "1" + part, part + "2"):
+                        yield observe(wheel, f"demo-1.0-{build}-py3-none-any.whl")
     elif project == "networkx":
         import networkx as nx
         import numpy as np
