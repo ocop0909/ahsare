@@ -2658,7 +2658,7 @@ impl<'c> Builder<'c> {
         };
         // `m[k] += n` (`-=`, `*=`) with an Int literal `n`: the key must be there, so a key
         // the map has not takes the statement as written (a `defaultdict` makes it there)
-        // (docs/DESIGN_V197.md).
+        // (docs/DESIGN_V198.md).
         if let Some(cop) = s.op {
             let op = cop.bin_op();
             let Ex::Const(Value::Int(rhs)) = &s.value else {
