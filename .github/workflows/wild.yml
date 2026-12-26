@@ -45,3 +45,53 @@ jobs:
         with:
           name: control-${{ matrix.shard }}
           path: records.jsonl
+
+  trial:
+    needs: guard
+    if: github.ref_name == 'wild/trial'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0,1,2,3,4,5,6,7,8,9]
+    env:
+      SHARD: ${{ matrix.shard }}
+      PYTHONPATH: ${{ github.workspace }}/scripts:${{ github.workspace }}/bench/live:${{ github.workspace }}/bench/blind
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build -t wild bench/wild
+      - uses: actions/download-artifact@v4
+        with:
+          name: wild-cli
+          path: ${{ runner.temp }}/cli
+      - name: Run Qwen on the GitHub runner
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 4 https://github.com/ggml-org/llama.cpp/releases/download/b6500/llama-b6500-bin-ubuntu-x64.zip -o llama.zip
+          echo '716803084e565fe779bc2d01ea576c418be141f8fabac97509bc6d7c3cd786b2  llama.zip' | sha256sum --check
+          unzip -q llama.zip -d llama
+          curl -fsSL --retry 4 https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/13fb94bfda8c8cf22497dc57b78f391a9acb426a/qwen2.5-coder-7b-instruct-q4_k_m.gguf -o field.gguf
+          echo '509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c  field.gguf' | sha256sum --check
+          server=$(find "$RUNNER_TEMP/llama" -type f -name llama-server -print -quit)
+          export LD_LIBRARY_PATH=$(dirname "$server")
+          "$server" -m "$RUNNER_TEMP/field.gguf" -ngl 0 -c 12288 -t 3 -tb 3 --threads-http 1 -np 1 --host 127.0.0.1 --port 19473 >"$RUNNER_TEMP/server.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in {1..90}; do
+            if ! kill -0 "$pid"; then tail "$RUNNER_TEMP/server.log"; exit 1; fi
+            if curl -sf http://127.0.0.1:19473/health >/dev/null; then break; fi
+            sleep 1
+          done
+          cd "$GITHUB_WORKSPACE"
+          export AHSARE_CLI="$RUNNER_TEMP/cli/ahsare"
+          chmod +x "$AHSARE_CLI"
+          python3 bench/wild/trial.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trial-${{ matrix.shard }}
+          path: records.jsonl
