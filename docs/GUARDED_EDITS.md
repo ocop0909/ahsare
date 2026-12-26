@@ -58,3 +58,20 @@ Bu seçenek sınamadaki Ahsare kurallarıyla model çağırmadan en fazla 32 ön
 Ahsare restores the outer indentation and keeps relative block indentation. Python parses the complete file and checks compilation without executing it. The CLI then checks the exact target bytes in memory. Keep the file unchanged until applying a reviewed payload with `ahsare edit < change.txt`. Run independent tests before using the result. A syntactically valid edit can still change behavior. A model should never receive secrets or be allowed to run arbitrary commands.
 
 Ahsare dış girintiyi kaynaktan alır ve blok içindeki göreli girintiyi korur. Python tüm dosyayı çalıştırmadan ayrıştırıp derlenebilirliğini denetler. Ahsare çıktı baytlarını bellekte doğrular. Dosyayı değiştirmeden incelemesi tamamlanan komutu `ahsare edit < change.txt` ile uygulayın. Sonucu kullanmadan önce bağımsız testleri çalıştırın. Sözdizimi doğru bir yama davranışı bozabilir. Modele gizli veri veya sınırsız komut çalıştırma izni vermeyin.
+
+## Structural suggestions · Yapısal öneriler
+
+```sh
+python3 scripts/guarded_edit.py example.py --lines 2:8 --patterns > patterns.jsonl
+```
+
+This separate experimental mode was developed after the six-report trial. Python identifies call sites and expressions. Ahsare proposes the replacement text. The command uses no model and emits up to 24 candidate groups in the same format as `--variants`. Each group is an alternative against the original. Never stack them without recomputing the original digest and proposals. Only the supplied range can be edited. The analysis can inspect definitions elsewhere in the file.
+
+Bu ayrı deneysel seçenek altı kayıtlı sınamadan sonra geliştirildi. Python çağrıları ve ifadeleri bulur. Ahsare değişikliği önerir. Komut model çağırmadan `--variants` ile aynı biçimde en fazla 24 öneri grubu üretir. Her grup özgün dosya için bir seçenektir. Birini uyguladıktan sonra özet değerini ve önerileri yenileyin. Araç dosyanın diğer bölümlerindeki tanımları okuyabilir. Yalnızca seçilen aralığı düzenleyebilir.
+
+| Rule / Kural | Review before applying | Uygulamadan önce kontrol |
+|---|---|---|
+| `forward` | Pass a matching optional keyword to a local function. Check name binding and intended defaults. | Aynı adlı isteğe bağlı argümanı iletir. Bağlanan işlevi ve varsayılan değerleri doğrulayın. |
+| `signed` | Consider a leading minus before decimal checks followed by integer conversion. Verify negative indices are allowed. | Tam sayıya dönüşüm öncesinde eksi işaretine izin verir. Negatif indislerin geçerli olduğunu doğrulayın. |
+| `prefix` | Remove complete repeated delimiters before splitting. Check empty separators and variable scope. | Ayırmadan önce yalnızca tam ayraçları kaldırır. Boş ayracı ve değişken kapsamını kontrol edin. |
+| `membership` | Try tuple membership for unhashable inputs. Lookup becomes linear. Check duplicate and ordering behavior. | Karma değeri üretilemeyen girdiler için demet içinde arama önerir. Arama doğrusal olur. Sıra ve yinelenen elemanları denetleyin. |

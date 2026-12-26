@@ -15,6 +15,12 @@ Run `node demo.mjs en` in the [preview kit](https://github.com/ocop0909/ahsare/r
 
 [Ön sürüm paketinde](https://github.com/ocop0909/ahsare/releases/tag/edits-preview-1) `node demo.mjs tr` çalıştırın. Altı ayrı işlemi tek onaylı toplu değişiklikle karşılaştırın ve yasaklı işlemi sınayın. Node.js 20+ ile çevrimdışı çalışır.
 
+[Six open reports across four projects](bench/transfer/README.md#english) · [Dört projeden altı açık hata](bench/transfer/README.md#türkçe) · [Tool / Araç](docs/GUARDED_EDITS.md)
+
+In six assisted Python repairs, guarded Ahsare edits passed **1/6** with **7,333 model tokens**. The earlier compact procedure passed 0/6 with 9,166 tokens and full functions passed 0/6 with 10,642. Guarded edits used 20.0% fewer model tokens than compact and 31.1% fewer than full functions, counting failed calls. We supplied the target function. The sample is too small to estimate general savings. In a separate retest, rules written after seeing these tasks passed 4/6 without model calls.
+
+Altı Python hatasında denetimli Ahsare düzenlemeleri **7.333 model tokenıyla 1/6** başarı sağladı. Eski kısa yöntem 9.166 tokenla 0/6, tam işlevler 10.642 tokenla 0/6 yaptı. Başarısız çağrılar dahil denetimli yöntem kısa yönteme göre %20,0, tam işlevlere göre %31,1 daha az model tokenı kullandı. Hedef işlevi önceden verdik. Örneklem genel tasarrufu tahmin etmek için küçük. Bu görevleri gördükten sonra yazdığımız kurallar ayrı bir tekrarda model çağırmadan 4/6 yaptı.
+
 [Four open Humanize reports](bench/live/README.md) · [Dört açık Humanize hatası](bench/live/README_TR.md)
 
 Qwen2.5-Coder-7B passed 1/4 tasks with full functions and 0/4 with Ahsare’s compact view. The compact arm used 11,703 model tokens versus 15,014 including retries. The lower count came with fewer successful repairs. Separately, Ahsare’s updated `edit --pack` applied four Codex-written fixes. With new regression tests, 913 tests passed and two were skipped.

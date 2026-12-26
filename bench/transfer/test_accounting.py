@@ -1,13 +1,45 @@
 """Negative and positive checks of the offline trial ledger."""
 
+import json
 import unittest
 
-from report import records, summarize
+from report import DATA, records, summarize
 
 
 class Accounting(unittest.TestCase):
     def setUp(self):
         self.rows = records()
+
+    def test_keep_exploration_separate(self):
+        cases = {r["id"]: r for r in self.rows if r["arm"] == "guarded"}
+        followup = [
+            json.loads(line)
+            for line in (DATA / "patterns.jsonl").read_text().splitlines()
+        ]
+        self.assertEqual(sorted(r["id"] for r in followup), sorted(cases))
+        for row in followup:
+            ref = cases[row["id"]]
+            self.assertEqual(row["base"], ref["base"])
+            self.assertEqual(row["original"], ref["original"])
+            self.assertNotIn("calls", row)
+            attempts = row["attempts"]
+            self.assertLessEqual(len(attempts), 24)
+            seen = {ref["original"]}
+            for i, t in enumerate(attempts):
+                self.assertNotIn(t["candidate"], seen)
+                seen.add(t["candidate"])
+                self.assertTrue(t["payload"])
+                if t["public"]["code"] == 0:
+                    self.assertEqual(i, len(attempts) - 1)
+            selected = bool(attempts and attempts[-1]["public"]["code"] == 0)
+            self.assertEqual(selected, "extra" in row)
+            self.assertEqual(selected, "suite" in row)
+            self.assertEqual(
+                row["passed"],
+                selected
+                and row["extra"]["code"] == 0
+                and row["suite"] == ref["control"]["suite"],
+            )
 
     def test_require_exact_pairs(self):
         for rows in [self.rows[:-1], self.rows + [self.rows[1]]]:
