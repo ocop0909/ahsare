@@ -598,7 +598,7 @@ pub(crate) enum Op {
     },
     /// `dst = (t0, t1, ..) in a`, the tuple's `n` items in the temporaries at `base`: a map
     /// whose items are whole numbers is asked for the key the tuple would be, with no tuple
-    /// made (docs/DESIGN_V176.md); anything else makes the tuple and asks `a` as `Meth` does.
+    /// made (docs/DESIGN_V177.md); anything else makes the tuple and asks `a` as `Meth` does.
     InTuple {
         dst: u32,
         a: Src,

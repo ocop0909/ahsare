@@ -1734,7 +1734,7 @@ fn resolve_shows(program: &mut Program, value_dispatchers: &HashSet<String>) {
 /// `s.add(v)` on a name whose kind the program does not settle (a parameter, say) is a call
 /// of the prelude's `__py_set_add(s, v)`: a whole function call, with `s` lent to it and
 /// given back, for one map write. The call as a statement on its own becomes the function's
-/// body where it stands (docs/DESIGN_V176.md):
+/// body where it stands (docs/DESIGN_V177.md):
 ///
 /// ```text
 /// if __py_what(s) != "set":
@@ -1859,7 +1859,10 @@ fn set_adds(program: &mut Program) {
     // program's helper keeps a set as a list of distinct values).
     let python_helper = program.functions.iter().any(|f| {
         f.name == "__py_set_add"
-            && matches!(f.body.as_slice(), [Stmt::If { .. }, Stmt::IndexAssign { .. }])
+            && matches!(
+                f.body.as_slice(),
+                [Stmt::If { .. }, Stmt::IndexAssign { .. }]
+            )
     });
     if !python_helper {
         return;
