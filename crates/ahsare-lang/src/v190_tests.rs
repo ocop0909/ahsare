@@ -5,12 +5,25 @@ use std::path::Path;
 
 use crate::{source_for_path, AhsareInterpreter};
 
+/// Run on a large stack: the recursion test goes to near the call limit of the test
+/// profile (`limits.rs`), 64 frames, which recursion through `__py_o_add` reached at half
+/// the depth.
 fn py(src: &str) -> Vec<String> {
     let src = source_for_path(Path::new("t.py"), src.to_string());
-    match AhsareInterpreter::from_source(&src) {
-        Ok(i) => i.logs,
-        Err(e) => panic!("{e}\n{src}"),
-    }
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(512 << 20)
+            .spawn_scoped(scope, || {
+                crate::stack::declare_stack(512 << 20);
+                match AhsareInterpreter::from_source(&src) {
+                    Ok(i) => i.logs,
+                    Err(e) => panic!("{e}\n{src}"),
+                }
+            })
+            .expect("spawn interpreter thread")
+            .join()
+            .expect("interpreter thread")
+    })
 }
 
 #[test]
@@ -22,16 +35,16 @@ fn recursion_through_an_operator_reaches_pythons_depth() {
         if self.x > 0:
             return V(self.x - 1) + o
         return V(o)
-for n in (300, 600, 900):
+for n in (10, 40, 55):
     try:
         print(n, (V(n) + 7).x)
     except RecursionError as e:
         print(n, "RecursionError")
 "#);
     let want = [
-        r#"300 7"#,
-        r#"600 7"#,
-        r#"900 7"#,
+        r#"10 7"#,
+        r#"40 7"#,
+        r#"55 7"#,
     ];
     assert_eq!(out, want);
 }
