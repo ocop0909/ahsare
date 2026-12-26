@@ -47,7 +47,8 @@ const PROGRAMS: &[&str] = &[
 #[test]
 fn counted_whiles_in_the_interpreter_print_what_one_core_prints() {
     let (got, t) = run(&python(&format!("{WORK}{}", PROGRAMS[0])));
-    assert_eq!(t.1, 3, "three loops taken");
+    // Each in two forms, from 0 and from another count (docs/DESIGN_V197.md).
+    assert_eq!(t.1, 6, "three loops taken");
     assert_eq!(got, single(&python(&format!("{WORK}{}", PROGRAMS[0]))));
     for p in &PROGRAMS[1..] {
         let src = python(&format!("{WORK}{p}"));
