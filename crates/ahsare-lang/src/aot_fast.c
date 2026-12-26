@@ -319,6 +319,50 @@ AHS_INLINE size_t ahs_q_range_len(int64_t s, int64_t e) {
     return (size_t)n;
 }
 
+/* `ahs_list_push_move` with room already there done in place: a comprehension's push
+   (docs/DESIGN_V199.md). */
+AHS_INLINE void ahs_q_push_move(AV list, AV x) {
+    AList *l = list.u.l;
+    if (AHS_LIKELY(l->len < l->cap && l->len < AHS_MAX_BUILT)) {
+        l->items[l->len++] = x;
+        return;
+    }
+    ahs_list_push_move(list, x);
+}
+
+/* Script lists that only ever hold True and False, held as bytes (docs/DESIGN_V199.md):
+   the position `i` names, checked as a list's index is. */
+AHS_INLINE size_t ahs_pk_at(int64_t i, size_t n, int write) {
+    if (AHS_LIKELY((uint64_t)i < (uint64_t)n)) return (size_t)i;
+    return ahs_resolve_index(ahs_int(i), n, write && ahs_py_order ? "List assignment" : "List");
+}
+AHS_FN size_t ahs_pk_at_v(AV i, size_t n, int write) {
+    if (i.tag == AT_INT) return ahs_pk_at(i.u.i, n, write);
+    return ahs_resolve_index(i, n, write && ahs_py_order ? "List assignment" : "List");
+}
+AHS_FN void ahs_pk_fill(uint8_t **p, size_t *len, size_t n, int v) {
+    uint8_t *q = (uint8_t *)ahs_alloc(n ? n : 1);
+    memset(q, v, n);
+    free(*p);
+    *p = q;
+    *len = n;
+}
+/* `[b] * n` with a whole-number count, as `ahs_repeat_list` counts. */
+AHS_FN size_t ahs_pk_count(int64_t n) {
+    size_t count = n < 0 ? 0 : (size_t)n;
+    ahs_check_product(1, count, "*");
+    return count;
+}
+/* The list the program would have made, as bytes. */
+AHS_FN void ahs_pk_from(uint8_t **p, size_t *len, AV list) {
+    size_t k, n = list.u.l->len;
+    uint8_t *q = (uint8_t *)ahs_alloc(n ? n : 1);
+    for (k = 0; k < n; k++) q[k] = (uint8_t)ahs_truth(list.u.l->items[k]);
+    free(*p);
+    *p = q;
+    *len = n;
+}
+
 /* Room for `n` elements in a list just made by `ahs_list_new`. */
 AHS_INLINE void ahs_q_list_reserve(AV list, size_t n) {
     AList *l = list.u.l;
