@@ -1,86 +1,58 @@
-//! Tests for docs/DESIGN_V191.md: an operator on objects inside machine code calls the
-//! method itself, with what the instruction list gives.
+//! Tests for docs/DESIGN_V191.md: two calls side by side in built programs read trees of any
+//! depth, and a function of plain numbers in a program of Ahsare's own rules goes side by
+//! side too where the machine has more than one core.
 
-use std::path::Path;
+use crate::aot_dyn_tests::{assert_same_run_env, native_toolchain_ready};
 
-use crate::{source_for_path, AhsareInterpreter};
+fn python(src: &str) -> String {
+    format!("{src}{}\n", crate::lexer::PYTHON_RULES_LINE)
+}
 
-/// Run on a large stack: the recursion test goes to near the call limit of the test
-/// profile (`limits.rs`), 64 frames, which recursion through `__py_o_add` reached at half
-/// the depth.
-fn py(src: &str) -> Vec<String> {
-    let src = source_for_path(Path::new("t.py"), src.to_string());
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .stack_size(512 << 20)
-            .spawn_scoped(scope, || {
-                crate::stack::declare_stack(512 << 20);
-                match AhsareInterpreter::from_source(&src) {
-                    Ok(i) => i.logs,
-                    Err(e) => panic!("{e}\n{src}"),
-                }
-            })
-            .expect("spawn interpreter thread")
-            .join()
-            .expect("interpreter thread")
-    })
+fn dynamic_c(src: &str) -> String {
+    let tokens = crate::lexer::lex(src).unwrap();
+    let program = crate::parser::parse(&tokens).unwrap();
+    crate::checker::check_program(&program).unwrap();
+    crate::aot_dyn::emit_dynamic_c99(&program, "t.ahs").unwrap()
+}
+
+const EAGER: &[(&str, &str)] = &[("AHSARE_PAR_EAGER", "1"), ("AHSARE_THREADS", "4")];
+
+const TREE: &str = "class Node:\n    def __init__(self, v, left, right):\n        self.v = v\n        self.left = left\n        self.right = right\n        self.tag = \"n\" + str(v % 5)\ndef build(lo, hi):\n    if lo >= hi:\n        return None\n    m = (lo + hi) // 2\n    return Node(m, build(lo, m), build(m + 1, hi))\ndef weight(n):\n    if n is None:\n        return 0\n    return n.v % 7 + len(n.tag) + weight(n.left) + weight(n.right)\ndef nested(xs):\n    if len(xs) < 2:\n        return sum(len(x) for x in xs)\n    h = len(xs) // 2\n    return nested(xs[:h]) + nested(xs[h:])\n";
+
+const PROGRAMS: &[&str] = &[
+    // A tree twelve levels deep with texts in it, lists of lists of texts.
+    "t = build(0, 4000)\nprint(weight(t), weight(t.left))\nrows = [[str(i), [str(i * 2), \"x\" * (i % 4)]] for i in range(500)]\nprint(nested(rows))\n",
+];
+
+#[test]
+fn trees_of_any_depth_are_read_by_threads() {
+    let c = dynamic_c(&python(&format!("{TREE}{}", PROGRAMS[0])));
+    assert!(c.contains("ahs_par_ready_all("), "whole trees checked");
 }
 
 #[test]
-fn recursion_through_an_operator_reaches_pythons_depth() {
-    let out = py(r#"class V:
-    def __init__(self, x):
-        self.x = x
-    def __add__(self, o):
-        if self.x > 0:
-            return V(self.x - 1) + o
-        return V(o)
-for n in (10, 40, 55):
-    try:
-        print(n, (V(n) + 7).x)
-    except RecursionError as e:
-        print(n, "RecursionError")
-"#);
-    let want = [
-        r#"10 7"#,
-        r#"40 7"#,
-        r#"55 7"#,
-    ];
-    assert_eq!(out, want);
+fn deep_trees_side_by_side_print_what_one_core_prints() {
+    if !native_toolchain_ready() {
+        return;
+    }
+    for p in PROGRAMS {
+        let src = python(&format!("{TREE}{p}"));
+        assert_same_run_env(&src, EAGER);
+        assert_same_run_env(&src, &[("AHSARE_THREADS", "1")]);
+    }
 }
 
 #[test]
-fn operators_on_objects_in_hot_loops() {
-    let out = py(r#"count = 0
-class V:
-    def __init__(self, x):
-        self.x = x
-    def __add__(self, o):
-        global count
-        count += 1
-        return V(self.x + (o.x if isinstance(o, V) else o))
-    def __mul__(self, k):
-        if k == 0:
-            raise ValueError("zero")
-        return V(self.x * k)
-    def __lt__(self, o):
-        return self.x < o.x
-def run(n):
-    acc = V(0)
-    bad = 0
-    for i in range(n):
-        acc = acc + V(i) * 2
-        try:
-            acc = acc + acc * (i % 3)
-        except ValueError:
-            bad += 1
-        if acc < V(-1):
-            bad += 100
-    return acc.x, bad
-print(run(2000), count)
-"#);
-    let want = [
-        r#"(2978804746810291816544390379120451469841654667542066890551669891272701262668273916489496797521081595932220062894310647578800929995190838239091872568586668985370519167154647411504489163310415403600601730412367280009310370236186776488627948247881960863315333502363500459108236363728919128671438604828107818784385804802891903285885574174476038070397669974817680981194575369495226432270442756526729009744017487335132531615756687990509427103316048784570651332089900183333321618547052209082587398041597837477333376830014270856, 667) 3333"#,
-    ];
-    assert_eq!(out, want);
+fn numbers_of_ahsare_programs_go_side_by_side_on_several_cores() {
+    let ahs = "fn fib(n):\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\nprint(fib(20))\n";
+    let cores = match std::env::var("AHSARE_THREADS").ok().and_then(|t| t.parse::<usize>().ok()) {
+        Some(n) if n > 0 => n,
+        _ => std::thread::available_parallelism().map_or(1, |n| n.get()),
+    };
+    let want = usize::from(cores > 1);
+    assert_eq!(dynamic_c(ahs).matches("ahs_fork_two(ahs_pw_").count(), want, "{ahs}");
+    if native_toolchain_ready() {
+        assert_same_run_env(ahs, EAGER);
+        assert_same_run_env(ahs, &[("AHSARE_THREADS", "1")]);
+    }
 }

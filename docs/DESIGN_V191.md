@@ -1,57 +1,30 @@
-# DESIGN V191: an operator on objects inside machine code calls the method itself
+# Ahsare 0.4: deep trees, macOS and number functions for recursive calls side by side
 
-## What was slow
+> **Türkçe özet:** Derlenen programlarda kendini iki yarı için çağıran işlevlerin çağrıları (docs/DESIGN_V184.md) üç sınırını kaybetti.
+> - **Yapılan.** İş parçacıkları artık her derinlikteki liste ve kayıt ağaçlarını okuyabiliyor (en çok birkaç milyon değer); eskiden yalnızca üç kat derinliğe kadar okuyabildikleri için büyük bir ağacın üst katları tek çekirdekte kalıyordu. Özellik macOS'ta da açık: oradaki iş parçacıklarının her biri kendi değerlerini tutuyor, programın kendi iş parçacığı da çağrılar sürerken kendi kopyasını kullanıp sonra geri alıyor. Ahsare'nin kendi kurallarıyla yazılmış, yalnızca sayıyla çalışan işlevler (fib gibi) de birden çok çekirdekli makinede bölünüyor; tek çekirdekli makinede eskisi gibi en hızlı tek çekirdek yolunda kalıyor.
+> - **Ölçülen.** 4 çekirdekte, derlenmiş: 300.000 düğümlü bir ağacın toplamı (`bench/parallel/deep_tree.py`) 96–118 ms'den 58–64 ms'ye (Python 892 ms); Ahsare'de fib(35) 75–83 ms'den 29–35 ms'ye.
+> - **Sınır.** Tek iş parçacığına sınırlanan bir çalıştırmada (`AHSARE_THREADS=1`) Ahsare'nin sayı işlevleri artık yaklaşık %15 daha yavaş (79'dan 91 ms'ye), çünkü programın sayı yolu değil genel çalışma zamanı kullanılıyor; program o makinede derlenirken tek çekirdek görülürse sayı yolu korunuyor. macOS'taki ölçüm GitHub'daki macOS denetimleriyle sınırlı.
 
-Machine code (`vmjit_cg.rs`) took `Op::OCall` (`a + b`, `a * k`, DESIGN_V174) only for two
-numbers. With an object on the left it handed the instruction to the instruction list
-(`ahs_step`): a new run of `vm_run_from` for the one instruction, which then pushed the
-method's frame and entered its machine code. In `Body.step` of
-`bench/pyspeed/vec_ops.py` (`self.p = self.p + self.v * dt`) that happened twice a call.
+Not released yet: in `main` after 0.4.0-alpha.13.
 
-## What changed
+## Deep trees
 
-`OCall` whose operands are not two numbers now calls `vmjit::ahs_ocall`, which does what
-`call_op!` in `vm.rs` does without starting an instruction-list run:
+`ahs_par_ready_all(v)` (aot_runtime.c) walks `v` with a stack of its own: numbers, booleans, texts (counted now, as `ahs_par_ready` does), and lists and records of them to any depth, at most 4,194,304 values; a map or any other value says no. Two calls side by side check their captured values with it (`ParSite::whole`), where comprehensions and loops keep `ahs_par_ready_deep(v, 3)`. Each call side by side walks what it hands over; there are few of them (one per idle thread and level), and the walk costs a fraction of the work it hands over.
 
-- it picks the function as DESIGN_V188 does (`AhsareInterpreter::ocall_target`: the
-  class's own `__py_c_<class>___<op>__`, else the operator's function);
-- it checks what `call_op!` checks (no trace, call depth, nesting, room for the frame) and
-  otherwise hands the instruction over as before, so errors keep their words;
-- when the function has machine code for calls (`call0`), it calls it as machine code calls
-  a function (`vmjit_cg::call_with`): same context, `ENTRY_CALLED`, depth plus one; a plain
-  return comes back in `Ctx::ret_tag`/`ret_val`, an object through `Ctx::flow`
-  (DESIGN_V189), anything else goes on in the function's instruction list from where its
-  machine code stopped, as `ahs_call_exit` does;
-- an error is handled as `ahs_call_exit` handles one: a `try` of the calling body, or the
-  error noted for the caller's line.
+## macOS
 
-No borrow of the interpreter or of the frame is held across the call to machine code, which
-uses both through the context.
+`AHS_FORK_OK` is now `AHS_PAR_OK`. Under `AHS_TLS_SLOW`, each thread kept for calls side by side sets `ahs_hot_mine` to values of its own when it starts; the thread that starts calls side by side (the fork that takes `ahs_fork_active` from 0) copies the program's values (`ahs_hot_main`) to a copy of its own before `ahs_par_on`, and when it ends them (it ends last, since every call it handed over ends first) takes back the root stack, as `ahs_par_spread` does for a comprehension.
 
-After the call machine code treats the frame as after any call: the answer's place is
-unknown, the arguments' places are empty and every script name may have changed.
+## Number functions in Ahsare programs
 
-The operator now also counts one call where Python counts one: before DESIGN_V188 each
-operator on objects went through `__py_o_<op>` as well, so recursion through an operator
-reached the call limit at half Python's depth.
+`par::aot_rewrite` now leaves a function of plain numbers in a program of Ahsare's own rules as written only when the machine that builds it has one core (`available_parallelism`, or `AHSARE_THREADS`): the typed backend is about 15% faster on one core, the calls side by side about 2.5 times as fast on four.
 
-## Numbers
+## Measurements
 
-`bench/pyspeed/vec_ops.py`, fastest of 11 runs, wall ms: 41.8 → 37.3 (496M → 409M instructions by callgrind with `AHSARE_JIT_BG=0`).
-Python 3: 39.9 ms, so the program is now quicker than Python. Since DESIGN_V188 it went
-76 → 37.3 ms.
+4-core cloud machine, four runs each, ms, built: `bench/parallel/deep_tree.py` 96 to 118 (previous main) against 58 to 64, one thread 93 to 119; fib(35) in Ahsare 75 to 83 (typed) against 29 to 35, one thread 86 to 94; Python 892 for the tree.
 
-## Checked
+## Checks
 
-- 300 random programs of operators on objects in hot loops whose methods return objects,
-  numbers, lists and texts, change a script name, raise, divide by zero or recurse through
-  the operator, under `try`: output the same as Python in the interpreter, with machine
-  code from the first pass and with the default thresholds. The 600 random class programs
-  of DESIGN_V188: output and errors the same as main in all three.
-- 300 realistic and 200 hard programs of the stability generators: machine code in three
-  modes gives what the interpreter gives.
-- The full bench survey, 422 programs with `bench/parallel`: same output; only
-  `vec_ops.py` moved beyond noise (`parallel/divide.py` moves by up to 2% in instructions
-  between two runs of one build, from its threads; on one thread both builds count the
-  same).
-- `cargo test -p ahsare-lang`: all pass (new v190_tests.rs).
+- `v191_tests.rs`: whole trees checked; a tree twelve levels deep with texts in it and lists of lists of texts print what the interpreter prints, forced onto four threads and on one; fib in an Ahsare program goes side by side where there is more than one core and prints the same.
+- 120 random Ahsare programs of recursive number functions (some failing on some inputs), and 270 random Python programs of trees, sorts and counts: built against the interpreter, forced onto four threads, the same; the same again with the runtime compiled as on macOS (`AHS_TLS_SLOW`).
+- ThreadSanitizer on the tree program forced onto four threads, as on Linux and as on macOS: only the plain read of a reference count beside another thread's atomic change, the pattern comprehensions on threads show too.
