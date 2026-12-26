@@ -20,6 +20,7 @@ mod error;
 mod eval;
 mod fault;
 mod formatter;
+mod habit_anyall;
 mod habit_calls;
 mod habit_dict;
 mod habit_lift;
@@ -316,6 +317,8 @@ mod v188_tests;
 mod v189_tests;
 #[cfg(test)]
 mod v190_tests;
+#[cfg(test)]
+mod v193_tests;
 #[cfg(test)]
 mod v69_tests;
 #[cfg(test)]
