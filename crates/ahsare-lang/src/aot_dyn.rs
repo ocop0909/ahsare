@@ -72,6 +72,8 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     ("matmul", &[2]),
     ("type", &[1]),
     (crate::par::PAR_INTS, &[2]),
+    (crate::par::PAR_FORK_TRY, &[1]),
+    (crate::par::PAR_FORK, &[2]),
     ("file_read", &[1]),
     ("file_write", &[2]),
     (stdlib::UNPACK_FN, &[2]),
@@ -304,6 +306,8 @@ struct Emitter<'p> {
     par_fns: String,
     /// Parallel comprehensions emitted so far in this pass.
     par_sites: usize,
+    /// The flags of the places of two calls side by side declared in this pass.
+    fork_flags: std::collections::HashSet<String>,
     /// Loops whose calls are worked out ahead, innermost last.
     par_loops: Vec<ParLoop>,
 }
@@ -775,6 +779,7 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         par_calls,
         par_fns: String::new(),
         par_sites: 0,
+        fork_flags: std::collections::HashSet::new(),
         par_loops: Vec::new(),
     };
     em.validate_program()?;
@@ -1020,6 +1025,7 @@ impl<'p> Emitter<'p> {
         self.field_caches = 0;
         self.par_fns.clear();
         self.par_sites = 0;
+        self.fork_flags.clear();
         self.par_loops.clear();
         self.var_keys.clear();
         self.decl_seq = 0;
@@ -2948,6 +2954,30 @@ impl<'p> Emitter<'p> {
     /// Emits `expr`; returns its value and how it is held. The C expression stays valid until
     /// the current temporary block closes.
     fn emit_tv(&mut self, expr: &Expr) -> Result<TV, LangError> {
+        // What two calls side by side gave (`[worked, first, second]`, docs/DESIGN_V184.md),
+        // read as the calls give it: a number stays a number.
+        if let Expr::Index { target, index, .. } = expr {
+            if let (Expr::Var(v, _), Expr::IntLit(i @ 0..=2, _)) = (&**target, &**index) {
+                if let Some(n) = v.strip_prefix("__par_fk_") {
+                    let rep = if *i == 0 {
+                        Rep::Bool
+                    } else {
+                        self.result_rep(&format!("__par_fork_{n}"))
+                    };
+                    if rep.is_scalar() {
+                        let list = self.emit_tv(target)?;
+                        let item = TV::dynamic(format!("({}).u.l->items[{i}]", list.av()));
+                        return Ok(TV::new(self.coerce(&item, rep), rep));
+                    }
+                    // Not known yet in this pass: known later, as a call's result is.
+                    if rep == Rep::Bottom {
+                        let list = self.emit_tv(target)?;
+                        let t = self.owned(&format!("ahs_q_retain(({}).u.l->items[{i}])", list.av()));
+                        return Ok(TV::new(t, Rep::Bottom));
+                    }
+                }
+            }
+        }
         match expr {
             Expr::IntLit(n, _) => Ok(TV::new(
                 if *n == i64::MIN {
@@ -3622,6 +3652,13 @@ impl<'p> Emitter<'p> {
             }
             return self.emit_user_call(name, args);
         }
+        // Two calls of a function that calls itself, side by side (docs/DESIGN_V184.md).
+        if name == crate::par::PAR_FORK_TRY {
+            return Ok(self.emit_fork_try(args));
+        }
+        if name == crate::par::PAR_FORK {
+            return self.emit_fork(args);
+        }
         let tvs = {
             let mut tvs = Vec::with_capacity(args.len());
             for a in args {
@@ -4160,6 +4197,78 @@ impl<'p> Emitter<'p> {
     /// The context type and worker of a parallel site, and the context filled in here: its
     /// id, the context variable and the C condition under which threads may read what it
     /// holds.
+    /// The flags of the levels where the two calls of `__par_fork_N` proved short, one
+    /// array per place, kept for the whole run.
+    fn fork_small(&mut self, args: &[Expr]) -> String {
+        let n = match args.first() {
+            Some(Expr::StrLit(f, _)) => f.trim_start_matches("__par_fork_").to_string(),
+            _ => "x".to_string(),
+        };
+        let name = format!("ahs_fks_{n}");
+        if self.fork_flags.insert(name.clone()) {
+            let _ = writeln!(self.par_fns, "static unsigned char {name}[32];");
+        }
+        name
+    }
+
+    /// `__par_fork_try("__par_fork_N")`: whether the two calls may go side by side here.
+    fn emit_fork_try(&mut self, args: &[Expr]) -> TV {
+        let small = self.fork_small(args);
+        self.scalar(Rep::Bool, &format!("ahs_fork_try({small})"))
+    }
+
+    /// `__par_fork("__par_fork_N", [captured..])`: `[true, first, second]`, or `[false]` when
+    /// the calls could not go side by side or one failed; the statement then runs as written.
+    fn emit_fork(&mut self, args: &[Expr]) -> Result<TV, LangError> {
+        let (Some(Expr::StrLit(f, _)), Some(Expr::ListLit(caps, _))) = (args.first(), args.get(1))
+        else {
+            return Err(self.unsupported("a call made side by side"));
+        };
+        let small = self.fork_small(args);
+        let out = self.owned("ahs_list_new(3)");
+        // What the function reads besides its parameters: names of the script, read as a
+        // comprehension's functions read them.
+        let mut dyn_reads = Vec::new();
+        let mut fits = self.user_fns.contains(f.as_str());
+        match self.par_reads.get(f).cloned() {
+            Some(reads) => {
+                for read in &reads {
+                    match self.globals.get(read) {
+                        Some(c) => {
+                            let plain =
+                                !self.untyped_globals.contains(read) && self.reps.global(read).is_scalar();
+                            if !plain && !dyn_reads.contains(c) {
+                                dyn_reads.push(c.clone());
+                            }
+                        }
+                        None => fits = false,
+                    }
+                }
+            }
+            None => fits = false,
+        }
+        if !fits {
+            self.line(&format!("ahs_list_push_move({out}, ahs_bool(false));"));
+            return Ok(TV::dynamic(out));
+        }
+        let site = ParSite {
+            item: f,
+            cond: None,
+            caps,
+            dyn_reads,
+            deep: true,
+            indexed: false,
+        };
+        let (id, px, guard) = self.emit_par_context(&site, ParElems::Range("0"))?;
+        let two = self.fresh("fk");
+        self.line(&format!("AV {two}[2];"));
+        self.line(&format!(
+            "if (({guard}) && ahs_fork_two(ahs_pw_{id}, &{px}, {two}, {small})) {{ ahs_list_push_move({out}, ahs_bool(true)); ahs_list_push_move({out}, {two}[0]); ahs_list_push_move({out}, {two}[1]); }}"
+        ));
+        self.line(&format!("else ahs_list_push_move({out}, ahs_bool(false));"));
+        Ok(TV::dynamic(out))
+    }
+
     fn emit_par_context(
         &mut self,
         site: &ParSite<'_>,
@@ -4509,6 +4618,14 @@ fn functions_under_try(program: &Program, models: &HashMap<&str, &ModelDecl>) ->
     }
     let mut top = Vec::new();
     walk(&program.top_stmts, false, &user, &mut top, &mut seeds);
+    // Two calls side by side run under a handler of their own (docs/DESIGN_V184.md).
+    seeds.extend(
+        program
+            .functions
+            .iter()
+            .filter(|f| f.name.starts_with("__par_fork_"))
+            .map(|f| f.name.clone()),
+    );
     // A default of a model runs wherever the model is built.
     for m in models.values() {
         for f in &m.fields {
