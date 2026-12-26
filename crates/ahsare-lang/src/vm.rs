@@ -585,6 +585,15 @@ pub(crate) enum Op {
         a: Src,
         x: u32,
     },
+    /// `dst = (t0, t1, ..) in a`, the tuple's `n` items in the temporaries at `base`: a map
+    /// whose items are whole numbers is asked for the key the tuple would be, with no tuple
+    /// made (docs/DESIGN_V176.md); anything else makes the tuple and asks `a` as `Meth` does.
+    InTuple {
+        dst: u32,
+        a: Src,
+        base: u32,
+        n: u8,
+    },
     /// Starts `[item for var in source if cond]`: the temporaries at `base` hold the
     /// source's items (or, with `range`, the range's two ends) and become what the
     /// comprehension walks (`base`, `base + 1`), the list it builds (`base + 2`) and the room
@@ -2374,6 +2383,27 @@ impl<'c> Builder<'c> {
             {
                 self.comp(c, n1, dst, false, 0);
             }
+            Ex::Method(m)
+                if self.map.is_none()
+                    && &*m.method == "contains"
+                    && matches!(&m.args[..], [Ex::Tuple(items)] if (2..=4).contains(&items.len())) =>
+            {
+                let [Ex::Tuple(items)] = &m.args[..] else {
+                    return;
+                };
+                let a = self.first(&m.target, n1, items.iter().all(trivial));
+                let base = self.top;
+                for item in items.iter() {
+                    let t = self.alloc();
+                    self.into(item, n1, t);
+                }
+                self.emit(Op::InTuple {
+                    dst,
+                    a,
+                    base,
+                    n: items.len() as u8,
+                });
+            }
             Ex::Method(m) if self.map.is_none() && m.args.len() <= 4 => {
                 // The target first, then the arguments, as `eval.rs` works them out; each
                 // is read where it is when nothing worked out after it can change it.
@@ -3461,6 +3491,23 @@ fn meth_call(
                     }
                     Value::Int(n) => {
                         return Some(Ok(Value::Bool(map.find_int(*n).is_some())));
+                    }
+                    // `(r, c) in seen`: the key written out where the tuple is, with no text
+                    // made when its items are whole numbers.
+                    Value::List(t)
+                        if matches!(t.items(), Items::Int(_)) && !t.shape().is_bytes() =>
+                    {
+                        if let Items::Int(ns) = t.items() {
+                            return Some(Ok(Value::Bool(crate::map_keys::with_int_tuple_key(
+                                ns.iter().copied(),
+                                |k| map.contains_key(k),
+                            ))));
+                        }
+                    }
+                    Value::List(_) => {
+                        return Some(
+                            crate::map_keys::key_of(x).map(|k| Value::Bool(map.contains_key(&k))),
+                        );
                     }
                     _ => {}
                 }
@@ -4709,6 +4756,45 @@ impl AhsareInterpreter {
             }
         }
         eval_method_call(&vals[0], &m.name, &vals[1..])
+    }
+
+    /// [`Op::InTuple`]: whether the tuple of the `n` items at `base` is in what `a` holds.
+    #[inline(never)]
+    fn vm_in_tuple(
+        &mut self,
+        slots: &mut [Value],
+        consts: &[Value],
+        a: Src,
+        base: u32,
+        n: u8,
+    ) -> Result<Value, LangError> {
+        let (lo, hi) = (base as usize, base as usize + n as usize);
+        let target = match a.kind() {
+            GLOBAL => self.var_ref(VarRef::Global(a.at() as u32), slots),
+            _ => peek(&self.script, slots, consts, a),
+        };
+        let Some(target) = target else {
+            return Err(self.unknown(VarRef::Global(a.at() as u32)));
+        };
+        if let Value::Map(map) = target {
+            let ints = slots[lo..hi].iter().all(|v| matches!(v, Value::Int(_)));
+            if ints {
+                let found = crate::map_keys::with_int_tuple_key(
+                    slots[lo..hi].iter().map(|v| match v {
+                        Value::Int(i) => *i,
+                        _ => 0,
+                    }),
+                    |key| map.contains_key(key),
+                );
+                for slot in &mut slots[lo..hi] {
+                    std::mem::forget(std::mem::replace(slot, Value::Unit));
+                }
+                return Ok(Value::Bool(found));
+            }
+        }
+        let target = target.clone();
+        let tuple = list_new(slots, lo, n as usize, true);
+        eval_method_call(&target, "contains", std::slice::from_ref(&tuple))
     }
 
     /// [`Self::vm_run`] from the instruction `start` on. With `STEP` the run ends as soon
@@ -6249,6 +6335,10 @@ impl AhsareInterpreter {
                     }
                     Op::Meth { dst, a, x } => {
                         let val = tri!(self.vm_meth(vc, pc, slots, consts, a, x));
+                        put(&mut slots[dst as usize], val);
+                    }
+                    Op::InTuple { dst, a, base, n } => {
+                        let val = tri!(self.vm_in_tuple(slots, consts, a, base, n));
                         put(&mut slots[dst as usize], val);
                     }
                     Op::TreeSt { x } => {
