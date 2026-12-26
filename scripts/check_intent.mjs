@@ -4,7 +4,7 @@ import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {languageChecks} from './intent/check_language.mjs';
 import {control} from './intent/check_suite.mjs';
-import {projectChecks,memoryChecks,cooperation,questions,diagnostics} from './intent/check_project.mjs';
+import {projectChecks,groupChecks,dependentChecks,memoryChecks,cooperation,questions,diagnostics} from './intent/check_project.mjs';
 
 const [command,out]=process.argv.slice(2);
 if(command==='compare') {
@@ -25,7 +25,7 @@ if(command==='compare') {
   process.env.AHSARE_UNDO_DIR=join(dir,'undo');
   try {
     const report={};
-    for(const fn of [languageChecks,control,questions,projectChecks,memoryChecks,cooperation,diagnostics]) {
+    for(const fn of [languageChecks,control,questions,projectChecks,groupChecks,dependentChecks,memoryChecks,cooperation,diagnostics]) {
       const result=fn(cli,dir);
       report[fn.name]=result;
       console.log(fn.name,JSON.stringify(result.metrics??result));

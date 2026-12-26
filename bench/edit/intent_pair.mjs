@@ -46,7 +46,7 @@ async function complete(prompt,grammar) {
 async function run(i,lang,arm) {
   const [id,n,en,tr]=job(i);
   const request={op:'plan',lang,text:lang==='en'?en:tr,task:[i,arm]};
-  const plan=step(request);
+  const plan=step({...request,task:[i,arm,lang]});
   assert.equal(plan.status,'ready',JSON.stringify(plan));
   const before=id==='SHIP'?'500':'80',expression=id==='SHIP'?'total>=':'n<=';
   const after=original.replace(' '+before+'\n',' '+n+'\n');

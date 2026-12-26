@@ -10,7 +10,7 @@ function spelling(i) {
   return s;
 }
 export function languageChecks(cli,dir) {
-  const cases=[],verify=[];
+  const cases=[],verify=[],boundaries=[];
   function add(lang,text,terms,expected,extra={}) {
     cases.push(['parse',lang,text,[{...rule,terms:[terms],scopes:[],...extra}]]);
     verify.push(result=>{
@@ -32,6 +32,8 @@ export function languageChecks(cli,dir) {
       add(lang,tr?who+' için '+item+' '+n+' yap':'set '+item+' for '+who+' to '+n,item,n,{guard:'vip=true',scopes:[who]});
     }
     for(let n=100;n<110;n++) {
+      for(const [offset,compare] of [(x)=>x>n,(x)=>x>=n,(x)=>x<n,(x)=>x<=n].entries())
+        boundaries.push({index:cases.length+offset,n,compare});
       const lower={operator:'>='};
       add(lang,tr?'eşik '+n+' üzeri':'limit above '+n,term,n+1,lower);
       add(lang,tr?'eşik '+n+' ve üzeri':'limit at least '+n,term,n,lower);
@@ -64,7 +66,12 @@ export function languageChecks(cli,dir) {
       }
     });
   }
-  parse(cli,cases).forEach(([result],i)=>verify[i](result));
+  const responses=parse(cli,cases);
+  responses.forEach(([result],i)=>verify[i](result));
+  for(const {index,n,compare} of boundaries) {
+    const [{operator,value}]=responses[index];
+    for(const x of [n-1,n,n+1]) assert.equal(operator==='>='?x>=value:x<=value,compare(x));
+  }
   const report={pairs:cases.length/2,models:[]};
   const data=name=>readFileSync(join(examples,name+'.txt'),'utf8').trim().split(/\r?\n/).map(x=>x.split('|'));
   const trained=new Set(data('grammar').map(([lang,,phrase])=>lang+phrase));

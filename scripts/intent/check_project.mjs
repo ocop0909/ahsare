@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {project} from '../../bench/intent/fixture.mjs';
 import {service} from './service.mjs';
 import {mcp} from '../intent.mjs';
-import {ahs,inspect,checked,row,langs,meter,issue,messages} from './engine.mjs';
+import {ahs,invoke,inspect,checked,row,langs,meter,issue,messages} from './engine.mjs';
 import {privateStore,snapshotFiles} from './state.mjs';
 
 const read=file=>readFileSync(file,'utf8');
@@ -117,7 +117,17 @@ export function projectChecks(cli,dir) {
   commit(local,local(relative));
   assert.equal(read(cap),cap0.replace('80','77'));
   assert.equal(local(relative).status,'already_applied');
+  assert.equal(local({...relative,lang:'tr',text:'kapasite 3 azalt'}).status,'already_applied');
+  assert.equal(local({...relative,text:'lower capacity by 3'}).status,'already_applied');
+  assert.equal(read(cap),cap0.replace('80','77'));
+  ready(local({...relative,task:'intentional'}));
   assert.equal(local({...base,text:'set capacity to 77'}).status,'unchanged');
+  reset();
+  const discount={...base,text:'reduce delivery for gold members by 20%'};
+  commit(local,local(discount));
+  assert.equal(local({...translate,text:'altın üyeler için teslimat %20 azalt'}).status,'already_applied');
+  assert.equal(read(gate),gate0.replace('500','400'));
+  ready(local({...base,text:'reduce delivery for gold members by 20'}));
   reset();
   const edit=serviceProcess(cli,root,'editor',base);
   const instruction={op:'authorize',ref:edit.ref,revision:edit.revision};
@@ -166,6 +176,52 @@ export function projectChecks(cli,dir) {
     renameSync(moved,cap);reset();
   }
   return {equivalent:eq.length,renamed:20,ties:20,neverRejected:20,neverAllowed:20,oneUse:true};
+}
+
+export function groupChecks(cli,dir) {
+  const root=join(dir,'groups');
+  project(root,0);
+  const gate=join(root,'gates.ahs'),original=read(gate),step=service(cli,root);
+  // Only the fixed, local fixture is executed. Exercise both branches on
+  // both sides of each cutoff, including equality, after a real write.
+  const test=join(dir,'guard.ahs');
+  for(let n=300;n<320;n++) {
+    const lang=n%2?'en':'tr';
+    const text=lang==='en'?'set delivery for gold members to '+n:'altın üyeler için teslimat '+n+' yap';
+    const r=ready(step({op:'plan',lang,text}));
+    assert.equal(r.changes[0].guard,'gold=true');
+    commit(step,r);
+    assert.equal(read(gate),original.replace('500',String(n)));
+    write(test,read(gate)+'\nfn main():\n    for x in ['+[n-1,n,n+1,499,500,501].join(',')+']:\n        assert not gate(false,x), "group"\n        assert gate(true,x)==(x>='+n+'), "boundary"\n    print("ok")\n');
+    assert.equal(invoke(cli,['run','--interp','--all-checks','--no-return-value',test]).trim(),'ok');
+    write(gate,original);
+  }
+  return {writes:20,guardCases:240};
+}
+
+export function dependentChecks(cli,dir) {
+  const root=join(dir,'dependent');
+  project(root,0);
+  const cap=join(root,'caps.ahs'),partner=join(root,'partner.ahs'),terms=join(root,'intent.json');
+  const glossary=JSON.parse(read(terms));
+  glossary.P={unit:'count',terms:{en:['partner'],tr:['ortak']}};
+  write(terms,JSON.stringify(glossary));
+  write(partner,'# @id P\nfn partner(n: Int) -> Bool:\n    return n <= 80\n');
+  write(join(root,'consumer.ahs'),'import "caps"\nimport "partner"\n# @id BOTH\nfn mismatch(n: Int) -> Bool:\n    return (cap(n) and not partner(n)) or (partner(n) and not cap(n))\n');
+  const before=[read(cap),read(partner)],step=service(cli,root);
+  const req={op:'plan',text:'set capacity to 90'};
+  for(const text of [req.text,[req.text,'set partner to 91']]) {
+    const r=step({...req,text});
+    denied(r,'E_PRESERVE');
+    assert.match(r.witness,/mismatch/);
+    assert.deepEqual([read(cap),read(partner)],before);
+  }
+  const both=ready(step({...req,text:[req.text,'set partner to 90']}));
+  assert.ok(both.proofs>=3);
+  commit(step,both);
+  assert.deepEqual([read(cap),read(partner)],before.map(s=>s.replace('80','90')));
+  assert.equal(step({op:'plan',lang:'tr',text:['ortak 90 yap','kapasite 90 yap']}).status,'already_applied');
+  return {blocked:2,accepted:1,replay:'already_applied'};
 }
 
 export function memoryChecks(cli,dir) {
@@ -307,9 +363,20 @@ export function diagnostics(cli,dir) {
       ['set capacity to 4%','kapasite %4 yap'],['reduce capacity by 1%','kapasite %1 azalt'],
       ['change capacity from 70 to 60',"kapasite 70'ten 60'a çek"],['do not set capacity to 1','kapasite 1 yapma'],
       ['set delivery for gold members to 100','altın üyeler için teslimat 100 yap'],
-      ['x'.repeat(513),'x'.repeat(513)]
+      ['x'.repeat(513),'x'.repeat(513)],
+      ['set capacity to -2','kapasite -2 yap'],
+      ['set capacity to 25 TL','kapasite 25 TL yap'],
+      ['reduce capacity by 101%','kapasite %101 azalt'],
+      ['lower capacity from 80 to 90',"kapasite 80’den 90’a indir"],
+      ['set capacity to 1/2','kapasite 1/2 yap'],
+      ['change capacity from 60 to 70',"kapasite 60’tan 70’e çek"],
+      ['set capacity to 40; delete','kapasite 40 yap; sil'],
+      ['set delivery for gold members to 150','altın üyeler için teslimat 150 yap'],
+      ['set capacity to 20 except gold','altın hariç kapasite 20 yap'],
+      ['set capacity to 9999999999','kapasite 9999999999 yap']
     ];
     let full='',small='';
+    const repaired=[0,0];
     for(const pair of examples) {
       const req={op:'plan',lang,text:pair[Number(tr)]};
       const verbose=step(req),compact=step({...req,compact:true});
@@ -318,9 +385,20 @@ export function diagnostics(cli,dir) {
       assert.equal(compact[0],verbose.code);
       assert.equal(compact[2],verbose.message);
       assert.equal(compact[3],verbose.witness);
+      // A scripted client is given an explicit replacement by the fixture.
+      // Check transport parity only. This does not measure human repair rates.
+      for(const [i,reply] of [verbose,compact].entries()) {
+        const code=Array.isArray(reply)?reply[0]:reply.code;
+        const shipping=code==='E_NEVER';
+        const text=shipping?(tr?'altın üyeler için teslimat 300 yap':'set delivery for gold members to 300'):
+          (tr?'kapasite 70 yap':'set capacity to 70');
+        const result=ready(step({...req,text,compact:Boolean(i)}));
+        assert.equal(result.changes[0].to,shipping?'total>=300':'n<=70');
+        repaired[i]++;
+      }
       full+=row(verbose);small+=row(compact);
     }
-    counts[lang]={full:meter(cli,full),compact:meter(cli,small)};
+    counts[lang]={full:meter(cli,full),compact:meter(cli,small),repaired};
   }
   for(const code of Object.keys(messages)) assert.notEqual(issue('en',code).message,issue('tr',code).message);
   return counts;

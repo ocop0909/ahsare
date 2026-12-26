@@ -18,8 +18,6 @@ function propose(p,req,model,store,finish) {
   if(!modes.includes(mode)||!['plan','answer'].includes(req.op)) fail('E_REQUEST');
   const texts=Array.isArray(req.text)?req.text:[req.text];
   if(!texts.length||texts.length>16||texts.some(t=>typeof t!=='string')) fail('E_REQUEST');
-  const request=hash([p.root,texts,lang,req.task??null]);
-  if(store.has('done-'+request)) return {status:'already_applied',model_calls:0};
   const plans=[],review=[];
   for(const [index,text] of texts.entries()) {
     let parsed;
@@ -52,6 +50,12 @@ function propose(p,req,model,store,finish) {
     plans.push(selected);
     if(alternate||mode==='model') review.push(selected);
   }
+  // Fingerprint the requested operation, independent of language, phrasing,
+  // batch order and the current cutoff. Resolve ambiguous scopes first.
+  const operations=plans.map(r=>[r.id,r.field,r.guard,r.operator,r.unit,r.action,r.operand,r.percent]);
+  operations.sort(([a],[b])=>a<b?-1:a>b?1:0);
+  const request=hash([p.root,operations,req.task??null]);
+  if(store.has('done-'+request)) return {status:'already_applied',model_calls:0};
   const changed=plans.filter(r=>r.old!==r.value);
   if(!changed.length) return {status:'unchanged',model_calls:0};
   // Always check the full candidate against project policy before inference.

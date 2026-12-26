@@ -132,7 +132,7 @@ fn intent_plan(id: String, field: String, guard: String, unit: String, op: Strin
             if op=="<": next += 1
     elif not ["set","up","down"].contains(action): return intent_error("E_ACTION")
     if next<0 or next>999999999: return intent_error("E_RANGE")
-    return {"status":"candidate","id":id,"field":field,"guard":guard,"unit":unit,"operator":op,"old":old,"value":next,"action":action,"preserve":"otherwise","pattern":pattern,"spans":spans}
+    return {"status":"candidate","id":id,"field":field,"guard":guard,"unit":unit,"operator":op,"old":old,"value":next,"action":action,"operand":amount,"percent":percent,"preserve":"otherwise","pattern":pattern,"spans":spans}
 
 fn intent_alias(words: List, i: Int, aliases: List, lang: String) -> Int:
     var best = 0
