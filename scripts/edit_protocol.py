@@ -2,7 +2,16 @@
 
 import json
 
-from guarded_edit import Invalid, unique
+
+class Invalid(ValueError):
+    """Short machine-facing retry reason."""
+
+
+def unique(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise Invalid("duplicate key")
+    return dict(pairs)
+
 
 FIRST = """Fix the Python bug. N|code means original line N. Return edits with line and replacement. Replace only the necessary complete lines. Omit leading indentation, it is restored automatically. To insert, include the original line too. No explanations or hardcoded examples."""
 SECOND = """Correct this Python bug using one different small text substitution in a single original line. Return line, find and new. Copy find exactly from that line, excluding indentation. Do not copy the line number or add commentary."""
@@ -62,7 +71,7 @@ def reply(guard, content, retry):
     ):
         raise Invalid("fragment")
     source = guard.lines[n - 1].lstrip()
-    if source.count(old) != 1:
+    if old not in source or source.find(old) != source.rfind(old):
         raise Invalid("nonunique fragment")
     return guard.apply(
         json.dumps({"edits": [{"line": n, "replacement": source.replace(old, new, 1)}]})

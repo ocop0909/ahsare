@@ -1,7 +1,7 @@
 name: Guarded edits
 on:
   push:
-    branches: [guard/freeze, guard/control, guard/paired]
+    branches: [guard/freeze, guard/cli, guard/control, guard/paired, guard/replay]
 permissions:
   contents: read
 jobs:
@@ -122,3 +122,36 @@ jobs:
             compact.json
             full.json
             *.py.txt
+
+  replay:
+    needs: guard
+    timeout-minutes: 65
+    if: github.ref_name == 'guard/replay'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [879,880,215,224,380,241]
+    env:
+      PYTHONPATH: ${{ github.workspace }}/scripts:${{ github.workspace }}/bench/live
+      TASK: ${{ matrix.task }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch pinned unmodified checkout
+        run: |
+          mkdir "$RUNNER_TEMP/source"
+          repo=$(jq -r ".[]|select(.id==$TASK)|.repo" bench/transfer/cases.json)
+          sha=$(jq -r ".[]|select(.id==$TASK)|.base" bench/transfer/cases.json)
+          curl -fsSL --retry 4 "https://codeload.github.com/$repo/tar.gz/$sha" | tar -xz --strip-components=1 -C "$RUNNER_TEMP/source"
+          docker build -t repair-check bench/transfer
+      - uses: actions/download-artifact@v4
+        with:
+          name: checked-cli
+          path: ${{ runner.temp }}/cli
+      - name: Verify the original and replay the selected patches
+        run: |
+          chmod +x "$RUNNER_TEMP/cli/ahsare"
+          export AHSARE_CLI="$RUNNER_TEMP/cli/ahsare"
+          python3 bench/transfer/replay.py

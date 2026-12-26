@@ -7,6 +7,8 @@
 
 In development for 0.4.0-alpha.14.
 
+[Guarded Python edits](GUARDED_EDITS.md#english) · [Denetimli Python düzenlemeleri](GUARDED_EDITS.md#türkçe)
+
 ## Why
 
 We read what coding agents wrote and read in our own sessions. Of the characters they wrote, 56% stood in scripts given to `python3` on the command line; 86% of those scripts changed files, and only a third of their text was new: the rest repeated old lines so that the place could be found, or was the frame of the script. Of the command output they read, 85% came from `sed -n` and `grep`: looking for a place in the code. Shorter syntax for programs touches neither.

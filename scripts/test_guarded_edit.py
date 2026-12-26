@@ -67,6 +67,15 @@ class GuardTests(unittest.TestCase):
         with self.assertRaises(Invalid):
             Guard(b"x = '''a\nb'''\n", [2]).apply(answer("c'''"))
 
+    def test_interpolated_literal(self):
+        g = Guard(b'x = f"""first {1}\nsecond"""\n', [1, 2])
+        self.assertFalse(any(g.eligible(n) for n in (1, 2)))
+
+    def test_overlapping_fragment(self):
+        g = Guard(b"x = 111\n", [1])
+        with self.assertRaisesRegex(Invalid, "nonunique"):
+            reply(g, '{"line":1,"find":"11","new":"22"}', True)
+
     def test_variants(self):
         g = Guard(b"def f(x):\n    return x < 12\n", [2])
         self.assertIn("    return x <= 12", [s for _, s, _ in g.variants()])
@@ -83,6 +92,68 @@ class GuardTests(unittest.TestCase):
         ]:
             with self.assertRaises(Invalid):
                 reply(self.guard, raw, True)
+
+    def test_request_retry_and_no_write(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "subject.py"
+            p.write_bytes(SOURCE)
+            command = [
+                sys.executable,
+                Path(__file__).with_name("guarded_edit.py").resolve(),
+                "subject.py",
+                "--lines",
+                "2:2",
+                "--retry",
+                "failed",
+            ]
+            prompt = subprocess.check_output(
+                [*command, "--request"], input=b"fix", cwd=d
+            )
+            obj = json.loads(prompt)
+            self.assertEqual(obj["sha256"], hashlib.sha256(SOURCE).hexdigest())
+            self.assertNotIn("def inc", obj["messages"][1]["content"])
+            raw = b'{"line":2,"find":"-","new":"+"}'
+            first = Path(d) / "first.json"
+            first.write_text(answer("return x + 1"))
+            repeated = subprocess.run(
+                [*command, "--previous", first],
+                input=raw,
+                cwd=d,
+                capture_output=True,
+                check=False,
+            )
+            self.assertNotEqual(repeated.returncode, 0)
+            self.assertIn(b"repeated", repeated.stderr)
+            edit = subprocess.check_output(command, input=raw, cwd=d)
+            self.assertIn(b"return x + 1", edit)
+            self.assertEqual(p.read_bytes(), SOURCE)
+
+    def test_local_cli_roundtrip(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "subject.py"
+            p.write_bytes(SOURCE)
+            command = [
+                sys.executable,
+                Path(__file__).with_name("guarded_edit.py").resolve(),
+                "subject.py",
+                "--lines",
+                "2:2",
+            ]
+            rows = subprocess.check_output([*command, "--variants"], cwd=d).splitlines()
+            self.assertTrue(0 < len(rows) <= 32)
+            item = next(json.loads(row) for row in rows if b"x + 1" in row)
+            payload = subprocess.check_output(
+                [*command, "--sha256", item["sha256"]],
+                input=json.dumps(item["answer"]).encode(),
+                cwd=d,
+            )
+            self.assertEqual(p.read_bytes(), SOURCE)
+            subprocess.run(
+                [os.environ["AHSARE_CLI"], "edit"], input=payload, cwd=d, check=True
+            )
+            self.assertEqual(
+                hashlib.sha256(p.read_bytes()).hexdigest(), item["candidate"]
+            )
 
     def test_cli(self):
         with tempfile.TemporaryDirectory() as d:

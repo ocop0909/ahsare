@@ -11,12 +11,10 @@ import sys
 import tokenize
 from pathlib import Path
 
+from edit_protocol import Invalid, reply, request, unique
+
 RULES = Path(__file__).resolve().parents[1] / "examples/ai/guarded_edit.ahs"
 LIMIT = 32768
-
-
-class Invalid(ValueError):
-    """Short machine-facing retry reason."""
 
 
 def run_ahsare(batch):
@@ -48,18 +46,14 @@ def prefix(s):
     return s[: len(s) - len(s.lstrip(" \t"))]
 
 
-def unique(pairs):
-    if len(dict(pairs)) != len(pairs):
-        raise Invalid("duplicate key")
-    return dict(pairs)
-
-
 def parse_answer(raw):
     if len(raw) > LIMIT:
         raise Invalid("size")
     try:
         obj = json.loads(raw, object_pairs_hook=unique)
-    except (json.JSONDecodeError, RecursionError, UnicodeError) as e:
+    except Invalid:
+        raise
+    except (ValueError, RecursionError) as e:
         raise Invalid("json") from e
     if type(obj) is not dict or set(obj) != {"edits"}:
         raise Invalid("shape")
@@ -132,6 +126,10 @@ class Guard:
         self.answers = set()
         # Never rewrite the indentation of the body of a multiline string.
         self.strings = set()
+        # On Python 3.12+ triple-quoted f-strings are a sequence of tokens.
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.JoinedStr) and node.lineno != node.end_lineno:
+                self.strings.update(range(node.lineno, node.end_lineno + 1))
         for item in tokenize.tokenize(io.BytesIO(before).readline):
             if item.type == tokenize.STRING and item.start[0] != item.end[0]:
                 self.strings.update(range(item.start[0], item.end[0] + 1))
@@ -214,13 +212,102 @@ class Guard:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("file", type=Path)
+    parser.add_argument("--lines", help="Editable interval, inclusive START:END")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--variants",
+        action="store_true",
+        help="List local edit proposals as JSON Lines without reading stdin",
+    )
+    mode.add_argument(
+        "--request",
+        action="store_true",
+        help="Read a report and emit messages and schema without calling a model",
+    )
+    parser.add_argument(
+        "--retry",
+        metavar="REASON",
+        help="Use the fragment protocol after a failed first edit",
+    )
+    parser.add_argument(
+        "--previous", type=Path, help="Prior JSON reply to exclude on retry"
+    )
     parser.add_argument("--sha256", help="Require this original file digest")
     args = parser.parse_args()
+    if not args.file.is_file() or args.file.stat().st_size > 4 * 1024 * 1024:
+        raise Invalid("source")
     before = args.file.read_bytes()
     if args.sha256 and hashlib.sha256(before).hexdigest() != args.sha256:
         raise Invalid("stale")
-    guard = Guard(before, range(1, before.count(b"\n") + 2))
-    data = guard.apply(sys.stdin.buffer.read(LIMIT + 1))
+    lo, hi = 1, before.count(b"\n") + 1
+    if args.lines:
+        try:
+            lo, hi = map(int, args.lines.split(":"))
+        except ValueError as err:
+            raise Invalid("interval") from err
+        if not 1 <= lo <= hi <= before.count(b"\n") + 1:
+            raise Invalid("interval")
+    guard = Guard(before, range(lo, hi + 1))
+    if args.variants:
+        if args.retry or args.previous or not args.lines:
+            raise Invalid("variants requires --lines and no retry")
+        for n, body, data in guard.variants():
+            print(
+                json.dumps(
+                    {
+                        "sha256": hashlib.sha256(before).hexdigest(),
+                        "candidate": hashlib.sha256(data).hexdigest(),
+                        "answer": {"edits": [{"line": n, "replacement": body}]},
+                    }
+                )
+            )
+        return
+    raw = sys.stdin.buffer.read(LIMIT + 1)
+    if len(raw) > LIMIT:
+        raise Invalid("size")
+    if args.request:
+        if hi - lo >= 512:
+            raise Invalid("narrow --lines")
+        context = (
+            raw.decode()
+            + "\n\n"
+            + str(args.file)
+            + "\n"
+            + "".join(
+                f"{n}|{guard.lines[n - 1]}\n"
+                for n in range(lo, hi + 1)
+                if guard.eligible(n)
+            )
+        )
+        messages, schema = request(guard, context, args.retry)
+        print(
+            json.dumps(
+                {
+                    "sha256": hashlib.sha256(before).hexdigest(),
+                    "messages": messages,
+                    "response_format": {
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": "patch",
+                            "strict": True,
+                            "schema": schema,
+                        },
+                    },
+                },
+                ensure_ascii=False,
+            )
+        )
+        return
+    if args.previous:
+        if not args.retry:
+            raise Invalid("previous requires retry")
+        with args.previous.open("rb") as f:
+            prior = f.read(LIMIT + 1)
+        try:
+            guard.apply(prior)
+        except Invalid:
+            pass
+    data = reply(guard, raw, bool(args.retry))
     if args.file.read_bytes() != before:
         raise Invalid("stale")
     packed = subprocess.run(
@@ -240,5 +327,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except UnicodeError:
+        sys.exit("E_EDIT encoding")
+    except (OSError, subprocess.SubprocessError):
+        sys.exit("E_EDIT tool or file")
     except Invalid as err:
         sys.exit(f"E_EDIT {err}")
