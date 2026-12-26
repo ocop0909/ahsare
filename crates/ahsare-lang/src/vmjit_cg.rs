@@ -4683,7 +4683,22 @@ impl<'a> Cg<'a> {
         }
         let (Read::Val(ta, va), Read::Val(tb, vb)) = (self.read(st, a, 0), self.read(st, b, 1))
         else {
-            return self.step(st, None);
+            // Two texts or two lists, as like as not: `vm.rs`'s fast case, with no
+            // hand-over (docs/DESIGN_V202.md).
+            return match op {
+                BinOp::Add
+                | BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                    if matches!(self.vc.ops[self.pc as usize], Op::Bin { .. }) =>
+                {
+                    self.fast(st, None)
+                }
+                _ => self.step(st, None),
+            };
         };
         if !Self::arith_ok(op, ta, tb) {
             return self.step(st, None);
