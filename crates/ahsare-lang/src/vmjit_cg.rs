@@ -35,7 +35,8 @@ use crate::resolve::{Compiled, UnitInfo, VarRef};
 use crate::value::{List, ListView, Record, Shape, Value};
 use crate::vm::{Op, Src, VmCode, CONST, GLOBAL, LOCAL, TEMP};
 use crate::vmjit::{
-    ahs_call_exit, ahs_clear, ahs_lend_exit, ahs_pick, ahs_ready, ahs_step, ahs_unready, fast_fn,
+    ahs_call_exit, ahs_clear, ahs_lend_exit, ahs_pick, ahs_ready, ahs_ret_whole, ahs_step,
+    ahs_unready, fast_fn,
     Ctx, Metas, CTX_INTERP,
     CTX_MISS_SITE, CTX_MISS_TAG, CTX_MISS_VC, CTX_RET_TAG, CTX_RET_VAL, CTX_SCRIPT, CTX_SCRIPT_LEN,
     CTX_SLOTS_END, ENTRY_CALLED, ENTRY_LENT, INTERP_SECRETS, KIND_SHIFT, K_REFUSED, K_RET,
@@ -2287,6 +2288,12 @@ impl<'a> Cg<'a> {
                         .loc_of(src)
                         .and_then(|loc| self.meta.tags.get(loc).copied())
                         .is_none_or(|tag| tag == TAG_NONE)
+                    // A name the list itself gives its values (a loop's `for b in bs:` in
+                    // the script) is read by the fast case too (docs/DESIGN_V189.md).
+                    && !self.vc.ops.iter().any(|op| {
+                        matches!(*op, Op::SetG { id, .. } | Op::LetG { id, .. }
+                            if id as usize == src.at())
+                    })
             });
         let Some(kind) = crate::vm::fast_kind(&self.vc.ops[pc as usize]) else {
             return self.step(st, to);
@@ -2676,8 +2683,11 @@ impl<'a> Cg<'a> {
             }
             Op::Push { .. } => false,
             Op::FieldSetAt { .. } | Op::FieldAt { .. } => true,
-            Op::Field { a: root, .. } | Op::FieldSet { root, .. } => {
-                root.kind() != LOCAL || !self.meta.shapes.contains_key(&root.at())
+            // A field of a place or a temporary has a fast case (`fast`).
+            Op::Field { a, .. } => a.kind() != LOCAL && a.kind() != TEMP,
+            Op::FieldSet { root, op, .. } => {
+                root.kind() != LOCAL
+                    || (op.is_some() && !self.meta.shapes.contains_key(&root.at()))
             }
             Op::Call { f, .. } => self.code.fns[f as usize].vm.is_none(),
             Op::CallMove { x, .. } => self.lend_direct(x).is_none(),
@@ -3402,11 +3412,13 @@ impl<'a> Cg<'a> {
             }
             Op::Field { dst, a, name } if a.kind() == LOCAL => {
                 let loc = a.at();
+                // A field that holds no number, or of an object whose shape was not seen:
+                // read by `vm.rs`'s fast case, with no hand-over (docs/DESIGN_V189.md).
                 let Some((at, seen, vals)) = self.record_of(st, loc, name) else {
-                    return self.step(st, None);
+                    return self.fast(st, None);
                 };
                 let Some(kind) = self.item_guess(2, seen) else {
-                    return self.step(st, None);
+                    return self.fast(st, None);
                 };
                 let addr = self
                     .b
@@ -3419,6 +3431,8 @@ impl<'a> Cg<'a> {
                 self.write(st, dst as usize, kind, v);
                 true
             }
+            Op::Field { a, .. } if a.kind() == TEMP => self.fast(st, None),
+            Op::Rec { .. } => self.fast(st, None),
             Op::FieldSet {
                 root,
                 val,
@@ -3426,11 +3440,13 @@ impl<'a> Cg<'a> {
                 op,
             } if root.kind() == LOCAL => {
                 let loc = root.at();
+                // A value that is no number, or an object whose shape was not seen: stored
+                // by `vm.rs`'s fast case, with no hand-over (docs/DESIGN_V189.md).
                 let Read::Val(tv, v) = self.read(st, val, 3) else {
-                    return self.step(st, None);
+                    return if op.is_none() { self.fast(st, None) } else { self.step(st, None) };
                 };
                 let Some((at, seen, vals)) = self.record_of(st, loc, name) else {
-                    return self.step(st, None);
+                    return if op.is_none() { self.fast(st, None) } else { self.step(st, None) };
                 };
                 let addr = self
                     .b
@@ -3581,6 +3597,36 @@ impl<'a> Cg<'a> {
     /// The end of the body with a value (`None`: with nothing). For `vm.rs` the list goes
     /// on at this very instruction. For machine code that called the function, the value
     /// is handed over when it is a number, a Bool or nothing, and the frame is emptied.
+    /// A return of a value that is no number or Bool: a call from machine code is handed
+    /// the value itself ([`ahs_ret_whole`]); entered from the list, the list returns.
+    fn ret_whole(&mut self, st: &mut St, src: Src) -> bool {
+        let called = self.b.create_block();
+        let entered = self.b.create_block();
+        let mode = self.b.use_var(self.mode);
+        self.b.ins().brif(mode, called, &[], entered, &[]);
+        self.b.switch_to_block(entered);
+        self.leave(&mut st.clone());
+        self.b.switch_to_block(called);
+        self.flush(st);
+        let f = self
+            .b
+            .ins()
+            .iconst(types::I64, ahs_ret_whole as *const () as usize as i64);
+        let vc = self
+            .b
+            .ins()
+            .iconst(types::I64, self.vc as *const VmCode as usize as i64);
+        let at = self.b.ins().iconst(types::I64, src.at() as i64);
+        let call = self.b.ins().call_indirect(
+            self.step_sig,
+            f,
+            &[self.ctx, vc, self.slots, self.info, at, self.dn],
+        );
+        let out = self.b.inst_results(call)[0];
+        self.b.ins().return_(&[out]);
+        false
+    }
+
     fn ret(&mut self, st: &mut St, src: Option<Src>) -> bool {
         let val = match src {
             Some(src) => self.read(st, src, 0),
@@ -3591,7 +3637,14 @@ impl<'a> Cg<'a> {
             Read::Unit => (Ty::U, None),
             Read::No => {
                 self.ret_now = Some(Ty::Unk);
-                return self.leave(st);
+                return match src {
+                    Some(src)
+                        if matches!(src.kind(), LOCAL | TEMP) && self.lent_place().is_none() =>
+                    {
+                        self.ret_whole(st, src)
+                    }
+                    _ => self.leave(st),
+                };
             }
         };
         self.ret_now = Some(match self.ret_now {

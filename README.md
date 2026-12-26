@@ -9,6 +9,14 @@
   <a href="https://github.com/ocop0909/ahsare/releases/latest"><img src="https://img.shields.io/github/v/release/ocop0909/ahsare?color=38bdf8" alt="Latest Release"></a>
 </p>
 
+### [Verified edits preview · Doğrulanmış düzenlemeler](https://github.com/ocop0909/ahsare/releases/tag/edits-preview-1)
+
+**Six edits, one approval.** Run `node demo.mjs en` in the preview kit. In a synthetic test with five scenarios in English and Turkish, one compact batch used **67.8% fewer interface tokens** than six individually approved edits (Linux, o200k_base). A forbidden last edit left all six files untouched. No model was called.
+
+**Altı değişiklik, tek onay.** Ön sürüm paketinde `node demo.mjs tr` çalıştırın. İki dilde beş yapay senaryoda tek onaylı kısa tablo altı ayrı onaylı işleme göre **%67,8 daha az arayüz tokenı** kullandı (Linux, o200k_base). Son işlem yasaklıysa altı dosya da korundu. Model çağrılmadı.
+
+[Download / İndir · Node.js 20+](https://github.com/ocop0909/ahsare/releases/tag/edits-preview-1) · [Test code / Deney kodu](https://github.com/ocop0909/ahsare/blob/edits-preview-1/demo.mjs) · [Share a result / Sonuç paylaş](https://github.com/ocop0909/ahsare/issues/new?template=verified_edits.yml)
+
 <h3 align="center">Your agent reads a third fewer tokens, and gets the same answers right</h3>
 
 <p align="center">One call, <code>ahsare look</code>, tells an AI agent what it needs to know of its files. One binary with nothing else to install, which also runs the Python agents already write.</p>
