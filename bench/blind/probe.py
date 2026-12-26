@@ -1,0 +1,91 @@
+"""Network-free test oracle. Only return counters, node IDs and fault-localization data."""
+
+import contextlib
+import json
+import os
+import shutil
+import sys
+from collections import Counter
+
+import pytest
+
+root = "/tmp/tree"
+shutil.copytree("/src", root, symlinks=True)
+os.chdir(root)
+sys.path.insert(0, root)
+prefix = root + "/"
+mode = sys.argv[1]
+outcomes = Counter()
+failed = []
+hits = {}
+frames = {}
+
+
+def trace(frame, event, arg):
+    if event == "call":
+        name = frame.f_code.co_filename
+        if (
+            not name.startswith(prefix + "networkx/")
+            or "/tests/" in name
+            or name.endswith(("/conftest.py", "/__init__.py"))
+        ):
+            return None
+    if event == "line":
+        row = (frame.f_code.co_filename[len(prefix) :], frame.f_lineno)
+        hits[row] = len(hits) if row not in hits else hits[row]
+    return trace
+
+
+class Probe:
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_runtest_call(self, item):
+        hits.clear()
+        if mode == "trace":
+            sys.settrace(trace)
+        try:
+            yield
+        finally:
+            sys.settrace(None)
+
+    def pytest_runtest_logreport(self, report):
+        if report.when == "call" or report.outcome != "passed":
+            outcomes[report.outcome] += 1
+            if report.failed:
+                failed.append(report.nodeid)
+            if (
+                mode == "trace"
+                and report.when == "call"
+                and (report.passed or report.failed)
+            ):
+                for key, order in hits.items():
+                    entry = frames.setdefault(key, [0, 0, 0])
+                    entry[int(report.passed)] += 1
+                    if report.failed:
+                        entry[2] = max(entry[2], order)
+
+    def pytest_collectreport(self, report):
+        if report.failed:
+            outcomes["collection"] += 1
+            failed.append(report.nodeid)
+
+
+with (
+    open(os.devnull, "w") as stream,
+    contextlib.redirect_stdout(stream),
+    contextlib.redirect_stderr(stream),
+):
+    code = pytest.main(
+        [
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "--disable-warnings",
+            "--tb=no",
+            *sys.argv[2:],
+        ],
+        plugins=[Probe()],
+    )
+result = dict(code=int(code), counts=dict(outcomes), failed=failed)
+if mode == "trace":
+    result["hits"] = [[p, n, *info] for (p, n), info in frames.items() if info[0]]
+print(json.dumps(result))

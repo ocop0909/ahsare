@@ -1,0 +1,29 @@
+name: NetworkX repository trial
+on:
+  push:
+    branches: [blind/controls]
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0,1,2,3,4]
+    env:
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: git clone -q --bare --shallow-since=2023-01-01 https://github.com/networkx/networkx.git "$RUNNER_TEMP/nx.git"
+      - run: docker build -t blind-nx bench/blind
+      - name: Run controls
+        run: python3 bench/blind/runner.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nx-${{ matrix.shard }}
+          path: result.jsonl

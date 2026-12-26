@@ -1,0 +1,62 @@
+[
+  {
+    "fix": "7e8665b75fca2cfa4450d6231da67d49244d8003",
+    "base": "39928cf79c44aa72e24789937792b63332fc0bd6",
+    "date": "2025-09-13",
+    "test": "networkx/generators/tests/test_directed.py"
+  },
+  {
+    "fix": "7c8d9f6cc1ca28f56f0d48f84e092ae34d2e28f3",
+    "base": "0b3599c0fbb9e423b6121ed2e84da363cee00bca",
+    "date": "2025-09-10",
+    "test": "networkx/utils/tests/test_misc.py"
+  },
+  {
+    "fix": "50d0e03e1252cdb8da491c820286f228bff265f3",
+    "base": "756515845a86b5071cae50062f43c2ea59fc9287",
+    "date": "2025-08-23",
+    "test": "networkx/conftest.py"
+  },
+  {
+    "fix": "d9e78f835a8182760835c059925c9acfded75eec",
+    "base": "e2140f7b00431937b964c2d1b13e275e2fcc3715",
+    "date": "2025-05-17",
+    "test": "networkx/generators/tests/test_expanders.py"
+  },
+  {
+    "fix": "ff4b3c3948e6b616ce67916f6dc2b5de6583d0d2",
+    "base": "abe3c75d7e656c24bf650e7d45a124b659f9d18b",
+    "date": "2025-02-20",
+    "test": "networkx/linalg/tests/test_laplacian.py"
+  },
+  {
+    "fix": "0989e064614d01b16ff8e14e1b0e9079d6960aca",
+    "base": "b369de6e892c1f0932f6118d322aed55cb0618f6",
+    "date": "2025-01-22",
+    "test": "networkx/generators/tests/test_expanders.py"
+  },
+  {
+    "fix": "fbd96ecfb58b39d0265c6011504a00f1534eb727",
+    "base": "74af3e63d21406680ae21a60975135472d3ca412",
+    "date": "2024-10-03",
+    "test": "networkx/algorithms/operators/tests/test_product.py"
+  },
+  {
+    "fix": "9ec62ab39e6f6a0eccda291b7eadaf3934eae727",
+    "base": "35dfd995e0947acea5684fdce843865bc757130e",
+    "date": "2024-07-02",
+    "test": "networkx/generators/tests/test_classic.py"
+  },
+  {
+    "fix": "489a9d5427406a0892e3693fd949b4eb654f9d61",
+    "base": "5cb302c4630d6443a2a1a1055d419507831cc7a1",
+    "date": "2024-04-10",
+    "test": "networkx/algorithms/bipartite/tests/test_generators.py"
+  },
+  {
+    "fix": "b7816afaf560542cb0892bbabfab1c343b6f9936",
+    "base": "c5cf756f65c3506e3bf63308c867b0fc155afa7d",
+    "date": "2024-03-10",
+    "test": "networkx/algorithms/approximation/tests/test_steinertree.py"
+  }
+]
