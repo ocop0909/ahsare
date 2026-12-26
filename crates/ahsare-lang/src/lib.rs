@@ -307,6 +307,8 @@ mod v182_tests;
 #[cfg(test)]
 mod v183_tests;
 #[cfg(test)]
+mod v186_tests;
+#[cfg(test)]
 mod v69_tests;
 #[cfg(test)]
 mod v71_tests;
