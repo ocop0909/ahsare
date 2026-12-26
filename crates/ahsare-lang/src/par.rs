@@ -2488,13 +2488,37 @@ struct AotLoops {
     in_place: HashSet<String>,
     indexed: HashSet<String>,
     count: usize,
+    /// The counted `while` loops taken, for the names of what they make.
+    whiles: usize,
 }
 
 /// For `ahsare build`: in a `for x in a..b` loop whose body makes a call that changes nothing
 /// on every pass (see [`loop_fit`]), the call becomes `__par_loop_N(x, captured..)`. The
 /// dynamic C backend works those calls out ahead, on every core, in growing parts.
-fn aot_loops(body: &mut [Stmt], effects: &Effects<'_>, loops: &mut AotLoops) {
-    for k in 0..body.len() {
+fn aot_loops(body: &mut Vec<Stmt>, effects: &Effects<'_>, loops: &mut AotLoops) {
+    let mut k = 0;
+    while k < body.len() {
+        // A counted `while` whose loop is taken as a `for`: that loop, worked out here, and
+        // the `while` kept for other counts left as it is (docs/DESIGN_V179.md).
+        if let Some(mut stmts) = while_as_for(&body[k], effects, &mut loops.whiles) {
+            if let Some(Stmt::If {
+                then_body,
+                else_body,
+                ..
+            }) = stmts.last_mut()
+            {
+                aot_loops(then_body, effects, loops);
+                if let Some(Stmt::While { body: inner, .. }) = else_body.first_mut() {
+                    aot_loops(inner, effects, loops);
+                }
+            }
+            let len = stmts.len();
+            body.splice(k..=k, stmts);
+            k += len;
+            continue;
+        }
+        k += 1;
+        let k = k - 1;
         let (before, rest) = body.split_at_mut(k);
         let Some(st) = rest.first_mut() else {
             continue;
