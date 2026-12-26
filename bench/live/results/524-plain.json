@@ -1,0 +1,8 @@
+{
+  "edits": [
+    {
+      "line": 76,
+      "replacement": "    if not now:\n        now = _now()\n    if isinstance(value, dt.datetime):\n        date = value\n        delta = now - value\n    elif isinstance(value, dt.timedelta):\n        date = now - value\n        delta = value\n    else:\n        try:\n            value = value if precise else round(value)\n            delta = dt.timedelta(seconds=value)\n            date = now - delta\n        except (ValueError, TypeError):\n            return None, value\n        except OverflowError:\n            # `int(value)` raises OverflowError for non-finite floats (inf/-inf),\n            # which, like NaN, are returned unchanged. A too-large *finite* value\n            # (whose OverflowError comes from `timedelta`) is still raised, per\n            # the documented `OverflowError` contract.\n            import math\n\n            if not math.isfinite(value):\n                return None, value\n            raise"
+    }
+  ]
+}
