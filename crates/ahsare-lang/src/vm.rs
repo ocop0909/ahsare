@@ -333,6 +333,17 @@ pub(crate) enum Op {
         b: Src,
         to: u32,
     },
+    /// `a + b` (and `-`, `*`, `<`, `<=`, `>`, `>=`, `==`) of a program whose classes take
+    /// that operator: two numbers at `base` and `base + 1` are answered here, and anything
+    /// else is a [`Op::Call`] of `f`, the operator's function (`habit_ops.rs`,
+    /// docs/DESIGN_V174.md).
+    OCall {
+        op: BinOp,
+        rel: u16,
+        f: u32,
+        base: u32,
+        dst: u32,
+    },
     /// Calls the function `f`; its arguments stand at `base..`, and they and its
     /// statements stand `rel` levels below the body's.
     Call {
@@ -2088,6 +2099,31 @@ impl<'c> Builder<'c> {
                 };
                 self.comp(cc, n1, dst, true, 0);
             }
+            // An operator a class of the program takes: two numbers are answered without
+            // the call.
+            Ex::CallFn(c)
+                if self.map.is_none()
+                    && c.args.len() == 2
+                    && self.fns[c.f as usize].nparams == 2
+                    && operator_of(&self.fns[c.f as usize].name).is_some() =>
+            {
+                let Some(op) = operator_of(&self.fns[c.f as usize].name) else {
+                    unreachable!("matched above")
+                };
+                let base = self.top;
+                for arg in c.args.iter() {
+                    let t = self.alloc();
+                    self.into(arg, n1, t);
+                }
+                self.emit(Op::OCall {
+                    op,
+                    rel: n1 as u16,
+                    f: c.f,
+                    base,
+                    dst,
+                });
+                self.native += 1;
+            }
             Ex::CallFn(c) if self.map.is_none() => {
                 let fns = self.fns;
                 let fc = &fns[c.f as usize];
@@ -3826,6 +3862,22 @@ pub(crate) struct RecMake {
     parts: Box<[RecPart]>,
 }
 
+/// The operator of a function `habit_ops.rs` writes for an operator a class takes
+/// (`__py_o_add`), where two numbers give what the plain operator gives.
+fn operator_of(name: &str) -> Option<BinOp> {
+    Some(match name.strip_prefix("__py_o_")? {
+        "add" => BinOp::Add,
+        "sub" => BinOp::Sub,
+        "mul" => BinOp::Mul,
+        "lt" => BinOp::Lt,
+        "le" => BinOp::Le,
+        "gt" => BinOp::Gt,
+        "ge" => BinOp::Ge,
+        "eq" => BinOp::Eq,
+        _ => return None,
+    })
+}
+
 /// [`Op::Rec`]: the record, its given fields taken out of their temporaries.
 #[inline(never)]
 fn rec_make(slots: &mut [Value], base: usize, rec: &RecMake) -> Value {
@@ -5218,6 +5270,28 @@ impl AhsareInterpreter {
                             }
                             None => (cv.rel, cv.f, base),
                         };
+                        call_op!(rel, f, base, dst, true);
+                    }
+                    Op::OCall {
+                        op,
+                        rel,
+                        f,
+                        base,
+                        dst,
+                    } => {
+                        let (a, b) = (Src::temp(base), Src::temp(base + 1));
+                        if let (Some(l), Some(r)) = (
+                            peek(&self.script, slots, consts, a),
+                            peek(&self.script, slots, consts, b),
+                        ) {
+                            if let Some(val) = number_plain(op, l, r) {
+                                release_plain(slots, a);
+                                release_plain(slots, b);
+                                put_plain(&mut slots[dst as usize], val);
+                                pc += 1;
+                                continue;
+                            }
+                        }
                         call_op!(rel, f, base, dst, true);
                     }
                     Op::Call { rel, f, base, dst } => {
