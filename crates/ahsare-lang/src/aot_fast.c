@@ -1010,7 +1010,7 @@ AHS_FN AV ahs_f___py_fdiv(AV a, AV b) {
 /* Python's `a // b` of a divisor held in a name (`python_floordiv` in pyrt.rs). */
 AHS_FN AV ahs_f___py_floordiv(AV a, AV b) {
     int na, nb, fl, zero;
-    AV m, d, q;
+    AV m, d, q, a0 = a, b0 = b;
     if (ahs_py_order) {
         if (a.tag == AT_BOOL) a = ahs_int(a.u.b ? 1 : 0);
         if (b.tag == AT_BOOL) b = ahs_int(b.u.b ? 1 : 0);
@@ -1044,8 +1044,8 @@ AHS_FN AV ahs_f___py_floordiv(AV a, AV b) {
     if (ahs_py_order &&
         (a.tag == AT_UNIT || a.tag == AT_STR || a.tag == AT_LIST || a.tag == AT_MAP || na) &&
         (b.tag == AT_UNIT || b.tag == AT_STR || b.tag == AT_LIST || b.tag == AT_MAP || nb))
-        ahs_fail("TypeError: unsupported operand type(s) for //: '%s' and '%s'", ahs_kind_name(a),
-                 ahs_kind_name(b));
+        ahs_fail("TypeError: unsupported operand type(s) for //: '%s' and '%s'", ahs_kind_name(a0),
+                 ahs_kind_name(b0));
     /* Anything else divides as the program's `/` does, rounded down. */
     q = ahs_arith('/', a, b);
     if (q.tag == AT_FLOAT) {
