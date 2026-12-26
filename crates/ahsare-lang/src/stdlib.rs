@@ -793,8 +793,17 @@ pub(crate) fn resolve_index(i: i64, len: usize, what: &str) -> Result<usize, Lan
 }
 
 /// Clamps Python-style slice bounds (`Unit` means "open") to `0..=len`.
-fn slice_bounds(start: &Value, end: &Value, len: usize) -> Result<(usize, usize), LangError> {
+pub(crate) fn slice_bounds(
+    start: &Value,
+    end: &Value,
+    len: usize,
+) -> Result<(usize, usize), LangError> {
     let clamp = |v: &Value, default: usize| -> Result<usize, LangError> {
+        // To Python a Bool is the number 0 or 1: `xs[True:]`.
+        let v = match v {
+            Value::Bool(b) if crate::dict::python_rules_running() => &Value::Int(i64::from(*b)),
+            other => other,
+        };
         match v {
             Value::Unit => Ok(default),
             Value::Int(i) => {
@@ -2923,8 +2932,7 @@ pub(crate) fn sequence_arith(
                     crate::pyrt::kind_name(left)
                 )));
             }
-            let mut out = l.items().clone();
-            out.extend_from(r.items());
+            let out = l.items().joined(r.items());
             Ok(Value::List(List::from_items(out).shaped(l.shape())))
         })()),
         ("-", Value::Map(l), Value::Map(r)) if l.is_set() && r.is_set() => {

@@ -406,6 +406,26 @@ impl Items {
     }
 
     /// Adds the items of `other` at the end.
+    /// These items followed by `other`'s, made at their full length at once (`a + b`).
+    pub(crate) fn joined(&self, other: &Items) -> Items {
+        fn both<T: Clone>(a: &[T], b: &[T]) -> Vec<T> {
+            let mut v = Vec::with_capacity(a.len() + b.len());
+            v.extend_from_slice(a);
+            v.extend_from_slice(b);
+            v
+        }
+        match (self, other) {
+            (Items::Int(a), Items::Int(b)) => Items::Int(both(a, b)),
+            (Items::Float(a), Items::Float(b)) => Items::Float(both(a, b)),
+            (Items::Bool(a), Items::Bool(b)) => Items::Bool(both(a, b)),
+            (Items::Any(a), Items::Any(b)) if !a.is_empty() => Items::Any(both(a, b)),
+            _ => {
+                let mut out = self.clone();
+                out.extend_from(other);
+                out
+            }
+        }
+    }
     pub(crate) fn extend_from(&mut self, other: &Items) {
         match (&mut *self, other) {
             (Items::Int(v), Items::Int(o)) => v.extend_from_slice(o),
@@ -496,6 +516,20 @@ impl List {
                 (a, b),
                 (Shape::List, Shape::Lines) | (Shape::Lines, Shape::List)
             )
+    }
+
+    /// `self + other` for two lists that join (the caller checked [`List::alike`] and the
+    /// length limit): the items grow where they are when nothing else holds this list, as a
+    /// list just made for the sum is held by nothing else; otherwise a new list is made at
+    /// its full length at once.
+    pub(crate) fn join(mut self, other: &List) -> List {
+        match Arc::get_mut(&mut self.0) {
+            Some(own) => {
+                own.items.extend_from(&other.0.items);
+                self
+            }
+            None => List::from_items(self.0.items.joined(&other.0.items)).shaped(self.0.shape),
+        }
     }
 
     /// The list as a tuple, or as a list: another block when a name may still hold this one.

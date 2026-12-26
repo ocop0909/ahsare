@@ -121,6 +121,11 @@ Two walks written the way Python programmers write them (docs/DESIGN_V158.md):
 `matmul_zip.py` (docs/DESIGN_V162.md): 90 by 90 matrices multiplied with
 `sum(x * y for x, y in zip(row, col))`.
 
+## Lists built by joining and cutting
+
+`perms_built.py` (docs/DESIGN_V175.md): the 40,320 orders of eight numbers built by a
+recursive function out of `[x] + rest` and `xs[:i] + xs[i + 1:]`.
+
 ## An endless generator handed to a function
 
 `gen_take.py` (docs/DESIGN_V165.md): `take(primes(), 3000)` with `primes` a `while True:`
