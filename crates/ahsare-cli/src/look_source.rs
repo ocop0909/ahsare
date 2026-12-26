@@ -888,7 +888,7 @@ fn says(line: &str, name: &str) -> bool {
 
 /// The words of a text without their endings: `closestName` and `closes` give `closest`,
 /// `nam` and `clos`.
-fn stems(text: &str) -> Vec<String> {
+pub(super) fn stems(text: &str) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     let mut word = String::new();
     let mut low = false;

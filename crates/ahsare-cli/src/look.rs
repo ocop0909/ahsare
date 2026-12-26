@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+#[path = "look_issue.rs"]
+mod issue;
 #[path = "look_source.rs"]
 mod source;
 pub(crate) use source::{callers, other_heads, place, symbols};
@@ -1396,6 +1398,7 @@ pub fn cmd_look(args: &[String]) -> Result<()> {
     let mut args = args;
     let mut budget = None;
     let mut first = 1;
+    let mut paging = false;
     let size = |s: &str| {
         s.parse::<usize>()
             .ok()
@@ -1408,10 +1411,16 @@ pub fn cmd_look(args: &[String]) -> Result<()> {
             args = rest;
             if let [flag, n, rest @ ..] = args {
                 if flag == "--from" {
+                    paging = true;
                     first = size(n)?;
                     args = rest;
                 }
             }
+        }
+    }
+    if let [flag, file] = args {
+        if flag == "--issue" && !paging {
+            return issue::run(file, budget.unwrap_or(4000));
         }
     }
     if args.iter().any(|a| a.starts_with("--")) {

@@ -10,3 +10,9 @@ This is a custom experiment on [SWE-bench Verified](https://huggingface.co/datas
 6. Count all model inputs and outputs, including failed attempts. Report first-try and final successes, paired wins/losses, tokens per successful repair and paired 95% bootstrap intervals over task IDs (10,000 draws, seed 117). A zero denominator is undefined. No savings claim if accuracy falls, an arm solves nothing, or the interval includes zero. A test pass covers only the named checks. It is not proof of equivalence or a full repository fix.
 
 Do not tune round 1 on its outcomes. Any later change must be labelled exploratory on these IDs and evaluated on fresh tasks before making claims.
+
+## New retrieval mode, round 2
+
+The 71-case search in round 1 missed four more targets with the released CLI than with passage BM25. Do not mix the following result into that trial or its repair scores.
+
+The new command accepts an entire report on stdin and a known path. Compare it with passage BM25 on the same full report and also report the two title-only controls. Apply a 4,000-byte limit to all four. Before scoring, take every other single-file, single-hunk Python task from the same frozen dataset. Exclude round-1 IDs and patches without a nonblank deleted line that appears exactly once after trimming in the original file. The primary metric is visibility of the first such deleted line. Record all exclusions, and how many distinct unique removed lines are visible in each view. No model or proposed fixes in round 2. A larger recall at a higher cost must disclose both numbers.

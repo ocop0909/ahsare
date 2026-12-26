@@ -127,6 +127,7 @@ pub fn print_help() {
     println!("  ahsare context @id:F82 [BYTES]            Use # @id F82 directly above a function for a stable address");
     println!("  ahsare context @FN [BYTES]                Locate a unique .ahs function in the project and show its checked context");
     println!("  ahsare cost report FILE|- [--json]        Compare paired editing trials, including failed attempts");
+    println!("  ahsare look [--bytes N] --issue FILE     Rank source excerpts for a report read from stdin");
     println!("  ahsare look --bytes N [--from LINE] ...   Limit output to N bytes and resume at the indicated report line");
     println!("  ahsare delta @FN TEST NEW [--preserve POLICY] [--apply REV]   Change a unique .ahs function by name");
     println!("    --caller @id:ID POLICY   Check a direct or transitive caller. Apply with the preview revision");

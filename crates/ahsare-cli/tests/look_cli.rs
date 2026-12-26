@@ -471,3 +471,32 @@ fn byte_pages_keep_utf8_lines_and_resume_without_overlap() {
         assert!(!p.look(&args, "").0);
     }
 }
+
+#[test]
+fn issue_context_is_bounded_and_only_reads_the_named_source() {
+    let p = Place::new("issue");
+    p.put("other.py", "private_code = 44");
+    let text = format!("{}def amount_due():\n    return 'ödeme'\n", "pass\n".repeat(90));
+    p.put("billing.py", &text);
+    let report = "Wrong amount_due on checkout\nSee ../other.py and other.py";
+    let args = ["--bytes", "102", "--issue", "billing.py"];
+    let (ok, out) = p.look(&args, report);
+    assert!(ok && out.len() <= 102, "{out}");
+    has(&out, &["def amount_due", "return 'ödeme'"]);
+    assert!(!out.contains("private_code"));
+    assert_eq!(p.look(&args, report).1, out);
+    assert!(!p.look(&["--bytes", "3", "--issue", "billing.py"], report).0);
+    assert!(!p.look(&args, "unrelatedidentifier").0);
+    assert!(!p.look(&args, "").0);
+    assert!(!p.look(&["--issue", "."], report).0);
+    assert!(!p.look(&["--bytes", "100", "--from", "2", "--issue", "billing.py"], report).0);
+}
+
+#[test]
+fn issue_traceback_keeps_the_reported_line() {
+    let p = Place::new("traceback");
+    p.put("sample.py", "first = 1\nsecond = 2\nthird = 3\n");
+    let (ok, out) = p.look(&["--bytes", "28", "--issue", "sample.py"],
+        "  File \"folder/sample.py\", line 2, in run");
+    assert!(ok && out.contains("second = 2") && out.len() <= 28, "{out}");
+}
