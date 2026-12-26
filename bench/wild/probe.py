@@ -26,7 +26,9 @@ if os.environ.get("LEARN_VERSIONS") and package in ("humanize", "platformdirs"):
     filename = "_version.py" if package == "humanize" else "version.py"
     version = Path("src", package, filename)
     if version.parent.exists() and not version.exists():
-        version.write_text('__version__ = version = "0.0.0"\n__version_tuple__ = (0, 0, 0)\n')
+        version.write_text(
+            '__version__ = version = "0.0.0"\n__version_tuple__ = (0, 0, 0)\n'
+        )
 if package == "prettytable":
     version = Path("src/prettytable/_version.py")
     if version.parent.exists() and not version.exists():
@@ -147,6 +149,11 @@ with (
             "pytest_lazy_fixtures.plugin",
             "-p",
             "pytest_mock.plugin",
+            *(
+                ["-p", "pytest_benchmark.plugin", "--benchmark-disable"]
+                if os.environ.get("LEARN_VERSIONS") and package == "humanize"
+                else []
+            ),
             *sys.argv[3:],
         ],
         plugins=[Probe()],
