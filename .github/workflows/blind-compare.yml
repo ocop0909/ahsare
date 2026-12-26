@@ -1,0 +1,24 @@
+name: Compare selected repairs against upstream
+on:
+  push:
+    branches: [blind/compare]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          git clone -q --bare --shallow-since=2023-01-01 https://github.com/networkx/networkx.git "$RUNNER_TEMP/nx.git"
+          for repo in pypa/packaging more-itertools/more-itertools; do
+            git clone -q --bare --shallow-since=2019-01-01 "https://github.com/$repo.git" "$RUNNER_TEMP/${repo##*/}.git"
+          done
+      - run: docker build -t blind-nx bench/blind
+      - run: python3 bench/blind/compare.py > witness.jsonl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: comparisons
+          path: witness.jsonl
