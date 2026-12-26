@@ -1,0 +1,27 @@
+name: Field controls
+on:
+  push:
+    branches: [field/controls]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install --only-binary=:all: pyarrow==19.0.1 numpy==2.2.6
+      - run: docker build -t ahsare-sympy:field bench/field
+      - name: The historical test must fail first and pass on the upstream fix
+        shell: bash
+        run: |
+          set -euo pipefail
+          FIELD="$RUNNER_TEMP/field" python3 bench/field/grade.py | tee controls.jsonl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: controls
+          path: controls.jsonl
