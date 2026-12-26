@@ -14,11 +14,11 @@ CLI = os.environ["AHSARE_CLI"]
 PROGRAM = Path(__file__).resolve().parents[2] / "examples/ai/repair.ahs"
 
 
-def ahsare(data):
+def ahsare(data,program=PROGRAM):
     if not data:
         return []
     output = subprocess.run(
-        [CLI, "run", "--interp", "--all-checks", "--no-return-value", PROGRAM],
+        [CLI, "run", "--interp", "--all-checks", "--no-return-value", program],
         input="".join(json.dumps(r, ensure_ascii=False) + "\n" for r in data),
         text=True,
         capture_output=True,

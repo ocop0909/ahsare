@@ -19,3 +19,7 @@ Report model alone, rules alone and the counterfactual policy of using the ident
 ## Additional projects
 
 The NetworkX pilot had only four red modules in the initial environment. Before inspecting its ranked outputs, add two separate pure Python libraries with lightweight test suites. Apply the same one-addition/one-deletion and test selection to the 2021–2025 first-parent history of pypa/packaging at 219904a1428b96bf7031d11738dc45b42c241b2b and more-itertools/more-itertools at dee080e17b6f9130c3e381f49578caa258e08a36. Include merges against the first parent. Freeze all eleven IDs. Only the import path, dependency setup and production/test roots change. Keep the scoring rules, mutation budget, model and selection policy fixed. Report these results separately.
+
+## Exploratory context rules
+
+After seeing the first execution traces, the public failing tests and the upstream correction for 0989e06, run a separate experiment on all the same IDs. Include raised exceptions, literal arguments, protocol methods, display of lengths and regex anchors. Do not mix this run into the first experiment or use it for an independent savings claim. The arithmetic operator correction for 0989e06 is a known-answer regression check only. Cap the new search at 40 additional proposals. Use the same first-acceptable selection and independent suite and byte checks.

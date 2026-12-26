@@ -1,0 +1,27 @@
+# A second pass over executed code, using bindings, exceptions and input contracts.
+# The same templates apply to every checkout. Never read project names or commits.
+fn expansions(line: String, bindings: List, errors: List) -> List:
+    var out = []
+    for pair in errors:
+        if line.contains(pair[0]):
+            out.push([0,line.replace(pair[0],pair[1])])
+    for name in bindings:
+        for quote in ["'","\""]:
+            let literal = quote+name+quote
+            if line.contains(literal):
+                out.push([2,line.replace(literal,name)])
+        if line.contains(name+"=None"):
+            out.push([4,line.replace(name+"=None",name+"="+name)])
+    let alternatives = [[".match(",".fullmatch("],["$","\\Z"],[" ** "," * "],[".lower()",".casefold()"],[".rstrip()",".strip()"],[".lstrip()",".strip()"],[" is not None",""],[" is None"," is not None"],[" is not None"," is None"],[" is True",""],[" is False"," == False"]]
+    for pair in alternatives:
+        if line.contains(pair[0]):
+            out.push([5,line.replace(pair[0],pair[1])])
+    return out
+
+fn main():
+    for i in 0..10000:
+        let line = sys.stdin.readline()
+        if line=="": return
+        let r = json_decode_exact(line)
+        print(json_encode(expansions(r[0],r[1],r[2])))
+    assert sys.stdin.readline()=="", "E_LIMIT"
