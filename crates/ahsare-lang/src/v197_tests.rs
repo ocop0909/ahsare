@@ -95,3 +95,38 @@ print(sorted(big.items()))
     ];
     assert_eq!(out, want);
 }
+
+#[test]
+fn adding_to_a_count_in_place() {
+    let out = py(r#"from collections import defaultdict, Counter
+c = {}
+for i in range(900):
+    w = "w" + str(i % 7)
+    if w in c:
+        c[w] += 1
+    else:
+        c[w] = 1
+d = defaultdict(int)
+for i in range(1000):
+    d[i % 13] -= 2
+e = Counter()
+for i in range(600):
+    e[(i % 3, i % 4)] += 1
+    e[(i % 3, i % 4)] *= 1
+m = {"a": 1.5, 2: 2**62}
+m["a"] += 1
+m[2] *= 4
+try:
+    m["zz"] += 1
+except KeyError as err:
+    print("KeyError", err)
+print(sorted(c.items()), d[5], len(d), e[(1, 1)], len(e))
+print(m)
+"#);
+    let want = [
+        r#"KeyError 'zz'"#,
+        r#"[('w0', 129), ('w1', 129), ('w2', 129), ('w3', 129), ('w4', 128), ('w5', 128), ('w6', 128)] -154 13 50 12"#,
+        r#"{'a': 2.5, 2: 18446744073709551616}"#,
+    ];
+    assert_eq!(out, want);
+}
