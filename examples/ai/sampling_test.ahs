@@ -39,3 +39,6 @@ fn main():
     let stats = calibration([[0.51,0],[0.68,1],[0.75,1],[0.82,0],[0.98,1]],cutoff)
     assert stats[0]==1 and stats[1]==2, "calibration"
     print("cutoff, mistakes, abstentions, bins",cutoff,stats)
+    let points = reliability_curve(stats[2])
+    assert len(points)==3 and points[2][1]==0.5, "reliability"
+    print("confidence, accuracy, observations",points)

@@ -103,3 +103,10 @@ fn choose_cutoff(validation: List) -> Float:
             cost = c
             answer = t
     return answer
+
+fn reliability_curve(bins: List) -> List:
+    var points = []
+    for row in bins:
+        if row[0]>0:
+            points.push([row[2]/float(row[0]),float(row[1])/float(row[0]),row[0]])
+    return points

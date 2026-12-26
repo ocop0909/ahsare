@@ -21,7 +21,7 @@ reject() {
     fi
     grep -Fq "$reason" "$scratch/error" || { cat "$scratch/error" >&2; exit 1; }
 }
-for program in verify train predict evaluate; do
+for program in verify train predict evaluate lm_train lm_eval lm_score lm_generate; do
     PATH=/nonexistent AHSARE_PYTHON=0 "$cli" check "$program.ahs"
 done
 run verify.ahs | tee "$scratch/grad"

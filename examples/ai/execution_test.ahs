@@ -2,6 +2,7 @@ import "execution"
 import "optim"
 
 fn main():
+    let predicted = dense_capacity(12,5,3,8)
     let x = uniform_matrix(12,5,21,1.0)
     let w = uniform_matrix(5,3,33,1.0)
     let bias = uniform_matrix(1,3,41,1.0)
@@ -9,7 +10,7 @@ fn main():
         if sys.argv[1]=="gpu":
             print(device_mm(x,w,"gpu"))
         else:
-            print(single(1.0e39))
+            print(single_mm([[1.0,1.0e30]],[[1.0],[1.0e20]]))
         return
     let pool = [x]
     let before = numeric_bytes(pool)
@@ -23,6 +24,7 @@ fn main():
     let bare = device_mm(x,w,"reference")
     assert big_error(cpu[1],bare[1])<0.000001, "backend"
     let y32 = single_mm(x,w)
+    assert single(1.0+pow(2.0,-24.0))==1.0, "round to even"
     let z32 = single_mm(y32,trans(w))
     let z64 = matmul(cpu[1],trans(w))
     let delta = big_error(z32,z64)
@@ -32,7 +34,6 @@ fn main():
     let saved = tape([x,w,bias],ops)
     let moments = zero_state([w,bias])
     let actual = [numeric_bytes([w,bias]),numeric_bytes(saved[3:6]),numeric_bytes(moments[1]+moments[2])]
-    let predicted = [8*(5+1)*3,8*12*3*3,2*8*(5+1)*3]
     assert actual==predicted, "payload estimate"
     let y = fused(x,w,bias)
     let g = uniform_matrix(12,3,78,1.0)

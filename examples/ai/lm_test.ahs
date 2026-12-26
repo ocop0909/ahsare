@@ -6,6 +6,25 @@ fn decoder_check():
     let targets = [2,2,3,4]
     let pair = language_grad(params,ids,targets,4)
     let probs = logits_for(params,ids)
+    # Independent row-by-row attention using scalar products and only the
+    # allowed prefix. Check both heads in each block before the residual.
+    let trace = tape(params+[one_hot(ids,5)],decoder_graph())
+    for block in 0..2:
+        let normal = 24+block*24
+        for head in 0..2:
+            let p = 1+block*10+head*4
+            let rows = trace[normal]
+            let q = rotate_pairs(slow_mm(rows,params[p]),0,1.0)
+            let k = rotate_pairs(slow_mm(rows,params[p+1]),0,1.0)
+            let v = slow_mm(rows,params[p+2])
+            var outputs = []
+            for t in 0..len(ids):
+                var scores = []
+                for i in 0..(t+1):
+                    scores.push(sum(q[t]*k[i])/sqrt(2.0))
+                let weighted = slow_mm([softmax(scores)],v[0:t+1])
+                outputs.push(slow_mm(weighted,params[p+3])[0])
+            assert big_error(outputs,trace[normal+8+head*8])<0.000001, "attention head"
     let tail = logits_for(params,[1,2,2,4])
     assert big_error(probs[0:3],tail[0:3]) < 0.0000001, "future leaked"
     let padded = language_grad(params,ids+[3,4],targets+[0,0],4)

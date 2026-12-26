@@ -1,4 +1,4 @@
-"""Run the previously frozen bilingual tasks without any model or generated code."""
+"""Replay frozen tasks locally, then check routing with a network attached."""
 
 import json
 import os

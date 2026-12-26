@@ -55,7 +55,7 @@ Ahsare is also a language of its own, with static checks Python does not have, p
 
 **In development for [0.4.0-alpha.14](docs/releases/0.4.0-alpha.14.md)**
 
-- [Train a neural network in Ahsare](examples/ai/README.md) with no external ML framework. The toy model learns XOR and a three-class Turkish next-word task. [60 goals in Turkish](docs/AI_ROADMAP_TR.md) describe the path to a small generative model.
+- [Train a two-block Transformer in Ahsare](examples/ai/README.md) from eight Turkish sentences. The example uses reverse-mode differentiation, AdamW and cached decoding. See [the experiments and limits](docs/AI_RESULTS_TR.md) and [60 goals in Turkish](docs/AI_ROADMAP_TR.md).
 - [Run local checks and edits](docs/LOCAL.md) with `ahsare local`. [24 acceptance checks](docs/LOCAL_CHECKS.md) cover integer rules, combined edits and supported bilingual requests without inference.
 
 - [Preview a Turkish or English request](docs/REQUESTS.md) with `ahsare agent understand 'reduce shipping (only premium) by 40%'`. A marked threshold can be checked without a model. [24 checks](docs/REQUEST_CHECKS.md) include 120 verified template changes and 30 clarifications. On 12 additional phrasings six needed clarification.
@@ -377,7 +377,7 @@ The whole syntax on one page, as one program the test suite runs, is [docs/QUICK
 
 ## Türkçe özet
 
-[Ahsare ile bir sinir ağı eğitin](examples/ai/README.md), [60 geliştirme hedefini](docs/AI_ROADMAP_TR.md) inceleyin veya [model çağırmadan yerel kuralları sınayın](docs/LOCAL.md).
+[Ahsare ile küçük bir Transformer eğitin](examples/ai/README.md), [60 hedefi](docs/AI_ROADMAP_TR.md) ve [deney sonuçlarını](docs/AI_RESULTS_TR.md) inceleyin. [Yerel işlemler](docs/LOCAL.md) desteklenen kuralları model çağırmadan çözer.
 
 - **Amaç:** Yapay zekânın yazdığı ve okuduğu kodun token maliyetini düşüren, Python kadar okunur bir dil. 28 ölçüm görevinde Python'dan **%31 daha az** token harcıyor ve 28 görevin hepsinde Python'dan kısa. JavaScript'ten %46, Rust'tan %52, C'den %71 daha az harcıyor (`o200k_base`, gerçek tokenizer). Bu ölçüm elle, dilin kısa biçimleriyle yazılmış çözümler içindir; ajan denemelerinde modellerin yazdığı programlar Python ikizleri kadar uzun çıktı (1,05 kat, [docs/DESIGN_V13.md](docs/DESIGN_V13.md)).
 - **Sözdizimi:**

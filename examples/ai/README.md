@@ -1,8 +1,37 @@
-# Ahsare ile sıfırdan küçük bir sinir ağı
+# Ahsare ile yapay zekâ yazmak
+
+## Türkçe metinden iki bloklu bir Transformer eğitme
+
+Bu dizinde veri kodlama, ters yönde türev, dikkat, AdamW, model kaydı, puanlama ve üretim Ahsare kaynaklarından çalışır. Geliştirme dalının hazır yorumlayıcısını kullanın. Örnek küçük bir eğitim deneyidir.
+
+Depo kökünden başlayın. Aşağıdaki komutlar eğitim dosyasını değiştirmez. Model yeni bir geçici klasöre yazılır.
+
+```sh
+cd examples/ai
+export AHSARE_PYTHON=0
+work=$(mktemp -d)
+ahsare run --interp --no-return-value lm_train.ahs lm_train.txt 789 > "$work/lm.json"
+ahsare run --interp --no-return-value lm_score.ahs "$work/lm.json" lm_train.txt lm_test.txt
+ahsare run --interp --no-return-value lm_generate.ahs "$work/lm.json" 'ışıl ' 20
+```
+
+Beklenen tamamlama `ışıl eve gitti`. Sondaki boşluk istemin parçasıdır. Sekiz kısa satırdan öğrenilen 21 kimlikli karakter sözlüğü, 1.360 parametre ve 24 tur kullanılır. Kayıt yalnızca sözlükteki karakterleri tanır. Başlangıç ve üretim uzunlukları toplamı en fazla 128 olabilir. [Ölçümler ve başarısız örnekler](../../docs/AI_RESULTS_TR.md) dört sınama satırının genel Türkçe başarısını ölçmeye yetmediğini açıklar.
+
+Kendi veriniz için UTF-8 dosyanızda 2–128 dolu satır, her satırda en fazla 128 karakter ve toplamda en fazla 127 farklı karakter kullanın. Boşluklar normalleştirilir. `ahsare run --interp --no-return-value provenance.ahs benim.txt` ile veri özetini alın. [Örnek kayıt](lm_train.txt.meta.json) biçiminde `benim.txt.meta.json` oluşturun. Kaynak, izin, sürüm, ayırma yöntemi ve hesaplanan özet size ait olmalı. Testte yalnızca eğitim sözlüğündeki karakterleri kullanın. Tek karakter farkıyla ayrılan satırlar yakın kopya sayılır. Doğrudan örnekler dosyayı bütün olarak okur. Boyutu sınırlayarak üretmek için depo kökünde `bash scripts/lm_generate.sh ahsare "$work/lm.json" 'ışıl ' 20` kullanın.
+
+| İncelenecek parça | Kaynak |
+|---|---|
+| Matrisler ve otomatik türev | [tensor](tensor.ahs), [autodiff](autodiff.ahs) |
+| Karakter, UTF-8 ve ayrı BPE deneyi | [transformer](transformer.ahs), [codec](codec.ahs) |
+| Dikkat ve eğitim | [attention](attention.ahs), [optim](optim.ahs) |
+| Üretim ve model sınırları | [sampling](sampling.ahs), [model_io](model_io.ahs), [decisions](decisions.ahs) |
+| Sentetik görüntü ve ses | [signals](signals.ahs), [sınamalar](signals_test.ahs) |
+
+## İlk örnek · İki sözcükten üçüncüsünü bulma
 
 İlk iki sözcükten üçüncüsünü tahmin eden bir sınıflandırıcı. Örnek dokuz satırdan öğreniyor. Ağırlıklar eğitim sırasında oluşturuluyor. Veri okuma, kodlama, ağ, türev, ağırlık güncelleme, kayıt ve değerlendirme Ahsare ile yazıldı. Çalıştırmak için hazır Ahsare yorumlayıcısı yeterli. Yorumlayıcı ve derleyici Rust ile gerçekleştiriliyor.
 
-## Çalıştırma
+### Çalıştırma
 
 Depo kökünden, geliştirme dalına ait hazır `ahsare` komutuyla çalıştırın. Eğitim çıktısı yalnızca modelin JSON kaydıdır. Yeni bir geçici klasör kullanıyoruz.
 
@@ -25,7 +54,7 @@ o yarın gelir
 held_out 3 3
 ```
 
-## Model ne öğrendi?
+### Model ne öğrendi?
 
 [İlk veri kümesinde](turkish.txt) sonuç ilk sözcüğe bağlı. [Kontrol kümesinde](labels.txt) aynı dokuz girdiyle sonuç ikinci sözcüğe bağlı. Sözcük sırası, sözlük, başlangıç ağırlıkları ve eğitim ayarları aynı. Kontrol kümesi kasıtlı olarak dil bilgisiyle çelişiyor.
 
@@ -36,7 +65,7 @@ ahsare run --interp --no-return-value predict.ahs "$work/control.json" ben şimd
 
 İkinci ağ `gelir` döndürür. Bu deney tahminin etiketlerle değiştiğini gösterir. Üç kapalı sınıflı, iki sözcük bağlamlı bu küçük deney genel Türkçe bilgisi veya serbest metin üretimi ölçmez.
 
-## İçerik ve sınırlar
+### İçerik ve sınırlar
 
 - [network.ahs](network.ahs) sabit tohumlu başlangıç, iki tam bağlı katman, tanh, kararlı softmax, çapraz entropi, analitik geri yayılım ve örnek başına gradyan inişi içerir.
 - [words.ahs](words.ahs) ilk iki konum için ayrı sözlükler oluşturur. Her girdi vektöründe iki konum etkindir. Çıkış sözlüğü üçüncü sütundan gelir. Bilinmeyen girdi sözcüğü hata verir.

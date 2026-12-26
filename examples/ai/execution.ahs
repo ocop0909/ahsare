@@ -107,3 +107,10 @@ fn unpack_row(packed: List) -> List:
                 values.push(codes[v%4])
                 v = v/4
     return values
+
+# Predict the numeric payload before allocating an affine+bias+tanh tape.
+# First and second Adam moments each match the parameter shapes.
+fn dense_capacity(samples: Int, inputs: Int, outputs: Int, bytes: Int) -> List:
+    requires samples>0 and inputs>0 and outputs>0 and bytes>0
+    let weights = (inputs+1)*outputs*bytes
+    return [weights,samples*outputs*3*bytes,2*weights]
