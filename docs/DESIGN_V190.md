@@ -37,8 +37,21 @@ reached the call limit at half Python's depth.
 
 ## Numbers
 
-`bench/pyspeed/vec_ops.py`, fastest of 11 runs, wall ms: NUMS. Python 3: 39.9 ms.
+`bench/pyspeed/vec_ops.py`, fastest of 11 runs, wall ms: 41.8 → 37.3 (496M → 409M instructions by callgrind with `AHSARE_JIT_BG=0`).
+Python 3: 39.9 ms, so the program is now quicker than Python. Since DESIGN_V188 it went
+76 → 37.3 ms.
 
 ## Checked
 
-CHECKS
+- 300 random programs of operators on objects in hot loops whose methods return objects,
+  numbers, lists and texts, change a script name, raise, divide by zero or recurse through
+  the operator, under `try`: output the same as Python in the interpreter, with machine
+  code from the first pass and with the default thresholds. The 600 random class programs
+  of DESIGN_V188: output and errors the same as main in all three.
+- 300 realistic and 200 hard programs of the stability generators: machine code in three
+  modes gives what the interpreter gives.
+- The full bench survey, 422 programs with `bench/parallel`: same output; only
+  `vec_ops.py` moved beyond noise (`parallel/divide.py` moves by up to 2% in instructions
+  between two runs of one build, from its threads; on one thread both builds count the
+  same).
+- `cargo test -p ahsare-lang`: all pass (new v190_tests.rs).
