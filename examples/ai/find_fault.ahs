@@ -1,0 +1,18 @@
+# Features cover every source file seen in the failing tests.
+# A late, rarely successful line in a function called by the test ranks higher.
+fn score(r: List) -> Int:
+    let failed = r[0]
+    let passed = r[1]
+    let position = r[2]
+    let named = 65 if r[3] else 0
+    let decision = 24 if r[4] else 0
+    let exception = 140 if r[5] else 0
+    let rare = 18 if passed==0 else 0
+    return int(100*failed/(failed+passed))+position+named+decision+exception+rare
+
+fn main():
+    for i in 0..50000:
+        let line = sys.stdin.readline()
+        if line=="": return
+        print(json_encode(score(json_decode_exact(line))))
+    assert sys.stdin.readline()=="", "E_LIMIT"

@@ -34,12 +34,12 @@ SCHEMA = {
 }
 
 
-def infer(messages, schema=SCHEMA):
+def infer(messages, schema=SCHEMA, max_tokens=384):
     body = {
         "messages": messages,
         "temperature": 0,
         "seed": 117,
-        "max_tokens": 384,
+        "max_tokens": max_tokens,
         "cache_prompt": False,
         "response_format": {
             "type": "json_schema",

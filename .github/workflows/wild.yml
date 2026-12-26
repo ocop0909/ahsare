@@ -1,0 +1,25 @@
+name: Unseen Python projects
+on:
+  push:
+    branches: [wild/freeze, wild/controls, wild/trial]
+permissions:
+  contents: read
+jobs:
+  guard:
+    if: github.ref_name != 'wild/controls'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          cargo build --release -p ahsare-cli
+          export AHSARE_CLI="$PWD/target/release/ahsare"
+          python3 scripts/test_guarded_edit.py
+          PYTHONPATH="$PWD/scripts:$PWD/bench/live:$PWD/bench/blind" python3 bench/wild/test_search.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wild-cli
+          path: target/release/ahsare
