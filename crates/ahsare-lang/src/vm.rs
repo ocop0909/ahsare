@@ -6696,6 +6696,11 @@ impl AhsareInterpreter {
             clear(slots, base as Slot, (base + argc) as Slot);
             return Ok(r);
         }
+        if name == crate::par::PAR_INTS {
+            let r = slots[base..base + argc].iter().all(|a| matches!(a, Value::Int(_)));
+            clear(slots, base as Slot, (base + argc) as Slot);
+            return Ok(Value::Bool(r));
+        }
         if name == crate::par::PAR_FORK_TRY {
             clear(slots, base as Slot, (base + argc) as Slot);
             return Ok(self.par_fork_try((depth, nest)));

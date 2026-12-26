@@ -128,6 +128,11 @@ Two walks written the way Python programmers write them (docs/DESIGN_V158.md):
 times, with `(r, c) in seen` and `seen.add((r, c))` on a set handed down the calls. `pair_counts.py`:
 `counts[(a, b)] = counts.get((a, b), 0) + 1` and a map filled under `(column, row)` keys.
 
+## A numbered loop at the top of a script
+
+`enum_script.py` (docs/DESIGN_V173.md): `for i, x in enumerate(nums):` at the top of a script
+whose index is set before the loop, 200,000 numbers checked against a map of seen values.
+
 ## Classes that take operators
 
 `ops_beside.py` (docs/DESIGN_V174.md): a class with `__add__` beside a loop of a million

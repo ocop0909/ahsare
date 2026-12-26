@@ -1858,18 +1858,29 @@ impl<'a> Parser<'a> {
                     ],
                     line,
                 };
+                // In Python a loop's names are the function's: a name set before the loop
+                // is updated (`declare_on_first_assign` declares a new one), so it holds the
+                // last item after the loop.
+                let python = self.python;
                 let mut prologue: Vec<Stmt> = names
                     .into_iter()
                     .enumerate()
-                    .map(|(i, name)| Stmt::Let {
-                        name,
-                        ty: None,
-                        value: Expr::Index {
+                    .map(|(i, name)| {
+                        let value = Expr::Index {
                             target: Box::new(checked.clone()),
                             index: Box::new(Expr::IntLit(i as i64, line)),
                             line,
-                        },
-                        line,
+                        };
+                        if python {
+                            Stmt::Assign { name, value, line }
+                        } else {
+                            Stmt::Let {
+                                name,
+                                ty: None,
+                                value,
+                                line,
+                            }
+                        }
                     })
                     .collect();
                 prologue.append(&mut body);
