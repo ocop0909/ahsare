@@ -49,7 +49,13 @@ def rank(root, trace, example):
     files = {}
     names = set(re.findall(r"\b[A-Za-z_]\w*\b", example))
     for path, line, fail, ok, order in trace:
-        if not re.fullmatch(r"networkx/(?:\w+/)*\w+\.py", path) or "/tests/" in path:
+        if (
+            not re.fullmatch(
+                r"(?:networkx|src/packaging|packaging|more_itertools)/(?:\w+/)*\w+\.py",
+                path,
+            )
+            or "/tests/" in path
+        ):
             continue
         if path not in files:
             text = (root / path).read_text()

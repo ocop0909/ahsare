@@ -1,7 +1,7 @@
 name: NetworkX repository trial
 on:
   push:
-    branches: [blind/controls, blind/repair]
+    branches: [blind/controls, blind/repair, blind/extra-controls, blind/extra-repair]
 permissions:
   contents: read
 jobs:
@@ -29,13 +29,21 @@ jobs:
           echo "AHSARE_CLI=$AHSARE_CLI" >> "$GITHUB_ENV"
           cd "$GITHUB_WORKSPACE"
           python3 bench/blind/localize.py
-      - run: git clone -q --bare --shallow-since=2023-01-01 https://github.com/networkx/networkx.git "$RUNNER_TEMP/nx.git"
+      - name: Fetch isolated source history
+        run: |
+          if [[ "$GITHUB_REF_NAME" == blind/extra-* ]]; then
+            echo "BLIND_EXTRA=1" >> "$GITHUB_ENV"
+            git clone -q --bare --shallow-since=2019-01-01 https://github.com/pypa/packaging.git "$RUNNER_TEMP/packaging.git"
+            git clone -q --bare --shallow-since=2019-01-01 https://github.com/more-itertools/more-itertools.git "$RUNNER_TEMP/more-itertools.git"
+          else
+            git clone -q --bare --shallow-since=2023-01-01 https://github.com/networkx/networkx.git "$RUNNER_TEMP/nx.git"
+          fi
       - run: docker build -t blind-nx bench/blind
       - name: Run controls
-        if: github.ref_name == 'blind/controls'
+        if: endsWith(github.ref_name, 'controls')
         run: python3 bench/blind/runner.py
       - name: Repair from a failing test without the answer or target path
-        if: github.ref_name == 'blind/repair'
+        if: endsWith(github.ref_name, 'repair')
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"

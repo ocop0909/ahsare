@@ -15,16 +15,28 @@ root = "/tmp/tree"
 shutil.copytree("/src", root, symlinks=True)
 os.chdir(root)
 # Use each historical checkout's backend name and object, without installing it.
-meta = Path("networkx-0.dist-info")
-meta.mkdir()
-cfg = tomllib.loads(Path("pyproject.toml").read_text())
-group = cfg["project"]["entry-points"]["networkx.backends"]
-(meta / "entry_points.txt").write_text(
-    "[networkx.backends]\n"
-    + "".join(f"{key} = {value}\n" for key, value in group.items())
-)
-(meta / "METADATA").write_text("Name: networkx\nVersion: 0\n")
+if Path("networkx").is_dir():
+    meta = Path("networkx-0.dist-info")
+    meta.mkdir()
+    cfg = tomllib.loads(Path("pyproject.toml").read_text())
+    group = cfg["project"]["entry-points"]["networkx.backends"]
+    (meta / "entry_points.txt").write_text(
+        "[networkx.backends]\n"
+        + "".join(f"{key} = {value}\n" for key, value in group.items())
+    )
+    (meta / "METADATA").write_text("Name: networkx\nVersion: 0\n")
 sys.path.insert(0, root)
+if Path("src/packaging").is_dir():
+    sys.path.insert(0, root + "/src")
+if Path("packaging").is_dir() or Path("src/packaging").is_dir():
+    # pytest imports its own runner dependency before the target checkout.
+    for key in list(sys.modules):
+        if key == "packaging" or key.startswith("packaging."):
+            del sys.modules[key]
+    import packaging
+
+    assert packaging.__file__.startswith(root + "/")
+
 prefix = root + "/"
 mode = sys.argv[1]
 outcomes = Counter()
@@ -37,7 +49,17 @@ def trace(frame, event, arg):
     if event == "call":
         name = frame.f_code.co_filename
         if (
-            not name.startswith(prefix + "networkx/")
+            not name.startswith(
+                tuple(
+                    prefix + k
+                    for k in (
+                        "networkx/",
+                        "more_itertools/",
+                        "src/packaging/",
+                        "packaging/",
+                    )
+                )
+            )
             or "/tests/" in name
             or name.endswith(("/conftest.py", "/__init__.py"))
         ):

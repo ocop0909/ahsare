@@ -1,0 +1,79 @@
+[
+  {
+    "repo": "packaging",
+    "fix": "6da1c50d1354284da3b1cfe3ba6cf495162421ee",
+    "base": "8f13a4309aa620bf643cd508304f783b456e8c49",
+    "date": "2025-11-11",
+    "test": "tests/test_requirements.py"
+  },
+  {
+    "repo": "packaging",
+    "fix": "258202ed7f796bdb8a65252a66c3fbd3e69e97f6",
+    "base": "033854a05229074ddb191d67da1f8e0165e665da",
+    "date": "2025-08-21",
+    "test": "tests/test_utils.py"
+  },
+  {
+    "repo": "packaging",
+    "fix": "cf2cbe2aec28f87c6228a6fb136c27931c9af407",
+    "base": "a716c52b5f3ca9b4a512f538b80ced8ee01b2775",
+    "date": "2024-09-16",
+    "test": "tests/test_specifiers.py"
+  },
+  {
+    "repo": "packaging",
+    "fix": "57a6a7ff661930a8b0dde55663947b80cf3c196a",
+    "base": "7bcd6d8ec33f0a614f9d017d31be4b50ece1549a",
+    "date": "2024-01-12",
+    "test": "tests/test_structures.py"
+  },
+  {
+    "repo": "packaging",
+    "fix": "a2b3e346b03c0446df2ab8e7f9c997d65495dc6d",
+    "base": "992b3991b4797cf85802d8b44521273061e51840",
+    "date": "2023-11-21",
+    "test": "tests/test_tags.py"
+  },
+  {
+    "repo": "packaging",
+    "fix": "7013a6048fe13f5c937de33179763100a57d7658",
+    "base": "28c1a05d571d15a3c54c1dedc2ce0e503d486697",
+    "date": "2023-02-10",
+    "test": "tests/test_tags.py"
+  },
+  {
+    "repo": "packaging",
+    "fix": "e7ce051e9191c461e0a536a84c4d66a87518de66",
+    "base": "cb093310093edf691bc2dd263d623b660335c79a",
+    "date": "2022-12-07",
+    "test": "tests/test_requirements.py"
+  },
+  {
+    "repo": "packaging",
+    "fix": "c5f1db976c89074e5f18f15b04cfa21132161a73",
+    "base": "35c50dce0eee39c4f58074a4996bfbddeccebe57",
+    "date": "2022-03-16",
+    "test": "tests/test_markers.py"
+  },
+  {
+    "repo": "more-itertools",
+    "fix": "7de169f7ad39eb1f95f8358225476e6f1a59d3d7",
+    "base": "c834d6e4a0c4280b7b7750cb0de8dd8acb3d4c2c",
+    "date": "2025-07-14",
+    "test": "tests/test_more.py"
+  },
+  {
+    "repo": "more-itertools",
+    "fix": "5049304bdc8fe0049dcd520d163d107367cf5329",
+    "base": "084a2c6c659c4f6cd33f8c8306b333d1c24cb49f",
+    "date": "2022-02-02",
+    "test": "tests/test_more.py"
+  },
+  {
+    "repo": "more-itertools",
+    "fix": "76f51e4f11c9ff99ed080ca536fbd4735bbfae3f",
+    "base": "727f01d070190d0a1ea1135548c40f1f39b53857",
+    "date": "2021-07-12",
+    "test": "tests/test_more.py"
+  }
+]

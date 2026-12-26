@@ -217,7 +217,9 @@ def evaluate(case, root):
         original = (root / path).read_bytes()
         (root / path).write_bytes(data)
         try:
-            suite = check(root, "suite", "networkx")
+            suite = check(
+                root, "suite", "tests" if test.startswith("tests/") else "networkx"
+            )
         finally:
             (root / path).write_bytes(original)
         report[arm].update(
