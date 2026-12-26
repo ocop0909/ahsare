@@ -25,6 +25,13 @@ jobs:
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+      - name: Check published field measurements
+        run: |
+          python3 bench/field/test_report.py
+          python3 bench/field/report.py > "$RUNNER_TEMP/field-summary.json"
+          diff -u bench/field/results/summary.json "$RUNNER_TEMP/field-summary.json"
+          python3 bench/field/cases_table.py > "$RUNNER_TEMP/field-table.md"
+          diff -u bench/field/CASES.md "$RUNNER_TEMP/field-table.md"
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 

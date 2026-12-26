@@ -104,19 +104,61 @@ def summary(root):
         "retrieval": search(first, ARMS),
         "unique": search([r for r in first if r["copies"] == 1], ARMS),
     }
+    for filename, section in [("replay", "transport"), ("anchored", "anchored")]:
+        if not (root / (filename + ".jsonl")).exists():
+            continue
+        replay = load(root, filename, 71)
+        if section == "anchored":
+            for initial, later in zip(load(root, "replay", 71), replay, strict=True):
+                for key in ["id", "source", "reference", "gitTokens", "span"]:
+                    assert initial[key] == later[key]
+                assert later["editTokens"] >= initial["editTokens"]
+        assert [r["id"] for r in replay] == list(facts)
+        for r in replay:
+            assert r["source"] == facts[r["id"]]["source"]
+            assert r["span"] == (3 if r["id"] == "django__django-15851" else 1)
+            assert r["status"] in ("unchanged", "unexpected", "exact")
+            assert (
+                (r["status"] == "unchanged")
+                == (r["source"] == r["after"])
+                == (r["restored"] is None)
+            )
+            assert r["status"] != "exact" or r["after"] == r["reference"]
+        out[section] = {
+            "n": len(replay),
+            "outcomes": Counter(r["status"] for r in replay),
+            "restored": sum(r["restored"] is True for r in replay),
+            "gitTokens": sum(r["gitTokens"] for r in replay),
+            "editTokens": sum(r["editTokens"] for r in replay),
+            "gitTokensExact": sum(
+                r["gitTokens"] for r in replay if r["status"] == "exact"
+            ),
+            "editTokensExact": sum(
+                r["editTokens"] for r in replay if r["status"] == "exact"
+            ),
+        }
     if (root / "holdout.jsonl").exists():
         second = load(root, "holdout", 209)
         assert not set(facts).intersection(r["id"] for r in second)
         clean = [r for r in second if "excluded" not in r]
         out["holdout"] = {
             **search(clean, VIEWS),
+            "againstTitle": paired(
+                [{a: (r[a]["visible"], r[a]["tokens"]) for a in VIEWS} for r in clean],
+                "bm25_title",
+                "issue",
+            ),
             "excluded": Counter(r["excluded"] for r in second if "excluded" in r),
             "lines": sum(r["unique"] for r in clean),
             "hits": {a: sum(r[a]["hits"] for r in clean) for a in VIEWS},
         }
     if not (root / "paired.jsonl").exists():
         return out
-    out["repairs"] = repairs(load(root, "paired", 17), controls, facts, ARMS)
+    primary = load(root, "paired", 17)
+    if "transport" in out:
+        references = {r["id"]: r["reference"] for r in replay}
+        assert all(r["reference"] == references[r["control"]["id"]] for r in primary)
+    out["repairs"] = repairs(primary, controls, facts, ARMS)
     if (root / "full.jsonl").exists():
         views = load(root, "repair-views", 17)
         assert [r["id"] for r in views] == [r["id"] for r in controls]
@@ -128,6 +170,23 @@ def summary(root):
         out["exploratory"] = repairs(
             full, controls, {r["id"]: r for r in views}, VIEWS[-2:]
         )
+        if (root / "constrained.jsonl").exists():
+            constrained = load(root, "constrained", 17)
+            ordinary = {r["index"]: r for r in full}
+            joint = []
+            for row in constrained:
+                other = ordinary[row["index"]]
+                for key in ["control", "reference", "model"]:
+                    assert row[key] == other[key]
+                first = row["issue"]["attempts"][0]
+                assert first["input"] == other["issue"]["attempts"][0]["input"]
+                joint.append({**other, "constrained": row["issue"]})
+            out["grammar"] = repairs(
+                joint,
+                controls,
+                {v["id"]: {**v, "constrained": v["issue"]} for v in views},
+                ("issue", "constrained"),
+            )
     return out
 
 
@@ -178,12 +237,15 @@ def repairs(rows, controls, facts, arms):
         outcomes.append(record)
     for s in scores.values():
         s["tokens"] = s["input"] + s["output"]
+        s["tested"] = s["pass"] + s["regression"] + s["test"]
         s["successes"] = s["pass"]
         s["perCorrect"] = s["tokens"] / s["pass"] if s["pass"] else None
     return {"n": len(trials), "scores": scores, "paired": paired(outcomes, *arms)}
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run without -O to retain validation")
     print(
         json.dumps(
             summary(Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT),

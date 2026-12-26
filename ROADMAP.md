@@ -1,5 +1,9 @@
 # Ahsare Roadmap (`0.4.0-alpha.14` → `1.0`)
 
+[Historical field tests](bench/field/README.md) cover bounded source retrieval and reversible edits in nine Python projects for the first 71 tasks. The native packer matched all approved bytes and undo restored all 71 originals. In the separate model trial on 17 SymPy bugs, Qwen2.5-Coder-3B solved 0/17 with Ahsare and 0/17 with BM25. Total savings per successful repair remain unknown. The next trial needs unseen projects, an unknown target file and full test suites. Keep end-to-end savings open.
+
+[Geçmiş hata kayıtları](bench/field/README_TR.md) ile ilk 71 görevde dokuz Python projesinde kod arama ve geri alınabilir düzenleme sınandı. Onaylı 71 değişiklik birebir uygulandı ve dosyalar eksiksiz geri alındı. Ayrı bir deneyde Qwen2.5-Coder-3B, 17 SymPy hatasında hem Ahsare hem de BM25 ile 0/17 yaptı. Başarılı onarım başına toplam tasarruf bilinmiyor. Sonraki sınamada yeni projeler, başlangıçta bilinmeyen hedef dosya ve tam test takımları kullanılmalı. Uçtan uca tasarruf açık kalıyor.
+
 > **Türkçe Özet:** `0.4.0-alpha.14` bir alfa sürümdür. Bu belge yalnızca kodda gerçekten var olanları "tamamlanan" olarak listeler; `--jit` yalnız tamsayı/mantıksal programları kapsar, yorumlayıcının kendi makine kodu sayıları, listeleri, kayıtları ve çağrıları da kapsar, metin ve sözlük işini henüz kapsamaz; stüdyo, P2P, kuantum, TEE, veritabanı ve CRDT yoktur ([docs/VISION.md](docs/VISION.md) uzun vadeli bir vizyondur; bugünkü dil [docs/SPECIFICATION.md](docs/SPECIFICATION.md) içindedir). Test sayısı yazılmaz: durum için `cargo test --workspace` ve CI rozetine bakın. Açık işler: nvcc/gerçek GPU'da CUDA doğrulaması, NEON için CI kapsamı, miri ve kapsama güdümlü fuzzing, kalibrasyonlu nicemleme ve gerçek model doğruluk değerlendirmesi, daha fazla sürüm hedefi.
 
 ---

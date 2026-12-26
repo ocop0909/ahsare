@@ -20,6 +20,16 @@ We read what coding agents wrote and read in our own sessions. Of the characters
 
 Nothing is parsed and nothing is indexed beforehand: a definition is found by the line it begins on and ends where a line closes it at its own depth. That is how formatted code in 23 kinds of files is written; packed code is passed by.
 
+## Searching with an issue report
+
+```sh
+ahsare look --bytes 4000 --issue src/cart.py < issue.txt
+```
+
+Name one source file and send the report on standard input. Ahsare considers identifiers, the title, quoted lines and traceback frames naming this file. It opens only the supplied path. Output contains disjoint ranges of whole lines with their locations. The default 4,000-byte limit includes headers. This mode does not page with `--from`. See [the field test](../bench/field/README.md) for search and repair results.
+
+Tek bir kaynak dosyası belirtin ve hata raporunu standart girdiden gönderin. Ahsare kod adlarını, başlığı, alıntılanan satırları ve bu dosyayla eşleşen hata izlerini kullanır. Yalnızca belirtilen dosyayı açar. Konumlarıyla birlikte tam satırlar döner. Varsayılan 4.000 baytlık sınıra başlıklar dahildir. Bu kipte `--from` kullanılamaz. [Saha deneyinde](../bench/field/README_TR.md) arama ve onarım ayrı ölçülür.
+
 ## `ahsare edit`
 
 ```text
@@ -36,6 +46,16 @@ E
 ```
 
 A change is done only when its place is plain: a line that is there twice, or lines that do not follow each other, are named, and the rest is done. A Python file that could be read before and could not be afterwards is not written. When the head of a function changes, the places that call it are named. `ahsare undo` takes an edit back.
+
+### Pack an approved change / Onaylanan değişikliği kısaltma
+
+```sh
+ahsare edit --pack src/cart.py < approved.py > change.txt
+```
+
+With a local approved version, this prints the shortest preceding context that identifies the old span after trimming, plus the old and new lines. Ahsare checks the payload in memory. Review it before applying it with `ahsare edit < change.txt` to the same unchanged source. UTF-8 files, equal line counts, at most 32 changed-span lines and 32 context lines. [Usage and limitations](../bench/field/preview/README.md).
+
+Yerel onaylı sürüm hazırsa bu komut önceki ve yeni satırları, hedefi ayırt eden en kısa önceki bağlamla birlikte yazdırır. Sonucu bellekte denetler. Komutu inceleyin ve dosyanın değişmediğini doğruladıktan sonra `ahsare edit < change.txt` ile uygulayın. UTF-8 dosyalar aynı satır sayısında olmalı. Değişen bölüm ve bağlam ayrı ayrı en fazla 32 satır olabilir. [Kullanım ve sınırlar](../bench/field/preview/README.md).
 
 ## Three editing trials
 

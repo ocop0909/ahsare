@@ -34,3 +34,7 @@ Correction during replay. One of the 71 one-addition, one-deletion patches moves
 ## Exploratory context for repeated lines
 
 Three unchanged files in the transport control had repeated lines. Rerun all 71 cases starting from the original sources. Before sending the edit, include the shortest preceding context that makes the old span unique after stripping whitespace, up to 32 lines. Keep context, original indentation and paths in the count. Require exact bytes and undo. This tests a helper on known patches with observed failures, with no inference. Report the first control separately.
+
+## Native replication
+
+The development CLI implements the preceding-context rule with edit --pack. Feed each approved file on stdin, require the original to stay intact, compare the emitted bytes with the helper, run edit then undo, and compare the entire replay file with anchored.jsonl. This checks implementation parity on the same IDs.

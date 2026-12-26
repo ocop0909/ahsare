@@ -15,7 +15,13 @@ Run `node demo.mjs en` in the [preview kit](https://github.com/ocop0909/ahsare/r
 
 [Ön sürüm paketinde](https://github.com/ocop0909/ahsare/releases/tag/edits-preview-1) `node demo.mjs tr` çalıştırın. Altı ayrı işlemi tek onaylı toplu değişiklikle karşılaştırın ve yasaklı işlemi sınayın. Node.js 20+ ile çevrimdışı çalışır.
 
-<h3 align="center">Your agent reads a third fewer tokens, and gets the same answers right</h3>
+**[Historical Python patches](bench/field/README.md) · [Gerçek projelerin yamaları](bench/field/README_TR.md)**
+
+`ahsare edit --pack` reproduced 71/71 approved changes and restored all originals with `undo`. The edit payload used 31.6% fewer o200k_base tokens than a zero-context Git diff. In the separate model trial on 17 SymPy bugs, Qwen2.5-Coder-3B solved 0/17 with Ahsare and 0/17 with BM25. Total savings per successful repair remain unknown.
+
+`ahsare edit --pack` onaylı 71 değişikliğin tamamını üretti. `undo` ile 71 dosyanın tamamı geri alındı. Yama içeriği ek bağlamsız Git yamasına göre %31,6 daha az o200k_base token tuttu. Ayrı bir deneyde Qwen2.5-Coder-3B, 17 SymPy hatasında hem Ahsare hem de BM25 ile 0/17 yaptı. Başarılı onarım başına toplam tasarruf bilinmiyor.
+
+<h3 align="center">File summaries on six tasks with Claude Sonnet</h3>
 
 <p align="center">One call, <code>ahsare look</code>, tells an AI agent what it needs to know of its files. One binary with nothing else to install, which also runs the Python agents already write.</p>
 

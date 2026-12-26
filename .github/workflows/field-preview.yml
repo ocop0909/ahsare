@@ -1,0 +1,50 @@
+name: Field preview
+on:
+  push:
+    branches: [preview/field]
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, name: linux-x64, bin: ahsare}
+          - {os: macos-26, name: macos-arm64, bin: ahsare}
+          - {os: windows-latest, name: windows-x64, bin: ahsare.exe}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build, test both languages and package only the tested files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir kit out
+          cp LICENSE bench/field/preview/{README.md,demo.mjs} kit/
+          echo "$GITHUB_SHA" >kit/COMMIT
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            scripts/build_linux_release.sh kit/ahsare
+          else
+            cargo build --locked --release -p ahsare-cli
+            cp "target/release/${{ matrix.bin }}" kit/
+          fi
+          if [[ "$RUNNER_OS" == macOS ]]; then test "$(uname -m)" = arm64; fi
+          kit/${{ matrix.bin }} --version
+          node kit/demo.mjs en
+          node kit/demo.mjs tr
+          python3 - <<'PY'
+          import zipfile,pathlib
+          with zipfile.ZipFile('out/ahsare-field-${{ matrix.name }}.zip','w',zipfile.ZIP_DEFLATED) as z:
+              for p in sorted(pathlib.Path('kit').iterdir()):
+                  if p.is_file(): z.write(p,'ahsare-field/'+p.name)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: field-${{ matrix.name }}
+          path: out/*.zip
+          if-no-files-found: error

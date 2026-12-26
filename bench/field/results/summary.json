@@ -1,0 +1,875 @@
+{
+  "anchored": {
+    "editTokens": 2945,
+    "editTokensExact": 2945,
+    "gitTokens": 4308,
+    "gitTokensExact": 4308,
+    "n": 71,
+    "outcomes": {
+      "exact": 71
+    },
+    "restored": 71
+  },
+  "exploratory": {
+    "n": 17,
+    "paired": {
+      "baseline": "bm25_full",
+      "both": 0,
+      "candidate": "issue",
+      "deltaSuccess": 0,
+      "deltaSuccess95": [
+        0,
+        0
+      ],
+      "deltaTokens": 547,
+      "deltaTokens95": [
+        -1436,
+        2527
+      ],
+      "lost": 0,
+      "savingPerSuccess": null,
+      "savingPerSuccess95": null,
+      "undefinedDraws": 10000,
+      "won": 0
+    },
+    "scores": {
+      "bm25_full": {
+        "attempts": 34,
+        "exact": 0,
+        "first": 0,
+        "input": 50640,
+        "invalid": 6,
+        "match": 28,
+        "output": 1118,
+        "perCorrect": null,
+        "repeated": 6,
+        "successes": 0,
+        "tested": 0,
+        "tokens": 51758,
+        "visible": 7
+      },
+      "issue": {
+        "attempts": 34,
+        "exact": 0,
+        "first": 0,
+        "input": 50920,
+        "invalid": 8,
+        "match": 26,
+        "output": 1385,
+        "perCorrect": null,
+        "repeated": 6,
+        "successes": 0,
+        "tested": 0,
+        "tokens": 52305,
+        "visible": 8
+      }
+    }
+  },
+  "grammar": {
+    "n": 17,
+    "paired": {
+      "baseline": "issue",
+      "both": 0,
+      "candidate": "constrained",
+      "deltaSuccess": 0,
+      "deltaSuccess95": [
+        0,
+        0
+      ],
+      "deltaTokens": 1391,
+      "deltaTokens95": [
+        65,
+        2715
+      ],
+      "lost": 0,
+      "savingPerSuccess": null,
+      "savingPerSuccess95": null,
+      "undefinedDraws": 10000,
+      "won": 0
+    },
+    "scores": {
+      "constrained": {
+        "attempts": 34,
+        "edit": 9,
+        "exact": 0,
+        "first": 0,
+        "input": 51339,
+        "invalid": 2,
+        "output": 2357,
+        "perCorrect": null,
+        "repeated": 8,
+        "successes": 0,
+        "test": 23,
+        "tested": 23,
+        "tokens": 53696,
+        "visible": 8
+      },
+      "issue": {
+        "attempts": 34,
+        "exact": 0,
+        "first": 0,
+        "input": 50920,
+        "invalid": 8,
+        "match": 26,
+        "output": 1385,
+        "perCorrect": null,
+        "repeated": 6,
+        "successes": 0,
+        "tested": 0,
+        "tokens": 52305,
+        "visible": 8
+      }
+    }
+  },
+  "holdout": {
+    "againstTitle": {
+      "baseline": "bm25_title",
+      "both": 62,
+      "candidate": "issue",
+      "deltaSuccess": 3,
+      "deltaSuccess95": [
+        -9,
+        15
+      ],
+      "deltaTokens": 2945,
+      "deltaTokens95": [
+        1783,
+        4185
+      ],
+      "lost": 17,
+      "savingPerSuccess": 0.01131004294702731,
+      "savingPerSuccess95": [
+        -0.152061947402099,
+        0.15046486965402106
+      ],
+      "undefinedDraws": 0,
+      "won": 20
+    },
+    "byRepo": {
+      "astropy": {
+        "n": 6,
+        "scores": {
+          "bm25_full": {
+            "empty": 0,
+            "tokens": 5312,
+            "visible": 3
+          },
+          "bm25_title": {
+            "empty": 0,
+            "tokens": 5320,
+            "visible": 2
+          },
+          "issue": {
+            "empty": 0,
+            "tokens": 5534,
+            "visible": 5
+          },
+          "look_title": {
+            "empty": 0,
+            "tokens": 5595,
+            "visible": 0
+          }
+        }
+      },
+      "django": {
+        "n": 67,
+        "scores": {
+          "bm25_full": {
+            "empty": 0,
+            "tokens": 56599,
+            "visible": 40
+          },
+          "bm25_title": {
+            "empty": 0,
+            "tokens": 56166,
+            "visible": 51
+          },
+          "issue": {
+            "empty": 0,
+            "tokens": 57729,
+            "visible": 50
+          },
+          "look_title": {
+            "empty": 0,
+            "tokens": 42549,
+            "visible": 35
+          }
+        }
+      },
+      "matplotlib": {
+        "n": 8,
+        "scores": {
+          "bm25_full": {
+            "empty": 0,
+            "tokens": 7927,
+            "visible": 3
+          },
+          "bm25_title": {
+            "empty": 0,
+            "tokens": 7787,
+            "visible": 3
+          },
+          "issue": {
+            "empty": 0,
+            "tokens": 7802,
+            "visible": 3
+          },
+          "look_title": {
+            "empty": 0,
+            "tokens": 6865,
+            "visible": 1
+          }
+        }
+      },
+      "psf": {
+        "n": 1,
+        "scores": {
+          "bm25_full": {
+            "empty": 0,
+            "tokens": 868,
+            "visible": 0
+          },
+          "bm25_title": {
+            "empty": 0,
+            "tokens": 866,
+            "visible": 0
+          },
+          "issue": {
+            "empty": 0,
+            "tokens": 856,
+            "visible": 1
+          },
+          "look_title": {
+            "empty": 0,
+            "tokens": 718,
+            "visible": 1
+          }
+        }
+      },
+      "pydata": {
+        "n": 8,
+        "scores": {
+          "bm25_full": {
+            "empty": 0,
+            "tokens": 8282,
+            "visible": 3
+          },
+          "bm25_title": {
+            "empty": 0,
+            "tokens": 7315,
+            "visible": 4
+          },
+          "issue": {
+            "empty": 0,
+            "tokens": 7924,
+            "visible": 5
+          },
+          "look_title": {
+            "empty": 0,
+            "tokens": 6020,
+            "visible": 3
+          }
+        }
+      },
+      "pylint-dev": {
+        "n": 1,
+        "scores": {
+          "bm25_full": {
+            "empty": 0,
+            "tokens": 870,
+            "visible": 1
+          },
+          "bm25_title": {
+            "empty": 0,
+            "tokens": 860,
+            "visible": 1
+          },
+          "issue": {
+            "empty": 0,
+            "tokens": 927,
+            "visible": 1
+          },
+          "look_title": {
+            "empty": 0,
+            "tokens": 333,
+            "visible": 1
+          }
+        }
+      },
+      "pytest-dev": {
+        "n": 5,
+        "scores": {
+          "bm25_full": {
+            "empty": 0,
+            "tokens": 4513,
+            "visible": 4
+          },
+          "bm25_title": {
+            "empty": 0,
+            "tokens": 4562,
+            "visible": 4
+          },
+          "issue": {
+            "empty": 0,
+            "tokens": 4691,
+            "visible": 3
+          },
+          "look_title": {
+            "empty": 0,
+            "tokens": 3216,
+            "visible": 4
+          }
+        }
+      },
+      "scikit-learn": {
+        "n": 5,
+        "scores": {
+          "bm25_full": {
+            "empty": 0,
+            "tokens": 4906,
+            "visible": 2
+          },
+          "bm25_title": {
+            "empty": 0,
+            "tokens": 4784,
+            "visible": 2
+          },
+          "issue": {
+            "empty": 0,
+            "tokens": 4750,
+            "visible": 2
+          },
+          "look_title": {
+            "empty": 0,
+            "tokens": 3424,
+            "visible": 4
+          }
+        }
+      },
+      "sphinx-doc": {
+        "n": 11,
+        "scores": {
+          "bm25_full": {
+            "empty": 0,
+            "tokens": 10307,
+            "visible": 4
+          },
+          "bm25_title": {
+            "empty": 0,
+            "tokens": 10124,
+            "visible": 5
+          },
+          "issue": {
+            "empty": 0,
+            "tokens": 10526,
+            "visible": 5
+          },
+          "look_title": {
+            "empty": 0,
+            "tokens": 6272,
+            "visible": 4
+          }
+        }
+      },
+      "sympy": {
+        "n": 14,
+        "scores": {
+          "bm25_full": {
+            "empty": 0,
+            "tokens": 14918,
+            "visible": 6
+          },
+          "bm25_title": {
+            "empty": 0,
+            "tokens": 14470,
+            "visible": 7
+          },
+          "issue": {
+            "empty": 0,
+            "tokens": 14460,
+            "visible": 7
+          },
+          "look_title": {
+            "empty": 0,
+            "tokens": 12252,
+            "visible": 10
+          }
+        }
+      }
+    },
+    "excluded": {
+      "no deletion": 77,
+      "no unique deletion": 6
+    },
+    "hits": {
+      "bm25_full": 184,
+      "bm25_title": 203,
+      "issue": 220,
+      "look_title": 173
+    },
+    "lines": 372,
+    "n": 126,
+    "paired": {
+      "baseline": "bm25_full",
+      "both": 56,
+      "candidate": "issue",
+      "deltaSuccess": 16,
+      "deltaSuccess95": [
+        4,
+        27
+      ],
+      "deltaTokens": 697,
+      "deltaTokens95": [
+        -680,
+        1967
+      ],
+      "lost": 10,
+      "savingPerSuccess": 0.1902224734811322,
+      "savingPerSuccess95": [
+        0.051671613465196,
+        0.31744137029198716
+      ],
+      "undefinedDraws": 0,
+      "won": 26
+    },
+    "scores": {
+      "bm25_full": {
+        "empty": 0,
+        "tokens": 114502,
+        "visible": 66
+      },
+      "bm25_title": {
+        "empty": 0,
+        "tokens": 112254,
+        "visible": 79
+      },
+      "issue": {
+        "empty": 0,
+        "tokens": 115199,
+        "visible": 82
+      },
+      "look_title": {
+        "empty": 0,
+        "tokens": 87244,
+        "visible": 63
+      }
+    }
+  },
+  "repairs": {
+    "n": 17,
+    "paired": {
+      "baseline": "bm25",
+      "both": 0,
+      "candidate": "ahsare",
+      "deltaSuccess": 0,
+      "deltaSuccess95": [
+        0,
+        0
+      ],
+      "deltaTokens": -13820,
+      "deltaTokens95": [
+        -19889,
+        -8417
+      ],
+      "lost": 0,
+      "savingPerSuccess": null,
+      "savingPerSuccess95": null,
+      "undefinedDraws": 10000,
+      "won": 0
+    },
+    "scores": {
+      "ahsare": {
+        "attempts": 34,
+        "exact": 0,
+        "first": 0,
+        "input": 34864,
+        "invalid": 9,
+        "match": 25,
+        "output": 1555,
+        "perCorrect": null,
+        "repeated": 8,
+        "successes": 0,
+        "tested": 0,
+        "tokens": 36419,
+        "visible": 8
+      },
+      "bm25": {
+        "attempts": 34,
+        "exact": 0,
+        "first": 0,
+        "input": 49013,
+        "invalid": 8,
+        "match": 26,
+        "output": 1226,
+        "perCorrect": null,
+        "repeated": 11,
+        "successes": 0,
+        "tested": 0,
+        "tokens": 50239,
+        "visible": 9
+      }
+    }
+  },
+  "retrieval": {
+    "byRepo": {
+      "astropy": {
+        "n": 3,
+        "scores": {
+          "ahsare": {
+            "empty": 0,
+            "tokens": 2221,
+            "visible": 0
+          },
+          "bm25": {
+            "empty": 0,
+            "tokens": 2667,
+            "visible": 1
+          }
+        }
+      },
+      "django": {
+        "n": 33,
+        "scores": {
+          "ahsare": {
+            "empty": 0,
+            "tokens": 19489,
+            "visible": 20
+          },
+          "bm25": {
+            "empty": 0,
+            "tokens": 27668,
+            "visible": 22
+          }
+        }
+      },
+      "matplotlib": {
+        "n": 3,
+        "scores": {
+          "ahsare": {
+            "empty": 0,
+            "tokens": 1934,
+            "visible": 1
+          },
+          "bm25": {
+            "empty": 0,
+            "tokens": 2784,
+            "visible": 2
+          }
+        }
+      },
+      "psf": {
+        "n": 1,
+        "scores": {
+          "ahsare": {
+            "empty": 0,
+            "tokens": 813,
+            "visible": 0
+          },
+          "bm25": {
+            "empty": 0,
+            "tokens": 900,
+            "visible": 0
+          }
+        }
+      },
+      "pydata": {
+        "n": 4,
+        "scores": {
+          "ahsare": {
+            "empty": 0,
+            "tokens": 3198,
+            "visible": 3
+          },
+          "bm25": {
+            "empty": 0,
+            "tokens": 3659,
+            "visible": 3
+          }
+        }
+      },
+      "pytest-dev": {
+        "n": 1,
+        "scores": {
+          "ahsare": {
+            "empty": 0,
+            "tokens": 931,
+            "visible": 0
+          },
+          "bm25": {
+            "empty": 0,
+            "tokens": 895,
+            "visible": 0
+          }
+        }
+      },
+      "scikit-learn": {
+        "n": 2,
+        "scores": {
+          "ahsare": {
+            "empty": 0,
+            "tokens": 1074,
+            "visible": 1
+          },
+          "bm25": {
+            "empty": 0,
+            "tokens": 1819,
+            "visible": 1
+          }
+        }
+      },
+      "sphinx-doc": {
+        "n": 7,
+        "scores": {
+          "ahsare": {
+            "empty": 0,
+            "tokens": 4740,
+            "visible": 3
+          },
+          "bm25": {
+            "empty": 0,
+            "tokens": 5883,
+            "visible": 2
+          }
+        }
+      },
+      "sympy": {
+        "n": 17,
+        "scores": {
+          "ahsare": {
+            "empty": 0,
+            "tokens": 9729,
+            "visible": 8
+          },
+          "bm25": {
+            "empty": 0,
+            "tokens": 16993,
+            "visible": 9
+          }
+        }
+      }
+    },
+    "n": 71,
+    "paired": {
+      "baseline": "bm25",
+      "both": 27,
+      "candidate": "ahsare",
+      "deltaSuccess": -4,
+      "deltaSuccess95": [
+        -13,
+        5
+      ],
+      "deltaTokens": -19139,
+      "deltaTokens95": [
+        -24358,
+        -14292
+      ],
+      "lost": 13,
+      "savingPerSuccess": 0.22500755164977204,
+      "savingPerSuccess95": [
+        0.008117259908112517,
+        0.38814601185984565
+      ],
+      "undefinedDraws": 0,
+      "won": 9
+    },
+    "scores": {
+      "ahsare": {
+        "empty": 0,
+        "tokens": 44129,
+        "visible": 36
+      },
+      "bm25": {
+        "empty": 0,
+        "tokens": 63268,
+        "visible": 40
+      }
+    }
+  },
+  "transport": {
+    "editTokens": 2865,
+    "editTokensExact": 2740,
+    "gitTokens": 4308,
+    "gitTokensExact": 4115,
+    "n": 71,
+    "outcomes": {
+      "exact": 68,
+      "unchanged": 3
+    },
+    "restored": 68
+  },
+  "unique": {
+    "byRepo": {
+      "astropy": {
+        "n": 3,
+        "scores": {
+          "ahsare": {
+            "empty": 0,
+            "tokens": 2221,
+            "visible": 0
+          },
+          "bm25": {
+            "empty": 0,
+            "tokens": 2667,
+            "visible": 1
+          }
+        }
+      },
+      "django": {
+        "n": 30,
+        "scores": {
+          "ahsare": {
+            "empty": 0,
+            "tokens": 17805,
+            "visible": 18
+          },
+          "bm25": {
+            "empty": 0,
+            "tokens": 25407,
+            "visible": 21
+          }
+        }
+      },
+      "matplotlib": {
+        "n": 3,
+        "scores": {
+          "ahsare": {
+            "empty": 0,
+            "tokens": 1934,
+            "visible": 1
+          },
+          "bm25": {
+            "empty": 0,
+            "tokens": 2784,
+            "visible": 2
+          }
+        }
+      },
+      "psf": {
+        "n": 1,
+        "scores": {
+          "ahsare": {
+            "empty": 0,
+            "tokens": 813,
+            "visible": 0
+          },
+          "bm25": {
+            "empty": 0,
+            "tokens": 900,
+            "visible": 0
+          }
+        }
+      },
+      "pydata": {
+        "n": 4,
+        "scores": {
+          "ahsare": {
+            "empty": 0,
+            "tokens": 3198,
+            "visible": 3
+          },
+          "bm25": {
+            "empty": 0,
+            "tokens": 3659,
+            "visible": 3
+          }
+        }
+      },
+      "pytest-dev": {
+        "n": 1,
+        "scores": {
+          "ahsare": {
+            "empty": 0,
+            "tokens": 931,
+            "visible": 0
+          },
+          "bm25": {
+            "empty": 0,
+            "tokens": 895,
+            "visible": 0
+          }
+        }
+      },
+      "scikit-learn": {
+        "n": 2,
+        "scores": {
+          "ahsare": {
+            "empty": 0,
+            "tokens": 1074,
+            "visible": 1
+          },
+          "bm25": {
+            "empty": 0,
+            "tokens": 1819,
+            "visible": 1
+          }
+        }
+      },
+      "sphinx-doc": {
+        "n": 7,
+        "scores": {
+          "ahsare": {
+            "empty": 0,
+            "tokens": 4740,
+            "visible": 3
+          },
+          "bm25": {
+            "empty": 0,
+            "tokens": 5883,
+            "visible": 2
+          }
+        }
+      },
+      "sympy": {
+        "n": 16,
+        "scores": {
+          "ahsare": {
+            "empty": 0,
+            "tokens": 8961,
+            "visible": 7
+          },
+          "bm25": {
+            "empty": 0,
+            "tokens": 15917,
+            "visible": 8
+          }
+        }
+      }
+    },
+    "n": 67,
+    "paired": {
+      "baseline": "bm25",
+      "both": 25,
+      "candidate": "ahsare",
+      "deltaSuccess": -5,
+      "deltaSuccess95": [
+        -14,
+        4
+      ],
+      "deltaTokens": -18254,
+      "deltaTokens95": [
+        -23360,
+        -13538
+      ],
+      "lost": 13,
+      "savingPerSuccess": 0.19921748394492045,
+      "savingPerSuccess95": [
+        -0.031068635508377795,
+        0.36762169713371284
+      ],
+      "undefinedDraws": 0,
+      "won": 8
+    },
+    "scores": {
+      "ahsare": {
+        "empty": 0,
+        "tokens": 41677,
+        "visible": 33
+      },
+      "bm25": {
+        "empty": 0,
+        "tokens": 59931,
+        "visible": 38
+      }
+    }
+  }
+}
