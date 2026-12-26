@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 from cases import ROOT, digest, raw_file, select
+from compact import anchor
 from search import CLI
 
 
@@ -64,7 +65,8 @@ def replay(r):
         call("git", "apply", "--unidiff-zero", "--whitespace=nowarn", "-", data=diff)
         assert file.read_bytes() == expected
         file.write_bytes(original)
-        change = f"@ {path}\n".encode() + body(b" ")
+        prefix = anchor(left, start, end) if os.getenv("FIELD_ANCHOR") == "1" else b""
+        change = f"@ {path}\n".encode() + prefix + body(b" ")
         apply = call(CLI, "edit", data=change, check=False)
         after = file.read_bytes()
         status = (

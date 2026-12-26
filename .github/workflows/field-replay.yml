@@ -1,7 +1,7 @@
 name: Transport historical one-line changes
 on:
   push:
-    branches: [field/replay]
+    branches: [field/replay, field/anchor]
 permissions:
   contents: read
 jobs:
@@ -26,6 +26,9 @@ jobs:
       - name: Compare exact bytes and undo with the public preview
         run: |
           export FIELD="$RUNNER_TEMP/field" AHSARE_CLI="$RUNNER_TEMP/ahsare-edits/ahsare"
+          if [[ "$GITHUB_REF_NAME" == field/anchor ]]; then
+            export FIELD_ANCHOR=1
+          fi
           python3 bench/field/replay.py > replay.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
