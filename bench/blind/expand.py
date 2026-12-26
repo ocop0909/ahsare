@@ -1,6 +1,7 @@
 """Exploratory test-informed follow-up. No model or Git access during search."""
 
 import ast
+import os
 import re
 
 from localize import PROGRAM, ahsare, rank, reproducer
@@ -8,10 +9,33 @@ from runner import check, checkout, digest, grade, run
 from solve import patch, try_one
 
 
+def exception_pairs(text, actual, errors):
+    """Allow a new attribute only on the same module imported by the source."""
+    aliases = {
+        n.asname or n.name.split(".")[0]
+        for stmt in ast.parse(text).body
+        if isinstance(stmt, ast.Import)
+        for n in stmt.names
+    }
+    pairs = []
+    for expected in errors:
+        if expected == actual or not re.fullmatch(
+            r"(?:[a-zA-Z]\w*\.)?[A-Z]\w*", expected
+        ):
+            continue
+        module, _, name = expected.rpartition(".")
+        if module and module in aliases and actual.startswith(module + "."):
+            pairs.append([actual, expected])
+    return pairs
+
+
 def options(root, trace, example):
     rows = rank(root, trace, example)
     files = {}
     errors = re.findall(r"\braises\(\s*([\w.]+)", example)
+    exception_only = os.environ.get("BLIND_EXCEPTION") == "1"
+    if exception_only and not errors:
+        return [], []
     lookup = {(p, n) for _, (p, n, _) in rows}
     for path, line, fail, ok, order in trace:
         if (
@@ -50,6 +74,13 @@ def options(root, trace, example):
         )
         pairs = []
         raised = re.match(r"\s*raise\s+([\w.]+)", body)
+        if exception_only:
+            if raised:
+                pairs = exception_pairs("\n".join(lines), raised[1], errors)
+                if pairs:
+                    inputs.append([body, [], pairs])
+                    indexes.append(i)
+            continue
         if raised:
             for e in errors:
                 if e != raised[1] and e in "\n".join(lines):
@@ -57,7 +88,7 @@ def options(root, trace, example):
         inputs.append([body, args, pairs])
         indexes.append(i)
 
-        def add(cost, new):
+        def add(cost, new, body=body, score=score, i=i):
             if new != body:
                 pool.append((cost, -score, i, new))
 
@@ -93,6 +124,8 @@ def options(root, trace, example):
     answer = ahsare(inputs, PROGRAM.with_name("repair_context.ahs"))
     for i, changes in zip(indexes, answer, strict=True):
         for cost, new in changes:
+            if exception_only and cost != 0:
+                continue
             if new != rows[i][1][2]:
                 pool.append((cost, -rows[i][0], i, new))
     return rows, list(dict.fromkeys((i, new) for cost, _, i, new in sorted(pool)))

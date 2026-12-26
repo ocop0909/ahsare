@@ -27,3 +27,7 @@ After seeing the first execution traces, the public failing tests and the upstre
 ## Transfer check
 
 Before reviewing the second-pass results, freeze nine more records from three projects unused in either round. Use the same first-parent selection as the additional projects for 2021–2025. Endpoints are pallets/click fb0a8e1a6283e5267478120a6cc0a01909fff3b0, python-attrs/attrs bc28ba9b990378ae74de9243aba5adcad562f9f7 and pallets/jinja b09c8735acaa4c2672efd24a254c417c161c0ded. Load the checkout from src and require its imported module to resolve there. Apply the same two searches independently and run the paired model. Use this set to check transfer, not to tune. Keep the results separate.
+
+## Expected exception types
+
+An exploratory follow-up for the first 21 IDs only. The first context pass required the expected exception name to appear elsewhere in the source file. Also permit a class named by pytest.raises when the raised and expected types share a module alias declared by that source file. Test only these new proposals. No production path, task-specific symbol or patch is used to generate them. Report separately because this rule was motivated by a failing test in this set.

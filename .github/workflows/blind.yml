@@ -1,7 +1,7 @@
 name: NetworkX repository trial
 on:
   push:
-    branches: [blind/controls, blind/repair, blind/extra-controls, blind/extra-repair, blind/extra-retry, blind/context, blind/extra-context, blind/transfer]
+    branches: [blind/controls, blind/repair, blind/extra-controls, blind/extra-repair, blind/extra-retry, blind/context, blind/extra-context, blind/transfer, blind/exception, blind/extra-exception]
 permissions:
   contents: read
 jobs:
@@ -54,6 +54,9 @@ jobs:
           mv result.jsonl control.jsonl
           python3 bench/blind/expand.py
           mv result.jsonl context.jsonl
+      - name: Check expected exception types on imported modules
+        if: endsWith(github.ref_name, 'exception')
+        run: BLIND_EXCEPTION=1 python3 bench/blind/expand.py
       - name: Explore context rules
         if: endsWith(github.ref_name, 'context')
         run: python3 bench/blind/expand.py
