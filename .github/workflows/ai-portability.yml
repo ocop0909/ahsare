@@ -18,6 +18,12 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p ahsare-cli
+      - name: Verify Turkish and English requests and safe changes
+        shell: bash
+        run: |
+          cli=target/release/ahsare
+          if [[ -f "$cli.exe" ]]; then cli="$cli.exe"; fi
+          node scripts/check_intent.mjs "$cli" ai-results
       - name: Train and verify Ahsare function completions on 124 tasks
         shell: bash
         run: |
@@ -88,6 +94,7 @@ jobs:
         with:
           path: results
           merge-multiple: true
+      - run: node scripts/check_intent.mjs compare results
       - run: node scripts/check_codegen.mjs compare results
       - run: node scripts/check_extended.mjs compare results
       - run: node scripts/ai_portability.mjs compare results/linux.json results/darwin.json results/win32.json

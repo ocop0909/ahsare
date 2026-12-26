@@ -1,0 +1,218 @@
+import "codegen"
+
+# All offsets refer to original Unicode scalar positions. Punctuation inside
+# a number belongs to that number. Keep the original text out of source code.
+fn intent_tokens(text: String, lang: String) -> List:
+    assert lang=="en" or lang=="tr", "E_LANG"
+    assert len(text)>0 and len(text)<=512, "E_SIZE"
+    var out = []
+    var i = 0
+    while i<len(text):
+        let start = i
+        let c = text[i]
+        if c.isalpha():
+            while i<len(text) and text[i].isalpha(): i += 1
+        elif "0123456789".contains(c):
+            while i<len(text) and ("0123456789".contains(text[i]) or (".,".contains(text[i]) and i+1<len(text) and "0123456789".contains(text[i+1]))): i += 1
+        else:
+            i += 1
+        var token = text[start:i].replace("İ","i").replace("’","'")
+        if lang=="tr": token = token.replace("I","ı")
+        token = token.lower()
+        if len(token.trim())>0: out.push([token,start,i])
+    assert len(out)<=96, "E_SIZE"
+    return out
+
+fn intent_norm(text: String, lang: String) -> List:
+    return [t[0] for t in intent_tokens(text,lang)]
+
+fn intent_match(words: List, i: Int, pattern: List) -> Bool:
+    return len(pattern)>0 and i+len(pattern)<=len(words) and words[i:i+len(pattern)]==pattern
+
+fn intent_digits(s: String) -> Bool:
+    if len(s)==0: return false
+    for i in 0..len(s):
+        if not "0123456789".contains(s[i]): return false
+    return true
+
+# Parse a locale-specific amount into hundredths without a floating point step.
+fn intent_amount(text: String, lang: String) -> Int:
+    let decimal = "," if lang=="tr" else "."
+    let grouping = "." if lang=="tr" else ","
+    let pieces = text.split(decimal)
+    if len(pieces)>2 or len(text)>16: return -1
+    let groups = pieces[0].split(grouping)
+    if len(groups)>1 and (len(groups[0])>3 or len(pieces)==1 and len(groups)==2): return -1
+    for i in 0..len(groups):
+        if not intent_digits(groups[i]) or (i>0 and len(groups[i])!=3): return -1
+    let whole = "".join(groups)
+    if len(whole)>9: return -1
+    var fraction = "0"
+    if len(pieces)==2:
+        if len(pieces[1])>2 or not intent_digits(pieces[1]): return -1
+        fraction = pieces[1]+"0" if len(pieces[1])==1 else pieces[1]
+    return int(whole)*100+int(fraction)
+
+# Return [next position, amount in storage units or percent, percent flag, suffix].
+fn intent_quantity(words: List, start: Int, lang: String, unit: String) -> List:
+    var i = start
+    var percent = words[i]=="%" or words[i]=="yüzde"
+    if percent: i += 1
+    if i>=len(words): return [start,-1,false,""]
+    let raw = intent_amount(words[i],lang)
+    if raw<0: return [start,-1,false,""]
+    i += 1
+    var scale = unit
+    var suffix = ""
+    if i<len(words):
+        let word = words[i]
+        if word=="%" and not percent:
+            percent = true
+            i += 1
+        elif ["₺","tl","try","lira","liradan","liraya"].contains(word):
+            if percent: return [start,-1,false,""]
+            scale = "TRY"
+            if word=="liradan": suffix = "from"
+            if word=="liraya": suffix = "to"
+            i += 1
+        elif ["kuruş","kurus","kuruştan","kuruşa"].contains(word):
+            if percent: return [start,-1,false,""]
+            scale = "kurus"
+            if word=="kuruştan": suffix = "from"
+            if word=="kuruşa": suffix = "to"
+            i += 1
+    if lang=="tr" and i+1<len(words) and words[i]=="'" and suffix=="":
+        let ending = words[i+1]
+        if ["den","dan","ten","tan"].contains(ending): suffix = "from"
+        if ["e","a","ye","ya"].contains(ending): suffix = "to"
+        if suffix!="": i += 2
+    if unit!=scale and (unit=="count" or scale=="count"): return [start,-1,false,""]
+    let numerator = raw*100 if scale=="TRY" and unit=="kurus" else raw
+    let divisor = 10000 if scale=="kurus" and unit=="TRY" else 100
+    if numerator%divisor!=0: return [start,-1,false,""]
+    return [i,numerator//divisor,percent,suffix]
+
+fn intent_grammar(lines: List) -> List:
+    var rules = []
+    var seen = []
+    for line in lines:
+        if len(line.trim())>0:
+            let row = line.trim().split("|")
+            assert len(row)==3 and ["tr","en"].contains(row[0]), "E_GRAMMAR"
+            let key = [row[0],row[2]]
+            assert not seen.contains(key), "E_DUPLICATE"
+            seen.push(key)
+            rules.push(row)
+    return rules
+
+fn intent_error(reason: String):
+    return {"status":"stop","reason":reason}
+
+# The native caller rechecks the ID, current threshold, operator and guard.
+fn intent_plan(id: String, field: String, guard: String, unit: String, op: String, old: Int, action: String, amount: Int, percent: Bool, pattern: String, spans: List):
+    if old<0 or old>999999999 or amount<0 or amount>999999999: return intent_error("E_RANGE")
+    var delta = amount
+    if percent:
+        if not ["add","sub"].contains(action) or amount>100: return intent_error("E_PERCENT")
+        if (old*amount)%100!=0: return intent_error("E_FRACTION")
+        delta = (old*amount)//100
+    var next = amount
+    if action=="add": next = old+delta
+    elif action=="sub": next = old-delta
+    elif action=="up" and next<=old: return intent_error("E_DIRECTION")
+    elif action=="down" and next>=old: return intent_error("E_DIRECTION")
+    elif ["ge","gt","le","lt"].contains(action):
+        let lower = ["ge","gt"].contains(action)
+        if lower!=[">",">="].contains(op): return intent_error("E_DIRECTION")
+        if lower:
+            if action=="gt": next += 1
+            if op==">": next -= 1
+        else:
+            if action=="lt": next -= 1
+            if op=="<": next += 1
+    elif not ["set","up","down"].contains(action): return intent_error("E_ACTION")
+    if next<0 or next>999999999: return intent_error("E_RANGE")
+    return {"status":"candidate","id":id,"field":field,"guard":guard,"unit":unit,"operator":op,"old":old,"value":next,"action":action,"preserve":"otherwise","pattern":pattern,"spans":spans}
+
+fn intent_alias(words: List, i: Int, aliases: List, lang: String) -> Int:
+    var best = 0
+    for alias in aliases:
+        let part = intent_norm(alias,lang)
+        if len(part)>best and intent_match(words,i,part): best = len(part)
+    return best
+
+# Each request must match an entire template. A name match alone never
+# authorizes an edit. Return a candidate per matching rule, including ties.
+fn intent_parse(text: String, lang: String, rule, grammar: List):
+    let tokens = intent_tokens(text,lang)
+    let words = [t[0] for t in tokens]
+    var end = len(words)
+    if end>0 and words[end-1]==".": end -= 1
+    let keeps = ["diğer üyeler aynı kalsın","diğer hiçbir şeyi değiştirme","diğerlerine dokunma"] if lang=="tr" else ["leave other members unchanged","keep everything else unchanged","change nothing else"]
+    for keep in keeps:
+        let tail = keep.split()
+        if end>len(tail) and words[end-len(tail):end]==tail:
+            end -= len(tail)
+            if end>0 and [".",","].contains(words[end-1]): end -= 1
+            break
+    # Ignore unrelated units and qualifiers before diagnosing this rule.
+    var present = false
+    for term in rule["terms"]:
+        let phrase = intent_norm(term,lang)
+        for pos in 0..end:
+            if intent_match(words,pos,phrase): present = true
+    if not present: return intent_error("E_TARGET")
+    var pattern = []
+    var spans = []
+    var amounts = []
+    var i = 0
+    var scope = false
+    var target = false
+    while i<end:
+        let start = i
+        let t = intent_alias(words,i,rule["terms"],lang)
+        let g = intent_alias(words,i,rule["scopes"],lang)
+        var slot = ""
+        if t>0 and g>0: return intent_error("E_AMBIGUOUS")
+        if t>0:
+            if target: return intent_error("E_TARGET")
+            target = true
+            slot = "T"
+            i += t
+        elif g>0:
+            if scope: return intent_error("E_SCOPE")
+            scope = true
+            slot = "C"
+            i += g
+        elif words[i][0].isdigit() or ["%","yüzde"].contains(words[i]):
+            let amount = intent_quantity(words,i,lang,rule["unit"])
+            if amount[0]<=i: return intent_error("E_AMOUNT")
+            amounts.push(amount)
+            slot = "N"
+            i = amount[0]
+        elif words[i]=="," and i>0 and scope:
+            i += 1
+        else:
+            pattern.push(words[i])
+            i += 1
+        if slot!="":
+            pattern.push(slot)
+            spans.push([slot,tokens[start][1],tokens[i-1][2]])
+    if not target: return intent_error("E_TARGET")
+    let phrase = " ".join(pattern)
+    var action = ""
+    for entry in grammar:
+        if entry[0]==lang and entry[2]==phrase: action = entry[1]
+    if action=="": return intent_error("E_GRAMMAR")
+    if len(amounts)<1 or len(amounts)>2: return intent_error("E_AMOUNT")
+    let last = amounts[len(amounts)-1]
+    if len(amounts)==2:
+        if amounts[0][2] or last[2]: return intent_error("E_PERCENT")
+        if lang=="tr" and (amounts[0][3]!="from" or last[3]!="to"): return intent_error("E_AMOUNT")
+        if amounts[0][1]!=rule["old"]: return intent_error("E_OLD")
+    elif last[3]!="": return intent_error("E_AMOUNT")
+    if scope and rule["guard"]=="": return intent_error("E_SCOPE")
+    let plan = intent_plan(rule["id"],rule["field"],rule["guard"],rule["unit"],rule["operator"],rule["old"],action,last[1],last[2],phrase,spans)
+    if plan["status"]=="candidate" and rule["guard"]!="" and not scope:
+        plan["status"] = "ask"
+    return plan

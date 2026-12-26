@@ -1,0 +1,111 @@
+en|set|set T to N
+en|set|change T to N
+en|set|make T N
+en|set|set T at N
+en|set|set the T to N
+en|set|change the T to N
+en|set|set T limit to N
+en|set|set T to N for C
+en|set|set T to N only for C
+en|set|set T for C to N
+en|set|only for C set T to N
+en|set|for C set T to N
+en|set|change T for C to N
+en|set|change T from N to N
+en|set|change T for C from N to N
+en|down|lower T from N to N
+en|down|reduce T from N to N
+en|down|lower T for C from N to N
+en|down|lower the T for C from N to N
+en|down|lower the T threshold for C from N to N
+en|down|lower T from N to N for C
+en|down|lower T from N to N only for C
+en|down|reduce T for C from N to N
+en|down|only for C reduce T from N to N
+en|up|increase T from N to N
+en|up|raise T from N to N
+en|up|raise T for C from N to N
+en|add|increase T by N
+en|add|raise T by N
+en|add|add N to T
+en|add|raise T for C by N
+en|add|increase T for C by N
+en|sub|reduce T by N
+en|sub|lower T by N
+en|sub|decrease T by N
+en|sub|subtract N from T
+en|sub|reduce T for C by N
+en|sub|decrease T for C by N
+en|sub|lower T for C by N
+en|ge|allow T at least N
+en|ge|set T to at least N
+en|ge|T at least N
+en|ge|T for C at least N
+en|ge|allow T for C at least N
+en|gt|allow T above N
+en|gt|T above N
+en|gt|T over N
+en|gt|T for C above N
+en|le|allow T up to N
+en|le|T at most N
+en|le|set T to at most N
+en|le|T up to N
+en|lt|allow T below N
+en|lt|T below N
+en|lt|T under N
+tr|set|T N yap
+tr|set|T N olsun
+tr|set|T sınırını N yap
+tr|set|T limitini N yap
+tr|set|T değerini N yap
+tr|set|T N olarak ayarla
+tr|set|T N olarak değiştir
+tr|set|T N olarak belirle
+tr|set|T N olarak güncelle
+tr|set|T sınırı N olsun
+tr|set|T için N belirle
+tr|set|C için T N yap
+tr|set|C için T N olsun
+tr|set|C için T sınırını N yap
+tr|set|sadece C için T N yap
+tr|set|yalnız C için T N yap
+tr|set|yalnızca C için T N yap
+tr|set|C için T N N çek
+tr|set|C için T sınırını N N çek
+tr|set|C T sınırını N N çek
+tr|set|T N N çek
+tr|set|T sınırını N N çek
+tr|down|C için T N N indir
+tr|down|C için T sınırını N N indir
+tr|down|C T sınırını N N indir
+tr|down|T N N indir
+tr|down|T sınırını N N indir
+tr|up|T N N yükselt
+tr|up|T sınırını N N yükselt
+tr|up|C için T N N yükselt
+tr|add|T N artır
+tr|add|T N arttır
+tr|add|T N yükselt
+tr|add|T sınırını N artır
+tr|add|C için T N artır
+tr|add|C için T sınırını N artır
+tr|sub|T N azalt
+tr|sub|T N düşür
+tr|sub|T sınırını N düşür
+tr|sub|T sınırını N azalt
+tr|sub|C için T N azalt
+tr|sub|C için T sınırını N azalt
+tr|sub|C için T N düşür
+tr|ge|T en az N
+tr|ge|T N ve üzeri
+tr|ge|T için en az N
+tr|ge|C için T en az N
+tr|ge|C için T N ve üzeri
+tr|gt|T N üzeri
+tr|gt|T için N üzeri
+tr|gt|C için T N üzeri
+tr|le|T en fazla N
+tr|le|T en çok N
+tr|le|T için en fazla N
+tr|lt|T N altı
+tr|lt|T için N altı

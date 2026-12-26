@@ -1,0 +1,24 @@
+en|set|set the T at N
+en|set|change the T from N to N
+en|set|for C change T to N
+en|set|set the T for C to N
+en|sub|reduce the T by N
+en|sub|for C reduce T by N
+en|add|increase the T by N
+en|add|for C raise T by N
+en|gt|set T above N
+en|ge|T for C at least N please
+en|lt|set T below N
+en|le|allow T at most N
+tr|set|T sınırını N olarak belirle
+tr|set|T limitini N olarak ayarla
+tr|set|C için T sınırı N olsun
+tr|set|C için T N olarak ayarla
+tr|sub|T limitini N azalt
+tr|sub|C için T limitini N düşür
+tr|add|T limitini N artır
+tr|add|C için T limitini N artır
+tr|gt|T N üzeri olsun
+tr|ge|T en az N olsun
+tr|lt|T N altı olsun
+tr|le|T en fazla N olsun

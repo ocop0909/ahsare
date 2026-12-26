@@ -1,0 +1,7 @@
+import "@ai/intent_model"
+fn main() uses FS:
+    let args = sys.argv
+    assert len(args)==3, "E_ARGS"
+    let seed = int(args[2])
+    assert seed>0 and seed<2147483647, "E_SEED"
+    print(json_encode(intent_train(file_read(args[1]).split("\n"),seed)))

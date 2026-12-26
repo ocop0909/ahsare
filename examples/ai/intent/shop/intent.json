@@ -1,0 +1,12 @@
+{
+  "SHIP": {
+    "unit": "TRY",
+    "terms": {"tr": ["ücretsiz kargo", "ücretsiz kargoyu"], "en": ["free shipping", "free delivery"]},
+    "scope": {"tr": ["altın üyeler", "altın üyelerin"], "en": ["gold members", "gold customers"]},
+    "guard": "gold=true"
+  },
+  "CAP": {
+    "unit": "count",
+    "terms": {"tr": ["kapasite", "kapasiteyi"], "en": ["capacity"]}
+  }
+}

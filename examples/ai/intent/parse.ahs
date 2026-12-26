@@ -1,0 +1,15 @@
+import "@ai/intent"
+
+fn main() uses FS:
+    let args = sys.argv
+    let grammar = intent_grammar(file_read(args[1]).split("\n"))
+    for i in 0..512:
+        let line = sys.stdin.readline()
+        if line=="": return
+        assert len(line)<=65536, "E_SIZE"
+        let req = json_decode_exact(line)
+        if req[0]=="tokens":
+            print(json_encode(intent_tokens(req[2],req[1])))
+        else:
+            print(json_encode([intent_parse(req[2],req[1],rule,grammar) for rule in req[3]]))
+    assert sys.stdin.readline()=="", "E_LIMIT"

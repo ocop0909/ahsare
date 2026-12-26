@@ -1,0 +1,7 @@
+# @id SHIP
+fn shipping(gold: Bool, total: Int) -> Bool:
+    return gold and total >= 500
+
+# @id CAP
+fn capacity(n: Int) -> Bool:
+    return n <= 80

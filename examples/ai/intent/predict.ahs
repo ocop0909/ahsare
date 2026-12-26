@@ -1,0 +1,12 @@
+import "@ai/intent_model"
+fn main() uses FS:
+    let args = sys.argv
+    assert len(args)==2, "E_ARGS"
+    let model = intent_load(file_read(args[1]))
+    for i in 0..512:
+        let line = sys.stdin.readline()
+        if line=="": return
+        assert len(line)<=1024, "E_SIZE"
+        let row = json_decode_exact(line)
+        print(json_encode(intent_predict(model,row[0],row[1])))
+    assert sys.stdin.readline()=="", "E_LIMIT"

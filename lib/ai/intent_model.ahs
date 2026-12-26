@@ -1,0 +1,95 @@
+import "intent"
+
+fn intent_actions() -> List:
+    return ["set","up","down","add","sub","gt","ge","lt","le"]
+
+fn intent_features(lang: String, pattern: String) -> List:
+    let words = pattern.split()
+    var features = [lang]
+    for i in 0..len(words):
+        let word = words[i]
+        features.push(word)
+        if i>0: features.push(words[i-1]+"_"+word)
+    return features
+
+# Mask both target and scope as 'arg'. The slot model learns their
+# positions from neighbors. Its outputs never supply free-form identifiers.
+fn role_features(lang: String, pattern: String) -> List:
+    let words = pattern.split()
+    var masked = ["^"]
+    var names = 0
+    for word in words:
+        if word=="T" or word=="C": names += 1
+        masked.push("arg" if word=="T" or word=="C" else word)
+    masked.push("$")
+    var rows = []
+    for i in 1..len(masked)-1:
+        if ["arg","N"].contains(masked[i]):
+            let context = masked[i]+str(names)
+            let lookahead = masked[i+2] if i+2<len(masked) else "$"
+            rows.push([lang,masked[i],"before_"+masked[i-1],"after_"+masked[i+1],"at_"+str(i),context,context+"_"+masked[i+1],"next_"+masked[i+1]+"_"+lookahead])
+    return rows
+
+fn intent_vector(terms: List, features: List) -> List:
+    var row = [0.0]*len(terms)
+    for f in features:
+        let at = code_id(terms,f)
+        if at>=0: row[at] = 1.0
+    return row
+
+fn intent_head(rows: List, labels: List, classes: List, seed: Int):
+    var terms = []
+    for row in rows:
+        for f in row:
+            if not terms.contains(f): terms.push(f)
+    for i in 0..len(classes):
+        assert labels.contains(i), "E_CLASS"
+    let x = [intent_vector(terms,row) for row in rows]
+    let fit = fit_operations(x,labels,len(classes),seed)
+    return {"terms":terms,"classes":classes,"weights":fit[0],"loss":fit[2]}
+
+fn intent_train(lines: List, seed: Int):
+    var ops = []
+    var labels = []
+    var slots = []
+    var tags = []
+    let roles = ["T","C","N"]
+    let grammar = intent_grammar(lines)
+    for row in grammar:
+        let id = code_id(intent_actions(),row[1])
+        assert id>=0, "E_CLASS"
+        labels.push(id)
+        ops.push(intent_features(row[0],row[2]))
+        for features in role_features(row[0],row[2]): slots.push(features)
+        for word in row[2].split():
+            if roles.contains(word): tags.push(code_id(roles,word))
+    return {"format":"ahsare.intent.v1","seed":seed,"operations":intent_head(ops,labels,intent_actions(),seed),"roles":intent_head(slots,tags,roles,seed)}
+
+fn intent_load(raw: String):
+    assert len(raw)<=262144, "E_SIZE"
+    let model = json_decode_exact(raw)
+    assert model["format"]=="ahsare.intent.v1" and model["operations"]["classes"]==intent_actions(), "E_MODEL"
+    assert model["roles"]["classes"]==["T","C","N"], "E_MODEL"
+    for head in [model["operations"],model["roles"]]:
+        assert len(head["terms"])>0 and len(head["terms"])<=512, "E_SIZE"
+        assert dims(head["weights"])==[len(head["terms"]),len(head["classes"])], "E_SHAPE"
+        for row in head["weights"]:
+            for v in row:
+                assert type(v)=="Float" and abs(v)<=100.0, "E_WEIGHT"
+    return model
+
+fn intent_label(head, features: List) -> List:
+    let x = intent_vector(head["terms"],features)
+    let scores = softmax(matmul([x],head["weights"])[0])
+    let id = label_of(scores)
+    return [head["classes"][id],scores[id]]
+
+fn intent_predict(model, lang: String, pattern: String):
+    let prediction = intent_label(model["operations"],intent_features(lang,pattern))
+    var confidence = prediction[1]
+    var roles = []
+    for row in role_features(lang,pattern):
+        let pair = intent_label(model["roles"],row)
+        roles.push(pair[0])
+        confidence = min(confidence,pair[1])
+    return {"action":prediction[0],"roles":roles,"confidence":confidence}

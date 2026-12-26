@@ -1,0 +1,16 @@
+en|sub|decrease the T by N
+en|add|raise the T by N
+en|set|for C make T N
+en|set|set the T limit to N
+en|lt|allow T under N
+en|gt|allow T over N
+en|ge|set the T to at least N
+en|le|set the T to at most N
+tr|sub|T değerini N düşür
+tr|add|T değerini N artır
+tr|set|T değerini N olarak ayarla
+tr|set|C için T değerini N yap
+tr|lt|T için N altı olsun
+tr|gt|T için N üzeri olsun
+tr|ge|T için en az N olsun
+tr|le|T için en çok N olsun

@@ -1,0 +1,51 @@
+# Read-only operations over integer thresholds. Select the input with
+# the most balanced split of the remaining hypotheses.
+fn accepts(op: String, edge: Int, x: Int) -> Bool:
+    if op=="<": return x<edge
+    if op=="<=": return x<=edge
+    if op==">": return x>edge
+    if op==">=": return x>=edge
+    raise "E_OPERATOR"
+
+fn partition(candidates: List):
+    var best = []
+    var score = 0
+    var first = []
+    for c in candidates:
+        let x = c[1] if c[0]=="<" or c[0]==">=" else c[1]+1
+        var yes = 0
+        for other in candidates:
+            if accepts(other[0],other[1],x): yes += 1
+        let split = min(yes,len(candidates)-yes)
+        if split>0 and len(first)==0: first = [x,yes]
+        if split>score or (split>0 and split==score and x<best[0]):
+            best = [x,yes]
+            score = split
+    return {"best":best,"first":first}
+
+fn infer(candidates: List, examples: List):
+    assert len(candidates)>0 and len(candidates)<=128 and len(examples)<=64, "E_LIMIT"
+    var left = []
+    for c in candidates:
+        var keep = true
+        for pair in examples:
+            if accepts(c[0],c[1],pair[0])!=pair[1]: keep = false
+        if keep and not left.contains(c): left.push(c)
+    return {"candidates":left,"question":partition(left)}
+
+fn boundary(op: String, old: Int, value: Int) -> List:
+    var points = []
+    for x in [old-1,old,old+1,value-1,value,value+1]:
+        let row = [x,accepts(op,old,x),accepts(op,value,x)]
+        if not points.contains(row): points.push(row)
+    return points
+
+fn main():
+    for i in 0..512:
+        let line = sys.stdin.readline()
+        if line=="": return
+        let row = json_decode_exact(line)
+        if row[0]=="infer": print(json_encode(infer(row[1],row[2])))
+        elif row[0]=="edges": print(json_encode(boundary(row[1],row[2],row[3])))
+        else: raise "E_REQUEST"
+    assert sys.stdin.readline()=="", "E_LIMIT"

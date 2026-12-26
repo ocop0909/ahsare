@@ -1,0 +1,6 @@
+[package]
+name = "intent_tasks"
+version = "0.1.0"
+
+[dependencies]
+ai = { path = "../../../lib/ai", version = "0.1" }
