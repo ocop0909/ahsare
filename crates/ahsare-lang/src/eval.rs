@@ -201,8 +201,19 @@ pub(crate) fn walk_place<'v>(
                             let crate::list::Items::Int(ns) = t.items() else {
                                 unreachable!("checked just above")
                             };
+                            if is_last && insert_last_map_key {
+                                // Found or added in one search: the key's text is written
+                                // once, and copied only for a new entry.
+                                let map = crate::value::to_change(map);
+                                let at = crate::map_keys::with_int_tuple_key(
+                                    ns.iter().copied(),
+                                    |k| map.place_formless(k),
+                                );
+                                curr = map.value_at_mut(at).expect("a position the map gave");
+                                continue;
+                            }
                             crate::map_keys::with_int_tuple_key(ns.iter().copied(), |k| {
-                                map.position(k)
+                                map.find_formless(k)
                             })
                         }
                         other => {

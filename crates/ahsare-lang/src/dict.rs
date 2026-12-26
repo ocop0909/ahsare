@@ -772,6 +772,37 @@ impl Dict {
         }
     }
 
+    /// [`Dict::find`] of a key with no `True`, `False` or whole `Float` in it, such as the
+    /// key of a tuple of whole numbers ([`crate::map_keys::with_int_tuple_key`]): its hash is
+    /// the text's own, so the key is not looked over for such forms first
+    /// (docs/DESIGN_V197.md).
+    #[inline]
+    pub(crate) fn find_formless(&self, key: &str) -> Option<usize> {
+        if self.index.is_empty() {
+            return self.find(key);
+        }
+        self.find_hashed(key, text_hash(key))
+    }
+
+    /// The entry number of `key` (as [`Dict::find_formless`] takes it), added with `()` when
+    /// it is not there: one search and one hash, and the key copied only when it is new.
+    pub(crate) fn place_formless(&mut self, key: &str) -> usize {
+        let h = if self.index.is_empty() {
+            if let Some(at) = self.find(key) {
+                return at;
+            }
+            None
+        } else {
+            let h = text_hash(key);
+            if let Some(at) = self.find_hashed(key, h) {
+                return at;
+            }
+            Some(h)
+        };
+        self.push_new_hashed(Text::from(key), Value::Unit, h);
+        self.entries.len() - 1
+    }
+
     /// The entry number of the whole-number key `n`: no key is written, and the number's hash,
     /// which no other number shares, settles it.
     #[inline]
