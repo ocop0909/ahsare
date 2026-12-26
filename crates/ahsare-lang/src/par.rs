@@ -32,6 +32,9 @@ pub(crate) const PAR_FORK: &str = "__par_fork";
 
 /// `__par_fork_try()`: whether [`PAR_FORK`] may make its two calls side by side here.
 pub(crate) const PAR_FORK_TRY: &str = "__par_fork_try";
+/// `__par_ints(a, b)`: whether both are whole numbers, so a counted `while` may run as the
+/// loop over the range it counts through (docs/DESIGN_V176.md).
+pub(crate) const PAR_INTS: &str = "__par_ints";
 /// `__par_ok(elements, i, element)`: whether the value at `i` of a part `__par_pre` made in
 /// checked mode was worked out from this same element (docs/DESIGN_V129.md).
 pub(crate) const PAR_OK: &str = "__par_ok";
@@ -649,7 +652,7 @@ impl<'a> Effects<'a> {
     }
 
     fn call_safe(&self, name: &str, args: &[Expr]) -> bool {
-        if name == PAR_MAP || name == PAR_PRE || name == PAR_OK || name == PAR_FORK || name == PAR_FORK_TRY || aot_made(name) {
+        if name == PAR_MAP || name == PAR_PRE || name == PAR_OK || name == PAR_FORK || name == PAR_FORK_TRY || name == PAR_INTS || aot_made(name) {
             return true;
         }
         if self.fns.contains_key(name) {
@@ -1566,6 +1569,20 @@ fn rewrite_loops(
             }
             _ => {}
         }
+        // A counted `while` whose loop would be taken as a `for`: run as that loop, with
+        // the original kept for counts that are not whole numbers (docs/DESIGN_V176.md).
+        // The `for` is worked out ahead here; the `while` kept for other counts is not
+        // looked at again.
+        if let Some(mut stmts) = while_as_for(&body[k], effects, count) {
+            if let Some(Stmt::If { then_body, .. }) = stmts.last_mut() {
+                rewrite_loops(then_body, effects, made, count);
+            }
+            let len = stmts.len();
+            body.splice(k..=k, stmts);
+            k += len;
+            changed = true;
+            continue;
+        }
         let Stmt::For {
             var,
             iter,
@@ -1872,6 +1889,262 @@ fn few_passes(iter: &Expr) -> bool {
         }
         Expr::ListLit(items, _) => (items.len() as i64) < FEW,
         _ => false,
+    }
+}
+
+/// `i = ..; while i < n: ..; i += 1`, `n` a whole number nothing in the loop changes: the
+/// loop counts through `i..n`, so it is
+///
+/// ```text
+/// __while_s_N = i
+/// __while_n_N = n            (n + 1 for `i <= n`)
+/// if __par_ints(__while_s_N, __while_n_N):
+///     for __while_k_N in __while_s_N..__while_n_N:
+///         i = __while_k_N
+///         ..
+///     if i < __while_n_N:
+///         i = __while_n_N
+/// else:
+///     while i < n: ..; i += 1
+/// ```
+///
+/// made only when [`loop_fit`] takes that `for`. `i` ends where the `while` leaves it: at
+/// `n` after a pass, unchanged without one, at the failing pass's count after an error. The
+/// body may not leave the loop, skip the count with `continue`, set `i` or the names of `n`
+/// other than by the count, or call one of the program's functions that changes anything;
+/// `n` must read only names and plain values, or `len` of a name.
+fn while_as_for(st: &Stmt, effects: &Effects<'_>, count: &mut usize) -> Option<Vec<Stmt>> {
+    use crate::ast::{BinOp, CompoundOp};
+    let Stmt::While { cond, body, line } = st else {
+        return None;
+    };
+    let line = *line;
+    let Expr::Binary { op, left, right, .. } = cond else {
+        return None;
+    };
+    let (Expr::Var(i, _), end) = (&**left, &**right) else {
+        return None;
+    };
+    let inclusive = match op {
+        BinOp::Lt => false,
+        BinOp::Le => true,
+        _ => return None,
+    };
+    // The count, last.
+    let (last, rest) = body.split_last()?;
+    let counts = match last {
+        Stmt::CompoundAssign {
+            name,
+            op: CompoundOp::AddAssign,
+            value: Expr::IntLit(1, _),
+            ..
+        } => name == i,
+        Stmt::Assign {
+            name,
+            value:
+                Expr::Binary {
+                    op: BinOp::Add,
+                    left,
+                    right,
+                    ..
+                },
+            ..
+        } => name == i && matches!(&**left, Expr::Var(n, _) if n == i) && matches!(&**right, Expr::IntLit(1, _)),
+        _ => false,
+    };
+    if !counts || rest.is_empty() {
+        return None;
+    }
+    // The names `n` reads.
+    let mut end_names = BTreeSet::new();
+    let plain = match end {
+        Expr::IntLit(..) => true,
+        Expr::Var(n, _) => {
+            end_names.insert(n.clone());
+            true
+        }
+        Expr::Call { name, args, .. } if name == "len" => match args.as_slice() {
+            [Expr::Var(n, _)] => {
+                end_names.insert(n.clone());
+                true
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    if !plain || end_names.contains(i) {
+        return None;
+    }
+    // Nothing in the body leaves, skips the count, or changes `i` or `n`.
+    fn stays(body: &[Stmt], inner_loop: bool) -> bool {
+        body.iter().all(|s| match s {
+            Stmt::Break { .. } | Stmt::Continue { .. } => inner_loop,
+            Stmt::Return { .. } => false,
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => stays(then_body, inner_loop) && stays(else_body, inner_loop),
+            Stmt::Try { body, handler, .. } => stays(body, inner_loop) && stays(handler, inner_loop),
+            Stmt::While { body, .. } | Stmt::For { body, .. } => stays(body, true),
+            _ => true,
+        })
+    }
+    if !stays(rest, false) {
+        return None;
+    }
+    let mut touched = HashSet::new();
+    set_names(rest, &mut touched);
+    if touched.contains(i) || end_names.iter().any(|n| touched.contains(n)) {
+        return None;
+    }
+    let mut unsafe_call = false;
+    stmt_exprs(rest, &mut |e| {
+        visit(e, &mut |x| match x {
+            Expr::Call { .. } if effects.calls_program(x) && !effects.expr_safe(x) => unsafe_call = true,
+            // A method of a name `n` reads (`xs.append(..)`), or a call handed it whole.
+            Expr::MethodCall { target, .. } => {
+                if matches!(&**target, Expr::Var(n, _) if end_names.contains(n)) {
+                    unsafe_call = true;
+                }
+            }
+            Expr::Call { name, args, .. }
+                if name != "len"
+                    && args
+                        .iter()
+                        .any(|a| matches!(a, Expr::Var(n, _) if end_names.contains(n))) =>
+            {
+                unsafe_call = true;
+            }
+            _ => {}
+        })
+    });
+    if unsafe_call {
+        return None;
+    }
+    let n = *count + 1;
+    let (start_name, end_name, var) = (
+        format!("__while_s_{n}"),
+        format!("__while_n_{n}"),
+        format!("__while_k_{n}"),
+    );
+    let v = |s: &str| Expr::Var(s.to_string(), line);
+    let iter = Expr::Range {
+        start: Box::new(v(&start_name)),
+        end: Box::new(v(&end_name)),
+        line,
+    };
+    let mut inner = vec![Stmt::Assign {
+        name: i.clone(),
+        value: v(&var),
+        line,
+    }];
+    inner.extend(rest.iter().cloned());
+    loop_fit(&var, &iter, &inner, effects, true, true)?;
+    // Taken: the loop on the next look works it out ahead under its own number.
+    let end_value = if inclusive {
+        Expr::Binary {
+            op: BinOp::Add,
+            left: Box::new(end.clone()),
+            right: Box::new(Expr::IntLit(1, line)),
+            line,
+        }
+    } else {
+        end.clone()
+    };
+    *count = n;
+    if std::env::var_os("AHSARE_PAR_DEBUG").is_some() {
+        eprintln!("par: while on line {line} counts through a range");
+    }
+    let let_ = |name: &str, value: Expr| Stmt::Let {
+        name: name.to_string(),
+        ty: None,
+        value,
+        line,
+    };
+    Some(vec![
+        let_(&start_name, Expr::Var(i.clone(), line)),
+        let_(&end_name, end_value),
+        Stmt::If {
+            cond: Expr::Call {
+                name: PAR_INTS.to_string(),
+                args: vec![v(&start_name), v(&end_name)],
+                line,
+            },
+            then_body: vec![
+                Stmt::For {
+                    var,
+                    iter,
+                    body: inner,
+                    line,
+                },
+                Stmt::If {
+                    cond: Expr::Binary {
+                        op: BinOp::Lt,
+                        left: Box::new(Expr::Var(i.clone(), line)),
+                        right: Box::new(v(&end_name)),
+                        line,
+                    },
+                    then_body: vec![Stmt::Assign {
+                        name: i.clone(),
+                        value: v(&end_name),
+                        line,
+                    }],
+                    else_body: Vec::new(),
+                    line,
+                },
+            ],
+            else_body: vec![st.clone()],
+            line,
+        },
+    ])
+}
+
+/// Every name the statements set, and every name whose list, map or record they change in
+/// place (`xs[k] = ..`, `p.x = ..`).
+fn set_names(body: &[Stmt], out: &mut HashSet<String>) {
+    fn root(e: &Expr) -> Option<&String> {
+        match e {
+            Expr::Var(n, _) => Some(n),
+            Expr::Index { target, .. } | Expr::FieldAccess { target, .. } => root(target),
+            _ => None,
+        }
+    }
+    for s in body {
+        match s {
+            Stmt::Let { name, .. } | Stmt::Assign { name, .. } | Stmt::CompoundAssign { name, .. } => {
+                out.insert(name.clone());
+            }
+            Stmt::IndexAssign { target, .. } | Stmt::FieldAssign { target, .. } => {
+                if let Some(n) = root(target) {
+                    out.insert(n.clone());
+                }
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                set_names(then_body, out);
+                set_names(else_body, out);
+            }
+            Stmt::While { body, .. } => set_names(body, out),
+            Stmt::For { var, body, .. } => {
+                out.insert(var.clone());
+                set_names(body, out);
+            }
+            Stmt::Try {
+                body,
+                handler,
+                err_name,
+                ..
+            } => {
+                out.extend(err_name.iter().cloned());
+                set_names(body, out);
+                set_names(handler, out);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -2410,7 +2683,16 @@ fn loop_fit(
     };
     let rest = if alias.is_some() { &inner[1..] } else { inner };
     let elem = alias.clone().unwrap_or_else(|| var.to_string());
-    if let Some(fit) = fit_with(&elem, alias.is_some(), rest, inner, &[], &[], iter, effects, guarded, checked) {
+    // A call that reads the loop's own name beside the alias would get it as a captured
+    // name, with the value it had before the loop: then the loop is looked at as written.
+    let fit = fit_with(&elem, alias.is_some(), rest, inner, &[], &[], iter, effects, guarded, checked)
+        .filter(|fit| alias.is_none() || !fit.captured.iter().any(|c| c == var))
+        .or_else(|| {
+            alias
+                .as_ref()
+                .and_then(|_| fit_with(var, false, inner, inner, &[], &[], iter, effects, guarded, checked))
+        });
+    if let Some(fit) = fit {
         return Some(at_place(fit, iter));
     }
     // `for a, b in zip(xs, ys):`, which the front end writes as a loop over the places of
