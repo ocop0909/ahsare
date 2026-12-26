@@ -6,3 +6,5 @@ COPY probe.py /probe.py
 WORKDIR /tmp
 ENV PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTHONHASHSEED=0 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 HOME=/tmp
 ENTRYPOINT ["python","-B","/probe.py"]
+ARG HOLDOUT_YEAR=0
+RUN if [ "$HOLDOUT_YEAR" = "1" ]; then pip install --only-binary=:all: numpy==2.2.6 scipy==1.15.3 hypothesis==6.135.9 cloudpickle==3.1.1 pympler==1.1 typing-extensions==4.14.0; fi

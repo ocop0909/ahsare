@@ -64,7 +64,9 @@ jobs:
         run: |
           set -eo pipefail
           test ! -d bench/blind/results
-          docker build -t blind-nx bench/blind
+          year=0
+          if [[ "${{ matrix.id }}" == holdout-* ]]; then year=1; fi
+          docker build --build-arg HOLDOUT_YEAR="$year" -t blind-nx bench/blind
           python3 bench/blind/replay.py "$RUNNER_TEMP/original" "${{ matrix.test }}" | tee ${{ matrix.id }}.json
       - uses: actions/upload-artifact@v4
         with:

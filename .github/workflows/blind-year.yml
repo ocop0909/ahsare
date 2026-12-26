@@ -40,9 +40,7 @@ jobs:
       - name: Install dependencies for the later checkouts
         run: |
           cd bench/blind
-          cp Dockerfile "$RUNNER_TEMP/dockerfile"
-          echo 'RUN pip install --only-binary=:all: numpy==2.2.6 scipy==1.15.3 hypothesis==6.135.9 cloudpickle==3.1.1 pympler==1.1 typing-extensions==4.14.0' >> "$RUNNER_TEMP/dockerfile"
-          docker build -f "$RUNNER_TEMP/dockerfile" -t blind-nx .
+          docker build --build-arg HOLDOUT_YEAR=1 -t blind-nx .
       - run: python3 bench/blind/fresh.py
       - uses: actions/upload-artifact@v4
         if: always()
