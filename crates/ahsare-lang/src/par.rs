@@ -2351,6 +2351,12 @@ pub(crate) fn aot_rewrite(program: &Program) -> AotRewrite {
         let effects = Effects::new(program);
         let recursive = effects.recursive();
         let python = crate::effects::reads_as_python(program);
+        // The cores the built program will have, read where it is built: the machine it
+        // usually runs on. `AHSARE_THREADS=1` keeps it on one.
+        let cores = match std::env::var("AHSARE_THREADS").ok().and_then(|t| t.parse::<usize>().ok()) {
+            Some(n) if n > 0 => n,
+            _ => std::thread::available_parallelism().map_or(1, |n| n.get()),
+        };
         let mut rewrite = |e: &mut Expr| {
             let Expr::ListComp {
                 item,
@@ -2426,10 +2432,12 @@ pub(crate) fn aot_rewrite(program: &Program) -> AotRewrite {
             if recursive.contains(f.name.as_str()) {
                 // Two calls of a function that calls itself, side by side
                 // (docs/DESIGN_V184.md). A function of plain numbers in a program of
-                // Ahsare's own rules stays as written: the typed backend makes it plain C,
-                // faster on one core than this on several. Python's whole numbers have no
-                // bound, so its programs take the dynamic backend anyway.
-                if python || !numbers_only(&f.body) {
+                // Ahsare's own rules stays as written only where one core is all there is:
+                // the typed backend makes it plain C, about 15% faster on one core, and the
+                // calls side by side over twice as fast on two or more (docs/DESIGN_V191.md).
+                // Python's whole numbers have no bound, so its programs take the dynamic
+                // backend anyway.
+                if python || !numbers_only(&f.body) || cores > 1 {
                     fork_stmts(&mut f.body, &effects, &mut loops.forked, &mut loops.forks);
                 }
                 continue;
