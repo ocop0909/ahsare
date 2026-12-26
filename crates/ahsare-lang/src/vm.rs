@@ -4096,6 +4096,24 @@ fn ocall_method(
     found
 }
 
+impl AhsareInterpreter {
+    /// The function an operator calls for `left`: its class's own method where it has one
+    /// (`ocall_method`), else the operator's function `f` (docs/DESIGN_V194.md).
+    #[cfg_attr(
+        not(all(feature = "jit", not(target_arch = "wasm32"))),
+        allow(dead_code)
+    )]
+    pub(crate) fn ocall_target(&mut self, code: &Compiled, f: u32, op: BinOp, left: &Value) -> u32 {
+        match left {
+            Value::Model(r) => {
+                let at = std::ptr::from_ref(code) as usize;
+                ocall_method(&mut self.ocall_cache, at, &code.fns, f, op, r).unwrap_or(f)
+            }
+            _ => f,
+        }
+    }
+}
+
 fn operator_of(name: &str) -> Option<BinOp> {
     Some(match name.strip_prefix("__py_o_")? {
         "add" => BinOp::Add,
