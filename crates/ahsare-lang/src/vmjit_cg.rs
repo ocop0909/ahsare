@@ -4579,7 +4579,7 @@ impl<'a> Cg<'a> {
     }
 
     /// [`Op::OCall`]: two numbers as [`Self::bin`]; anything else is the call, made by
-    /// [`ahs_ocall`] without handing the instruction over (docs/DESIGN_V190.md).
+    /// [`ahs_ocall`] without handing the instruction over (docs/DESIGN_V191.md).
     fn ocall(&mut self, st: &mut St, op: BinOp, base: usize, dst: usize) -> bool {
         let (a, b) = (Src::temp(base as u32), Src::temp(base as u32 + 1));
         if matches!(

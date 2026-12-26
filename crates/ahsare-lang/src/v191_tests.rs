@@ -1,4 +1,4 @@
-//! Tests for docs/DESIGN_V190.md: an operator on objects inside machine code calls the
+//! Tests for docs/DESIGN_V191.md: an operator on objects inside machine code calls the
 //! method itself, with what the instruction list gives.
 
 use std::path::Path;

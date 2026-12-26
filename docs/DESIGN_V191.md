@@ -1,4 +1,4 @@
-# DESIGN V190: an operator on objects inside machine code calls the method itself
+# DESIGN V191: an operator on objects inside machine code calls the method itself
 
 ## What was slow
 
