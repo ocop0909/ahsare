@@ -1,0 +1,25 @@
+import "@ai/session"
+import "@ai/baselines"
+
+# Fixed transfer experiment. No updates or model selection on this set.
+fn main() uses FS:
+    let args = sys.argv
+    assert len(args)==3, "train transfer"
+    let train = read_docs(args[1])
+    let test = read_docs(args[2])
+    let session = read_session(false)
+    let header = session[0]
+    let meta = provenance(header["training"],train)
+    let vocab = header["vocab"]
+    assert vocab==alphabet(train), "E_ALPHABET"
+    assert header["step"]==576 and header["plan"]["width"]==64, "E_TRANSFER_PLAN"
+    var wins = 0
+    var losses = 0
+    for doc in test:
+        for a in train:
+            assert not similar(a,doc), "overlapping documents"
+        let score = language_score(session[1],[doc],vocab)
+        let base = bigram_loss(train,[doc],vocab)
+        if score < base: wins += 1
+        if score > base: losses += 1
+    print("seed",header["plan"]["seed"],"wins",wins,"losses",losses,"nats/byte",language_score(session[1],test,vocab),"bigram",bigram_loss(train,test,vocab))

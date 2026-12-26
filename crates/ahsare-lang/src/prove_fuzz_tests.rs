@@ -984,3 +984,24 @@ fn planted_faults_are_told_truthfully() {
         "fault fuzz: {planted} faults planted, {noticed} noticed by a line, {shown} shown by a call, {silent} with no call ({untried} of them not tried); {written} `example` lines written back, {closed} faults noticed by them"
     );
 }
+
+#[test]
+fn nonreturning_call_does_not_discard_enclosing_guard() {
+    let source = r#"
+fn no_return(n: Int) -> Int:
+    raise "halt"
+
+fn guarded_test(x: Int) -> Int:
+    ensures result == 8
+    return no_return(x) if x > 0 else 7
+"#;
+    let report = prove_source(source, &ProveOptions::default());
+    assert!(report.error.is_none());
+    let function = report
+        .functions
+        .iter()
+        .find(|f| f.name == "guarded_test")
+        .unwrap();
+    // x = 0 still reaches the else branch, which violates the contract.
+    assert_ne!(function.status, "proved");
+}

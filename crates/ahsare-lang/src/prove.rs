@@ -129,12 +129,6 @@ struct Fact {
 struct Pc(Vec<Rc<Fact>>);
 
 impl Pc {
-    fn of(forms: Vec<Form>) -> Pc {
-        let mut pc = Pc::default();
-        pc.extend(forms);
-        pc
-    }
-
     fn push(&mut self, form: Form) {
         self.push_kind(form, 0);
     }
@@ -5477,6 +5471,9 @@ impl<'p> Prover<'p> {
         let caller = std::mem::replace(&mut st.vars, frame);
         let caller_shared = std::mem::replace(&mut st.shared, shared);
         let base = st.pc.len();
+        // An enclosing guard or quantified rule still owns indices into
+        // this prefix, even if the callee never reaches a return.
+        let mut caller_pc = st.pc.clone();
         let inner = std::mem::replace(st, State::empty());
         self.following.push(callee.name.clone());
         self.entry.push(inner.vars.clone());
@@ -5497,10 +5494,11 @@ impl<'p> Prover<'p> {
             ends.push(s);
         }
         let Some(mut merged) = self.merge(base, ends) else {
-            // No path comes back: nothing after the call runs.
+            // Only the path through the call is unreachable.
+            caller_pc.push(Form::False);
             *st = State {
                 vars: caller,
-                pc: Pc::of(vec![Form::False]),
+                pc: caller_pc,
                 apps: Vec::new(),
                 shared: caller_shared,
                 rules: Vec::new(),
