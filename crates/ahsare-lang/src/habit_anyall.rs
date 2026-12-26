@@ -19,11 +19,13 @@
 //!             break
 //! ```
 //!
-//! and the call is `__lazy_1`. A loop's name belongs to its loop, as a generator's does. Other
-//! calls keep the list, as before.
+//! and the call is `__lazy_1`. A loop's name belongs to its loop, as a generator's does. The
+//! parser has already named such a call `__py_anyg` or `__py_allg` (docs/DESIGN_V196.md): in
+//! any other place that helper takes the elements one at a time.
 
 use crate::ast::*;
 use crate::desugar::walk_program_exprs;
+use crate::parser::{ALL_GEN, ANY_GEN};
 
 pub(crate) fn lazy_any_all(program: &mut Program) {
     let mut marked = false;
@@ -126,7 +128,7 @@ fn expr_line(e: &Expr) -> usize {
 fn is_lazy(e: &Expr) -> bool {
     matches!(e, Expr::Call { name, args, line }
         if *line & LAZY_CALL_LINE != 0
-            && matches!(name.as_str(), "any" | "all")
+            && matches!(name.as_str(), "any" | "all" | ALL_GEN | ANY_GEN)
             && matches!(args.as_slice(), [Expr::ListComp { vars, .. }] if vars.len() == 1))
 }
 
@@ -174,7 +176,7 @@ fn as_loop(call: Expr, name: String, n: &mut usize) -> Vec<Stmt> {
     else {
         unreachable!("first_lazy finds a comprehension");
     };
-    let any = which == "any";
+    let any = which == "any" || which == ANY_GEN;
     let test = if any {
         *item
     } else {
