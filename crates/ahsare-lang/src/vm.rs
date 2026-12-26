@@ -477,6 +477,22 @@ pub(crate) enum Op {
         p: u32,
         x: u32,
     },
+    /// `name.field.push(v)` (`self.items.append(x)`): the value first, then the place is
+    /// looked at. `p` names `[root, val, root]` in the pairs table, `name` the field
+    /// (docs/DESIGN_V206.md).
+    PushField {
+        p: u32,
+        x: u32,
+        name: u32,
+    },
+    /// `name.field[idx] = val` or `op=` (`self.seen[k] = v`): the value first, then the
+    /// index, then the place is looked at. `p` names `[root, idx, val]` in the pairs table
+    /// (docs/DESIGN_V206.md).
+    IndexSetField {
+        p: u32,
+        name: u32,
+        op: Option<CompoundOp>,
+    },
     AddTo {
         dst: u32,
         src: Src,
@@ -718,6 +734,14 @@ pub(crate) enum Op {
         dst: u32,
         root: Src,
         x: u32,
+    },
+    /// `dst =` the method `muts[x]` on the list in a field of the name: `self.stack.pop()`.
+    /// `p` names `[root, field, root]` in the pairs table, the field a text constant
+    /// (docs/DESIGN_V206.md).
+    MutMField {
+        dst: u32,
+        x: u32,
+        p: u32,
     },
 }
 
@@ -1229,7 +1253,7 @@ pub(crate) fn fast_kind(op: &Op) -> Option<u8> {
         Op::Load { .. } => FK_LOAD,
         Op::Index { .. } => FK_INDEX,
         Op::Len { .. } => FK_LEN,
-        Op::IndexSet { op: None, .. } => FK_ISET,
+        Op::IndexSet { op: None, .. } | Op::IndexSetField { op: None, .. } => FK_ISET,
         Op::Push { .. } => FK_PUSH,
         Op::CallB { .. } => FK_CALLB,
         Op::StrNew { .. } => FK_STRNEW,
@@ -1246,7 +1270,7 @@ pub(crate) fn fast_kind(op: &Op) -> Option<u8> {
         Op::ListNew { .. } | Op::MapNew { .. } => FK_NEW,
         Op::MutM { .. } => FK_MUT,
         Op::JmpIf { .. } | Op::JmpIfNot { .. } => FK_TRUTH,
-        Op::PushAt { .. } => FK_PUSHAT,
+        Op::PushAt { .. } | Op::PushField { .. } => FK_PUSHAT,
         Op::Field { .. } | Op::FieldSet { op: None, .. } | Op::Rec { .. } => FK_FIELD,
         _ => return None,
     })
@@ -2167,6 +2191,40 @@ impl<'c> Builder<'c> {
                     && m.args.len() == 1
                     && matches!(&*m.method, "push" | "append")
                     && m.place.as_ref().is_some_and(|place| {
+                        matches!(&*place.steps, [StepEx::Field(_)])
+                            && matches!(place.root, Some(VarRef::Local(_) | VarRef::Global(_)))
+                    }) =>
+            {
+                // `self.items.append(x)`: the argument, then the object's field is looked at
+                // (docs/DESIGN_V206.md).
+                let Some(place) = m.place.as_ref() else {
+                    return self.tree(e, lvl, dst);
+                };
+                let root = match place.root {
+                    Some(VarRef::Local(slot)) => Src::local(slot),
+                    Some(VarRef::Global(id)) => Src::global(id),
+                    _ => return self.tree(e, lvl, dst),
+                };
+                let [StepEx::Field(field)] = &*place.steps else {
+                    return self.tree(e, lvl, dst);
+                };
+                let field = field.clone();
+                let val = self.last(&m.args[0], n1);
+                self.exs.push((e.clone(), lvl as u32));
+                let x = (self.exs.len() - 1) as u32;
+                self.pairs.push([root, val, root]);
+                let p = (self.pairs.len() - 1) as u32;
+                let name = self.field(&field);
+                self.emit(Op::PushField { p, x, name });
+                let unit = self.konst(&Value::Unit);
+                self.emit(Op::Load { dst, src: unit });
+                self.native += 1;
+            }
+            Ex::MutMethod(m)
+                if self.map.is_none()
+                    && m.args.len() == 1
+                    && matches!(&*m.method, "push" | "append")
+                    && m.place.as_ref().is_some_and(|place| {
                         matches!(&*place.steps, [StepEx::Index(_)])
                             && matches!(place.root, Some(VarRef::Local(_) | VarRef::Global(_)))
                     }) =>
@@ -2528,6 +2586,40 @@ impl<'c> Builder<'c> {
                 self.muts.push((m.method.clone(), args.into()));
                 let x = (self.muts.len() - 1) as u32;
                 self.emit(Op::MutM { dst, root, x });
+            }
+            Ex::MutMethod(m)
+                if self.map.is_none()
+                    && m.args.len() <= 4
+                    && m.place.as_ref().is_some_and(|p| {
+                        matches!(&*p.steps, [StepEx::Field(_)])
+                            && matches!(p.root, Some(VarRef::Local(_) | VarRef::Global(_)))
+                    }) =>
+            {
+                // `self.stack.pop()`: the arguments first, then the object's field, as
+                // `eval.rs` does it (docs/DESIGN_V206.md).
+                let mut args = Vec::with_capacity(m.args.len());
+                for arg in m.args.iter() {
+                    let t = self.alloc();
+                    self.into(arg, n1, t);
+                    args.push(t);
+                }
+                let Some(place) = m.place.as_ref() else {
+                    return self.tree(e, lvl, dst);
+                };
+                let root = match place.root {
+                    Some(VarRef::Local(slot)) => self.local(slot),
+                    Some(VarRef::Global(id)) => Src::global(id),
+                    _ => return self.tree(e, lvl, dst),
+                };
+                let [StepEx::Field(field)] = &*place.steps else {
+                    return self.tree(e, lvl, dst);
+                };
+                let field = self.konst(&Value::Str(crate::Text::from(&**field)));
+                self.muts.push((m.method.clone(), args.into()));
+                let x = (self.muts.len() - 1) as u32;
+                self.pairs.push([root, field, root]);
+                let p = (self.pairs.len() - 1) as u32;
+                self.emit(Op::MutMField { dst, x, p });
             }
             // A literal for every element is built in one step by `eval.rs`.
             Ex::Comp(c)
@@ -3339,6 +3431,29 @@ impl<'c> Builder<'c> {
                     self.pairs.push([root, i, k]);
                     let x = (self.pairs.len() - 1) as u32;
                     self.emit(Op::IndexSet2 { val, x, op: s.op });
+                    self.native += 1;
+                }
+            }
+            StKind::IndexSet(s)
+                if self.map.is_none()
+                    && matches!(&*s.place.steps, [StepEx::Field(_)])
+                    && matches!(s.place.root, Some(VarRef::Local(_) | VarRef::Global(_))) =>
+            {
+                // `self.seen[k] = v`: the value first, then `k`, as the tree walker works
+                // them out; the object's field is looked at after both (docs/DESIGN_V206.md).
+                let root = match s.place.root {
+                    Some(VarRef::Local(slot)) => Src::local(slot),
+                    Some(VarRef::Global(id)) => Src::global(id),
+                    _ => Src::local(0),
+                };
+                if let [StepEx::Field(field)] = &*s.place.steps {
+                    let field = field.clone();
+                    let val = self.first(&s.value, n1, trivial(&s.index));
+                    let idx = self.last(&s.index, n1);
+                    self.pairs.push([root, idx, val]);
+                    let p = (self.pairs.len() - 1) as u32;
+                    let name = self.field(&field);
+                    self.emit(Op::IndexSetField { p, name, op: s.op });
                     self.native += 1;
                 }
             }
@@ -5001,6 +5116,102 @@ impl AhsareInterpreter {
                 let val = rec_make(slots, base as usize, &root.recs[x as usize]);
                 put(&mut slots[dst as usize], val);
             }
+            Op::IndexSetField { p, name, op: None } if K == FK_ISET => {
+                // `self.seen[k] = v` as `vm.rs` does it, for a position a list in the field
+                // has or a text or whole-number key of a map there (docs/DESIGN_V206.md).
+                let [at, idx, val] = root.pairs[p as usize];
+                if idx.kind() == GLOBAL
+                    || (val.kind() == GLOBAL
+                        && !matches!(self.script.get(val.at()), Some(Some(_))))
+                {
+                    return FAST_SLOW;
+                }
+                let field = &root.fields[name as usize];
+                let target = if at.kind() == GLOBAL {
+                    self.script.get(at.at()).and_then(Option::as_ref)
+                } else {
+                    slots.get(at.at())
+                };
+                let Some(Value::Model(record)) = target else {
+                    return FAST_SLOW;
+                };
+                let Some(f) = record.shape().find(field) else {
+                    return FAST_SLOW;
+                };
+                let fits = match (record.get(field), held(slots, consts, idx)) {
+                    (Some(Value::List(items)), Value::Int(i)) => {
+                        usize::try_from(*i).is_ok_and(|i| i < items.len())
+                    }
+                    (Some(Value::Map(_)), Value::Str(k)) => !k.starts_with(crate::map_keys::MARK),
+                    (Some(Value::Map(_)), Value::Int(_)) => true,
+                    _ => false,
+                };
+                if !fits {
+                    return FAST_SLOW;
+                }
+                let Ok(rhs) = self.take(slots, consts, val) else {
+                    return FAST_SLOW;
+                };
+                let key = held(slots, consts, idx).clone();
+                release(slots, idx);
+                let target = if at.kind() == GLOBAL {
+                    self.script.get_mut(at.at()).and_then(Option::as_mut)
+                } else {
+                    slots.get_mut(at.at())
+                };
+                if let Some(Value::Model(record)) = target {
+                    match (&mut record.values_mut()[f], key) {
+                        (Value::List(items), Value::Int(i)) => {
+                            items.items_mut().set(i as usize, rhs);
+                        }
+                        (Value::Map(map), Value::Str(key)) => {
+                            crate::value::to_change(map).put(&key, rhs);
+                        }
+                        (Value::Map(map), Value::Int(n)) => {
+                            crate::value::to_change(map).put_int(n, rhs);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Op::PushField { p, name, .. } if K == FK_PUSHAT => {
+                // A list in a field of an object gets the item where it is
+                // (docs/DESIGN_V206.md). Anything else is `vm.rs`'s, before anything is
+                // touched.
+                let [at, val, _] = root.pairs[p as usize];
+                if val.kind() == GLOBAL && !matches!(self.script.get(val.at()), Some(Some(_))) {
+                    return FAST_SLOW;
+                }
+                let field = &root.fields[name as usize];
+                let target = if at.kind() == GLOBAL {
+                    self.script.get(at.at()).and_then(Option::as_ref)
+                } else {
+                    slots.get(at.at())
+                };
+                let Some(Value::Model(record)) = target else {
+                    return FAST_SLOW;
+                };
+                let Some(f) = record.shape().find(field) else {
+                    return FAST_SLOW;
+                };
+                if !matches!(record.get(field), Some(Value::List(items)) if items.len() < stdlib::MAX_BUILT_LEN)
+                {
+                    return FAST_SLOW;
+                }
+                let Ok(item) = self.take(slots, consts, val) else {
+                    return FAST_SLOW;
+                };
+                let target = if at.kind() == GLOBAL {
+                    self.script.get_mut(at.at()).and_then(Option::as_mut)
+                } else {
+                    slots.get_mut(at.at())
+                };
+                if let Some(Value::Model(record)) = target {
+                    if let Value::List(items) = &mut record.values_mut()[f] {
+                        items.items_mut().push(item);
+                    }
+                }
+            }
             Op::PushAt { p, .. } if K == FK_PUSHAT => {
                 // As `vm.rs` does it: a list kept in a map under a text key gets the item
                 // where it is. Anything else is `vm.rs`'s, before anything is touched.
@@ -6212,6 +6423,26 @@ impl AhsareInterpreter {
                         let val = tri!(self.vm_mutm(vc, pc, slots, root, x));
                         put(&mut slots[dst as usize], val);
                     }
+                    Op::MutMField { dst, x, p } => {
+                        let [root, field, _] = vc.pairs[p as usize];
+                        let Value::Str(field) = &consts[field.at()] else {
+                            unreachable!("a field's name is a text constant");
+                        };
+                        let (name, temps) = &vc.muts[x as usize];
+                        let args: Vec<Value> = temps
+                            .iter()
+                            .map(|t| std::mem::replace(&mut slots[*t as usize], Value::Unit))
+                            .collect();
+                        let steps = [PlaceStep::Field(field.as_str())];
+                        let val = tri!(self.mutate_place(
+                            var_of(root),
+                            &steps,
+                            &mut sub!(),
+                            false,
+                            |slot| stdlib::mutate_list(slot, name, args)
+                        ));
+                        put(&mut slots[dst as usize], val);
+                    }
                     Op::Index2 { dst, x, to } => {
                         let [a, i, k] = vc.pairs[x as usize];
                         let found = match (
@@ -6771,6 +7002,53 @@ impl AhsareInterpreter {
                             }
                         }
                     }
+                    Op::IndexSetField { p, name, op } => {
+                        let [root, idx, val] = vc.pairs[p as usize];
+                        let rhs = tri!(self.take(slots, consts, val));
+                        let key = tri!(self.take(slots, consts, idx));
+                        let field = &vc.fields[name as usize];
+                        let steps = [PlaceStep::Field(field), PlaceStep::Index(key)];
+                        // As the tree walker: `=` adds a key the map lacks, `op=` does not.
+                        let insert = op.is_none();
+                        tri!(
+                            self.mutate_place(var_of(root), &steps, &mut sub!(), insert, |slot| {
+                                store_in_slot(slot, op, rhs)
+                            })
+                        );
+                    }
+                    Op::PushField { p, x, name } => {
+                        let [root, val, _] = vc.pairs[p as usize];
+                        let item = tri!(self.take(slots, consts, val));
+                        let field = &vc.fields[name as usize];
+                        let target = if root.kind() == GLOBAL {
+                            match self.script.get_mut(root.at()) {
+                                Some(Some(target)) => Some(target),
+                                _ => None,
+                            }
+                        } else {
+                            slots.get_mut(root.at())
+                        };
+                        // A list in a field of an object: added to where it is.
+                        let held = match target {
+                            Some(Value::Model(record)) => match record.shape().find(field) {
+                                Some(at) => match &mut record.values_mut()[at] {
+                                    Value::List(items) if items.len() < stdlib::MAX_BUILT_LEN => {
+                                        Some(items)
+                                    }
+                                    _ => None,
+                                },
+                                None => None,
+                            },
+                            _ => None,
+                        };
+                        match held {
+                            Some(items) => items.items_mut().push(item),
+                            None => {
+                                let (ex, _) = &vc.exs[x as usize];
+                                tri!(self.vm_push_field(root, field, item, ex, &mut sub!()));
+                            }
+                        }
+                    }
                     Op::PushAt { p, x } => {
                         let [root, key, val] = vc.pairs[p as usize];
                         let item = tri!(self.take(slots, consts, val));
@@ -7301,6 +7579,27 @@ impl AhsareInterpreter {
             VarRef::Local(root.at() as Slot)
         };
         self.mutate_place(var, &[], act, false, |slot| {
+            stdlib::mutate_list(slot, method, vec![item])
+        })
+        .map(|_| ())
+    }
+
+    /// `root.field.push(item)` by the general path, with the value already worked out.
+    #[inline(never)]
+    fn vm_push_field(
+        &mut self,
+        root: Src,
+        field: &Arc<str>,
+        item: Value,
+        ex: &Ex,
+        act: &mut Act<'_>,
+    ) -> Result<(), LangError> {
+        let method: &str = match ex {
+            Ex::MutMethod(m) => &m.method,
+            _ => "push",
+        };
+        let var = var_of(root);
+        self.mutate_place(var, &[PlaceStep::Field(field)], act, false, |slot| {
             stdlib::mutate_list(slot, method, vec![item])
         })
         .map(|_| ())
