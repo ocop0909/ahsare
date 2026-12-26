@@ -6787,6 +6787,48 @@ AHS_FN AV *ahs_place_index(AV *slot, AV i, bool insert) {
     ahs_fail("Cannot index into %s", ahs_type_name(*slot));
 }
 
+/* `d[k] = d.get(k, dflt) + add` (docs/DESIGN_V203.md): a map no other value holds is searched
+   once; anything else as written, the `get`, the sum, then the store. */
+AHS_FN AV ahs_m_get(AV t, AV key, AV dflt);
+static AV ahs_bump_add(AV a, AV b) {
+    int64_t r;
+    if (a.tag == AT_INT && b.tag == AT_INT && !__builtin_add_overflow(a.u.i, b.u.i, &r))
+        return ahs_int(r);
+    return ahs_arith('+', a, b);
+}
+AHS_FN void ahs_map_bump(AV *slot, AV k, AV dflt, AV add) {
+    if (slot->tag == AT_MAP && slot->u.m->rc == 1) {
+        AMap *m = slot->u.m;
+        AKeyRoom room;
+        size_t pos;
+        AV key = ahs_key_borrow(k, &room);
+        if (ahs_map_find(m, key.u.s, &pos)) {
+            AV r, old;
+            ahs_release(key);
+            r = ahs_bump_add(m->vals[pos], add);
+            old = m->vals[pos];
+            m->vals[pos] = r;
+            ahs_release(old);
+        } else {
+            AV r = ahs_bump_add(dflt, add), owned;
+            ahs_release(key);
+            owned = ahs_key_owned(k);
+            ahs_map_add_new(m, owned, r);
+            ahs_release(owned);
+            ahs_release(r);
+        }
+        return;
+    }
+    {
+        AV v = ahs_m_get(*slot, k, dflt);
+        AV r = ahs_bump_add(v, add);
+        AV *p = ahs_place_index(slot, k, true);
+        ahs_store(p, r);
+        ahs_release(r);
+        ahs_release(v);
+    }
+}
+
 /* ---------------------------------------------------------------- lent arguments
  *
  * A function that changes a list, map or record it was given changes the caller's value
@@ -12230,19 +12272,52 @@ AHS_FN AV ahs_m_trim(AV t) {
     return ahs_str_new(t.u.s->data + s, e - s);
 }
 
+/* Whether the character at `p` is white space, and its length in `*cl`: one byte of ASCII
+   is answered without decoding. */
+static inline __attribute__((always_inline)) int ahs_ws_at(const char *p, int *cl) {
+    unsigned char b = (unsigned char)*p;
+    if (b < 0x80) {
+        *cl = 1;
+        return b == 0x20 || (b >= 0x09 && b <= 0x0D);
+    }
+    return ahs_is_ws(utf8_decode(p, cl));
+}
+
 static AV ahs_split_ws(AStr *s) {
     AV out = ahs_list_new(4);
     size_t k = 0;
     while (k < s->len) {
         int cl;
         size_t start;
-        while (k < s->len && ahs_is_ws(utf8_decode(s->data + k, &cl))) k += (size_t)cl;
+        while (k < s->len && ahs_ws_at(s->data + k, &cl)) k += (size_t)cl;
         if (k >= s->len) break;
         start = k;
-        while (k < s->len && !ahs_is_ws(utf8_decode(s->data + k, &cl))) k += (size_t)cl;
+        while (k < s->len && !ahs_ws_at(s->data + k, &cl)) k += (size_t)cl;
         ahs_list_push_move(out, ahs_str_new(s->data + start, k - start));
     }
     return out;
+}
+
+/* The text a `for w in text.split():` walks (docs/DESIGN_V203.md), held for the loop. */
+AHS_FN AV ahs_split_src(AV t) {
+    if (t.tag != AT_STR) ahs_no_method(t, "split");
+    return ahs_retain(t);
+}
+
+/* The next word of `s` from byte `*pos`, as `ahs_split_ws` cuts them; 0 past the last. */
+AHS_FN int ahs_split_next(AStr *s, size_t *pos, AV *out) {
+    size_t k = *pos, start;
+    int cl;
+    while (k < s->len && ahs_ws_at(s->data + k, &cl)) k += (size_t)cl;
+    if (k >= s->len) {
+        *pos = k;
+        return 0;
+    }
+    start = k;
+    while (k < s->len && !ahs_ws_at(s->data + k, &cl)) k += (size_t)cl;
+    *out = ahs_str_new(s->data + start, k - start);
+    *pos = k;
+    return 1;
 }
 
 AHS_FN AV ahs_m_split0(AV t) {
