@@ -242,6 +242,11 @@ struct Emitter<'p> {
     /// The comprehension about to be emitted is `__py_dict`'s pairs: each goes straight
     /// into a map (docs/DESIGN_V107.md). Taken by the comprehension, so none inside it sees it.
     comp_into_map: bool,
+    /// The comprehension about to be emitted is `__by`'s (or `__maxby`'s, `__minby`'s)
+    /// pairs: each goes into one flat list as its key and then its element, `Some(0)`, or
+    /// with a key written as a tuple of `w` items as those items and then the element,
+    /// `Some(w)` (docs/DESIGN_V190.md). Taken by the comprehension, as `comp_into_map` is.
+    comp_into_flat: Option<usize>,
     /// The comprehension being emitted is `all(..)` (`Some(true)`) or `any(..)` of a
     /// generator: it stops at the first element that settles the answer, which is the
     /// value it gives (docs/DESIGN_V192.md).
@@ -791,6 +796,7 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         bounded: HashMap::new(),
         acc_upper: None,
         comp_into_map: false,
+        comp_into_flat: None,
         comp_settle: None,
         user_fns: program.functions.iter().map(|f| f.name.as_str()).collect(),
         models: program
@@ -3837,6 +3843,36 @@ impl<'p> Emitter<'p> {
                 return Ok(TV::dynamic(out));
             }
         }
+        // `sorted(xs, key=f)`, `max(xs, key=f)`, `min(xs, key=f)`: the pairs `[f(x), x]` of
+        // the comprehension go into one flat list, with no list for each pair.
+        if let (
+            stdlib::BY_FN | stdlib::MAXBY_FN | stdlib::MINBY_FN,
+            [Expr::ListComp {
+                item,
+                vars,
+                iter,
+                cond,
+                ..
+            }],
+        ) = (name, args)
+        {
+            if let (Expr::ListLit(pair, _), false) = (&**item, self.user_fns.contains(name)) {
+                if pair.len() == 2 {
+                    let w = match &pair[0] {
+                        Expr::ListLit(row, _) if (1..=8).contains(&row.len()) => row.len(),
+                        _ => 0,
+                    };
+                    self.comp_into_flat = Some(w);
+                    let flat = self.emit_list_comp(item, vars, iter, cond.as_deref())?;
+                    let call = match name {
+                        stdlib::BY_FN => format!("ahs_by_rows({flat}, {w})"),
+                        stdlib::MAXBY_FN => format!("ahs_best_by_rows({flat}, {w}, 0)"),
+                        _ => format!("ahs_best_by_rows({flat}, {w}, 1)"),
+                    };
+                    return Ok(TV::dynamic(self.owned(&call)));
+                }
+            }
+        }
         // `all(x for x in xs)`, `any(...)`: a loop that stops at the first element that
         // settles the answer (docs/DESIGN_V192.md).
         if let (
@@ -4204,6 +4240,7 @@ impl<'p> Emitter<'p> {
             return self.emit_range_comp(item, vars, start, end, cond);
         }
         let into_map = std::mem::take(&mut self.comp_into_map);
+        let into_flat = self.comp_into_flat.take();
         let settle = self.comp_settle.take();
         let out = self.owned(match (settle, into_map) {
             (Some(_), _) => "ahs_bool(false)",
@@ -4216,7 +4253,7 @@ impl<'p> Emitter<'p> {
         self.line(&format!(
             "if ({it}.u.l->len > AHS_MAX_LOOP_ITERATIONS) ahs_loop_limit();"
         ));
-        let par = if into_map || settle.is_some() {
+        let par = if into_map || into_flat.is_some() || settle.is_some() {
             None
         } else {
             self.par_site(item, vars, cond)
@@ -4259,7 +4296,7 @@ impl<'p> Emitter<'p> {
         }
         self.line(&format!("if ({keep})"));
         self.open();
-        self.emit_comp_step(item, &out, into_map, settle, stop.as_deref())?;
+        self.emit_comp_step(item, &out, (into_map, into_flat), settle, stop.as_deref())?;
         self.close();
         // The names come after the unpacked item (rooted first), so they leave first.
         self.pop_frame();
@@ -4292,6 +4329,7 @@ impl<'p> Emitter<'p> {
         cond: Option<&Expr>,
     ) -> Result<String, LangError> {
         let into_map = std::mem::take(&mut self.comp_into_map);
+        let into_flat = self.comp_into_flat.take();
         let settle = self.comp_settle.take();
         let out = self.owned(match (settle, into_map) {
             (Some(_), _) => "ahs_bool(false)",
@@ -4307,11 +4345,15 @@ impl<'p> Emitter<'p> {
         let n = self.fresh("n");
         self.line(&format!("const size_t {n} = ahs_q_range_len({s}, {e});"));
         if cond.is_none() && !into_map && settle.is_none() {
-            self.line(&format!("ahs_q_list_reserve({out}, {n});"));
+            let room = match into_flat {
+                Some(w) => format!("{} * {n}", w.max(1) + 1),
+                None => n.clone(),
+            };
+            self.line(&format!("ahs_q_list_reserve({out}, {room});"));
         } else {
             self.line(&format!("(void){n};"));
         }
-        let par = if into_map || settle.is_some() {
+        let par = if into_map || into_flat.is_some() || settle.is_some() {
             None
         } else {
             self.par_site(item, vars, cond)
@@ -4355,7 +4397,7 @@ impl<'p> Emitter<'p> {
         }
         self.line(&format!("if ({keep})"));
         self.open();
-        self.emit_comp_step(item, &out, into_map, settle, stop.as_deref())?;
+        self.emit_comp_step(item, &out, (into_map, into_flat), settle, stop.as_deref())?;
         self.close();
         // The names come after the unpacked item (rooted first), so they leave first.
         self.pop_frame();
@@ -4394,18 +4436,18 @@ impl<'p> Emitter<'p> {
         }
     }
 
-    /// The element of a comprehension: pushed, put into the map, or for `all` and `any`
-    /// tested, the loop ending at the first that settles the answer.
+    /// The element of a comprehension: as [`Self::emit_comp_item`] puts it, or for `all`
+    /// and `any` tested, the loop ending at the first that settles the answer.
     fn emit_comp_step(
         &mut self,
         item: &Expr,
         out: &str,
-        into_map: bool,
+        (into_map, into_flat): (bool, Option<usize>),
         settle: Option<bool>,
         stop: Option<&str>,
     ) -> Result<(), LangError> {
         let (Some(all), Some(stop)) = (settle, stop) else {
-            return self.emit_comp_item(item, out, into_map);
+            return self.emit_comp_item(item, out, into_map, into_flat);
         };
         let v = self.emit_tv(item)?;
         let t = self.truth(&v);
@@ -4414,11 +4456,33 @@ impl<'p> Emitter<'p> {
         Ok(())
     }
 
-    fn emit_comp_item(&mut self, item: &Expr, out: &str, into_map: bool) -> Result<(), LangError> {
+    fn emit_comp_item(
+        &mut self,
+        item: &Expr,
+        out: &str,
+        into_map: bool,
+        into_flat: Option<usize>,
+    ) -> Result<(), LangError> {
         if let (true, Expr::ListLit(pair, _)) = (into_map, item) {
             let k = self.emit_expr(&pair[0])?;
             let v = self.emit_expr(&pair[1])?;
             self.line(&format!("ahs_map_insert({out}, {k}, {v});"));
+            return Ok(());
+        }
+        if let (Some(w), Expr::ListLit(pair, _)) = (into_flat, item) {
+            if let (true, Expr::ListLit(row, _)) = (w > 0, &pair[0]) {
+                for part in row {
+                    let k = self.emit_tv(part)?;
+                    self.line(&format!("ahs_list_push_move({out}, ahs_q_retain({}));", k.av()));
+                }
+                let v = self.emit_tv(&pair[1])?;
+                self.line(&format!("ahs_list_push_move({out}, ahs_q_retain({}));", v.av()));
+                return Ok(());
+            }
+            let k = self.emit_tv(&pair[0])?;
+            let v = self.emit_tv(&pair[1])?;
+            self.line(&format!("ahs_list_push_move({out}, ahs_q_retain({}));", k.av()));
+            self.line(&format!("ahs_list_push_move({out}, ahs_q_retain({}));", v.av()));
             return Ok(());
         }
         let v = self.emit_tv(item)?;

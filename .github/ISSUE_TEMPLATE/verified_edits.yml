@@ -1,0 +1,38 @@
+name: Verified edits · Doğrulanmış düzenlemeler
+description: Share a change request or a demo result. Bir değişiklik isteği veya demo sonucu paylaşın.
+title: "[Verified edits] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Share only material you can publish. Leave out personal data, secrets, private code, grants and logs. A sentence is enough. No files are needed.
+
+        Bu kayıt herkese açıktır. Yalnızca yayımlayabileceğiniz bilgileri paylaşın. Kişisel veri, gizli bilgi, özel kod, onay anahtarı veya günlük eklemeyin. Bir cümle yeter. Dosya gerekmez.
+  - type: dropdown
+    id: language
+    attributes:
+      label: Language · Dil
+      options:
+        - English
+        - Türkçe
+    validations:
+      required: true
+  - type: textarea
+    id: request
+    attributes:
+      label: Your request or observation · İsteğiniz veya gözleminiz
+      description: In your own words, what should change? What should stay the same? Kendi sözlerinizle ne değişmeli, ne aynı kalmalı?
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Optional test result · İsteğe bağlı deneme sonucu
+      description: Which platform, command and result? Include unexpected outcomes. Hangi platform, komut ve sonuç? Beklenmedik sonuçları da yazabilirsiniz.
+  - type: checkboxes
+    id: reuse
+    attributes:
+      label: Optional test permission · İsteğe bağlı sınama izni
+      options:
+        - label: I wrote this example and allow its use in Ahsare's public regression tests. Bu örneği ben yazdım ve Ahsare'nin açık regresyon testlerinde kullanılmasına izin veriyorum.
+          required: false
