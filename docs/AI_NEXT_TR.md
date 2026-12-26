@@ -4,7 +4,7 @@
 
 **Yayım kararı.** Geliştirme dalında kal. Parametre artışı, tek eğitim örneğindeki düşüş veya testlerin geçmesi tek başına yayıma yetmez. Bu aşama için önerilen somut kazanım, aynı uyarlama sonucunda iki farklı ortamda yükleme dahil ortanca süreyi en az %20 düşürmek. Karşılaştırma 75. hedefteki düzenle yapılır. Eğitimdeki iyileşmeden ajan token tasarrufu sonucu çıkarılmaz. Yayım öncesinde bağımsız tekrar, hata kontrolleri ve mevcut sürüm sınamaları aranır.
 
-**Durum.** İlk 14 hedef ve 85. hedef belirtilen örneklerde doğrulandı. [91–126 arasındaki yeni hedefler](AI_CODE_TR.md) ayrı izleniyor. 75. hedef açık. Bir sentetik görev iki işletim sisteminde tekrarlandı. İzinli iki gerçek iş yükü ile bellek ve süre ölçümleri bekleniyor. GPU sınaması hız kazancı göstermedi.
+**Durum.** İlk 14 hedef ve 85. hedef belirtilen örneklerde doğrulandı. [91–126 arasındaki yeni hedefler](AI_CODE_TR.md) ayrı izleniyor. [Oturum ve düzenleme maliyetleri](AI_ORDER_TR.md) belirli iletiler üzerinden ölçüldü. İki bağımsız ajanla yapılacak 88. hedef açık kalıyor. 75. hedef açık. Bir sentetik görev iki işletim sisteminde tekrarlandı. İzinli iki gerçek iş yükü ile bellek ve süre ölçümleri bekleniyor. GPU sınaması hız kazancı göstermedi.
 
 ## 1. Büyük modeli çalıştırma
 

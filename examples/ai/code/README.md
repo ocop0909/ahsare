@@ -2,7 +2,9 @@
 
 [36 hedef](../../../docs/AI_CODE_TR.md) · [Öğrenme ve kod üretimi](../../../lib/ai/codegen.ahs) · [Örneklerle karar verme](verify.ahs) · [Ölçüm](../../../scripts/check_codegen.mjs)
 
-Bu deney tek bir `Int` girdi alan ve `Int` ya da `Bool` döndüren küçük işlevlerle sınırlıdır. Ahsare ile eğitilen bir doğrusal sınıflandırıcı, her cümle parçası için on işlemden birini tahmin eder. İfadeyi ve işlev imzasını Ahsare kodu kurar. Serbest metinden genel amaçlı program yazma veya büyük bir dil modeli eğitme yeteneği ölçülmüyor.
+[İki ad, eşikler, liste işlemleri, kısa oturum ve güvenli düzenleme](../../../docs/AI_ORDER_TR.md) ayrı sınandı.
+
+Bu ilk deney tek bir `Int` girdi alan ve `Int` ya da `Bool` döndüren küçük işlevlerle sınırlıdır. Ahsare ile eğitilen bir doğrusal sınıflandırıcı, her cümle parçası için on işlemden birini tahmin eder. İfadeyi ve işlev imzasını Ahsare kodu kurar. Serbest metinden genel amaçlı program yazma veya büyük bir dil modeli eğitme yeteneği ölçülmüyor.
 
 ## Bir örnek
 
@@ -30,7 +32,7 @@ Denetimsiz ilk öneriyi incelemek için aşağıdaki komutu kullanabilirsiniz.
 "$CLI" run --interp --no-return-value "$src/complete.ahs" "$work/model" Int '3 ekle'
 ```
 
-Her işlemde tek bir 1–9 sabiti kullanın. Bir ile üç parçayı küçük harfle `sonra` sözcüğüyle birleştirin. [Eğitim kümesi](train.txt) hangi kelimelerin bilindiğini gösterir. Kelime sırası ve tekrar sayısı, tek parça içinde öğrenilen özelliklere girmez. Parçaların sırası ise korunur. Aynı işlem sözleri başka sabitlerle yinelendiğinde bir aday içinde yorum aynı kalır. İstenen tür ilk tahminle çelişirse `E_TYPE_CONFLICT` döner. Adaylar yalnızca tamsayı işlemleri ve son adımda üç karşılaştırma içerebilir.
+Her işlemde −999 ile 999 arasında tek bir tamsayı kullanın. İlk 124 görevde 1–9 aralığı korunmuştur. Bir ile üç parçayı küçük harfle `sonra` sözcüğüyle birleştirin. [Eğitim kümesi](train.txt) hangi kelimelerin bilindiğini gösterir. Kelime sırası ve tekrar sayısı, tek parça içinde öğrenilen özelliklere girmez. Parçaların sırası ise korunur. Aynı işlem sözleri başka sabitlerle yinelendiğinde bir aday içinde yorum aynı kalır. İstenen tür ilk tahminle çelişirse `E_TYPE_CONFLICT` döner. Adaylar yalnızca tamsayı işlemleri ve son adımda üç karşılaştırma içerebilir.
 
 ## Belirsizlikte nasıl davranır?
 

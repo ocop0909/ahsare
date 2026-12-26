@@ -90,4 +90,4 @@ Use GitHub Actions for builds. The [context and delta experiment](docs/FUNCTION_
 
 The [next 30 goals](docs/AI_NEXT_TR.md) track larger checkpoints, [output-layer adaptation](docs/AI_ADAPT_TR.md), independent transfer tests, device memory and agent costs. The release remains on hold pending reproducible user-facing gains.
 
-[36 additional goals](docs/AI_CODE_TR.md) cover learning to generate small functions, [testing proposals](examples/ai/code/README.md), resolving ambiguity and evaluating edits on independent projects.
+[36 additional goals](docs/AI_CODE_TR.md) cover learning to generate small functions, [testing proposals](examples/ai/code/README.md), resolving ambiguity and [checking the order of inputs and preserving callers](docs/AI_ORDER_TR.md). Next, validate free-form requests on real projects. The current model rejects all six original English API descriptions.

@@ -55,6 +55,7 @@ Ahsare is also a language of its own, with static checks Python does not have, p
 
 **In development for [0.4.0-alpha.14](docs/releases/0.4.0-alpha.14.md)**
 
+- [Generate two-input functions and propose checked threshold changes](docs/AI_ORDER_TR.md). The order model solved 60 controlled tasks and rejected all six raw English descriptions.
 - [Train a small Ahsare model to propose integer functions](examples/ai/code/README.md). Compare three candidates on examples and request another input when they disagree.
 - [Adapt only the output layer](docs/AI_ADAPT_TR.md) of an Ahsare model and switch back by omitting the patch. [30 next goals](docs/AI_NEXT_TR.md) track usability, cost and transfer.
 - [Build a model with the local AI package](lib/ai/README.md). Plan a training run, resume AdamW and export weights. [Scale trials](docs/AI_SCALE_TR.md) cover up to 2,383,104 parameters, optional GPU matrix products and a failed transfer test.
@@ -380,7 +381,7 @@ The whole syntax on one page, as one program the test suite runs, is [docs/QUICK
 
 ## Türkçe özet
 
-[Ahsare kodu öneren model](examples/ai/code/README.md) ve [36 yeni hedef](docs/AI_CODE_TR.md) tek girdili işlevlerle başlıyor.
+[Ahsare kodu öneren model](examples/ai/code/README.md) ve [36 hedef](docs/AI_CODE_TR.md) için [iki girdili işlevler, sınır denetimi ve token ölçümleri](docs/AI_ORDER_TR.md) geliştirme dalındadır.
 
 [30 yeni hedef](docs/AI_NEXT_TR.md) ve [çıktı katmanını uyarlama deneyi](docs/AI_ADAPT_TR.md) geliştirme dalındadır.
 
