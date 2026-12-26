@@ -3503,6 +3503,23 @@ fn meth_call(
             }
             eval_method_call(target, &m.name, std::slice::from_ref(x))
         }
+        // `xs[a:b]` of a list with whole-number or missing bounds: the part copied from where
+        // the list is, the bounds read where they are.
+        [lo, hi] if &*m.name == "slice" && matches!(target, Value::List(_)) => {
+            let lo = peek(script, slots, consts, *lo)?;
+            let hi = peek(script, slots, consts, *hi)?;
+            match (target, lo, hi) {
+                (Value::List(items), Value::Unit | Value::Int(_), Value::Unit | Value::Int(_)) => {
+                    stdlib::slice_bounds(lo, hi, items.len()).map(|(a, b)| {
+                        Value::List(
+                            crate::list::List::from_items(items.items().slice(a, b))
+                                .shaped(items.shape()),
+                        )
+                    })
+                }
+                _ => eval_method_call(target, &m.name, &[lo.clone(), hi.clone()]),
+            }
+        }
         // `m.get(key, default)` with a text key: read in place, nothing copied but the answer.
         [k, d] if &*m.name == "get" && matches!(target, Value::Map(_)) => {
             let key = peek(script, slots, consts, *k)?;
@@ -6487,6 +6504,18 @@ impl AhsareInterpreter {
                 return Ok(Value::Str(joined));
             }
         }
+        // `[x] + rest`, `xs[:i] + xs[i + 1:]`: the right list read where it is, the left one
+        // grown in place when it is a list just made.
+        if op == BinOp::Add && lists_join(&self.script, slots, consts, a, b) {
+            let l = self.take(slots, consts, a)?;
+            if let (Value::List(x), Some(Value::List(y))) =
+                (l, peek(&self.script, slots, consts, b))
+            {
+                let sum = x.join(y);
+                release(slots, b);
+                return Ok(Value::List(sum));
+            }
+        }
         let l = self.take(slots, consts, a)?;
         let r = self.take(slots, consts, b)?;
         if let (Value::Int(x), Value::Int(y)) = (&l, &r) {
@@ -6900,4 +6929,16 @@ impl AhsareInterpreter {
         let idx_val = self.take(act.slots, consts, idx)?;
         self.index_store(var_of(root), op, rhs, idx_val, act)
     }
+}
+
+/// Whether `a + b` is of two lists that join: alike (a list with a list, a tuple with a
+/// tuple) and within the length limit. Their sum keeps the left list's items, grown in place
+/// when nothing else holds that list ([`crate::list::List::join`]).
+#[inline(never)]
+fn lists_join(script: &[Option<Value>], slots: &[Value], consts: &[Value], a: Src, b: Src) -> bool {
+    matches!(
+        (peek(script, slots, consts, a), peek(script, slots, consts, b)),
+        (Some(Value::List(x)), Some(Value::List(y)))
+            if x.alike(y) && x.len().saturating_add(y.len()) <= stdlib::MAX_BUILT_LEN
+    )
 }
