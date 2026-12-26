@@ -185,8 +185,8 @@ pub fn print_help() {
     println!(
         "                                           Run WebGPU (wgpu) 1.58-bit compute benchmark and verify GPU numerics"
     );
-    println!("                                           No adapter prints SKIPPED and exits 0; --require-gpu (or");
-    println!("                                           AHSARE_REQUIRE_GPU=1) makes a skip exit non-zero");
+    println!("                                           Default mode permits software adapters. --require-gpu or");
+    println!("                                           AHSARE_REQUIRE_GPU=1 requires an integrated or discrete GPU");
     println!("  ahsare sysinfo                           Inspect host CPU SIMD, wgpu GPU, and C99 capabilities");
     println!("  ahsare infer [--demo|<model.ahsq>] [--tokens N] [--group-size G] [--allow-inferred-config] [--kv f32|int8] [--no-mmap] [--int8-embeddings]");
     println!("                                           Run end-to-end Transformer inference & FP32 vs .ahsq eval");
@@ -1150,7 +1150,7 @@ pub fn cmd_gpu_bench(batch: usize, dim: usize, hidden: usize, require_gpu: bool)
     let w2 = ahsare_matrix::BitMat158::from_f32_absmean(&w2_dense.data, hidden, dim)
         .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
 
-    match ahsare_gpu::run_wgsl_gpu_benchmark(&w1, &w2, &x_mat.data, batch) {
+    match ahsare_gpu::run_wgsl_gpu_benchmark_with_policy(&w1, &w2, &x_mat.data, batch, require_gpu) {
         Ok(rep) => {
             println!("========================================================================================");
             println!(
@@ -1159,6 +1159,7 @@ pub fn cmd_gpu_bench(batch: usize, dim: usize, hidden: usize, require_gpu: bool)
             );
             println!("========================================================================================");
             println!("  GPU Adapter:    {}", rep.adapter_name);
+            println!("  Adapter type:   {}", rep.adapter_type);
             println!("  GPU Backend:    {}", rep.backend);
             println!(
                 "  Shape:          batch={}, dim={}, hidden={} (output_len={})",

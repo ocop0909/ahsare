@@ -6,7 +6,9 @@ mod runner;
 mod wgsl;
 
 pub use cuda::emit_cuda_kernel;
-pub use runner::{run_kernel_wgsl_benchmark, run_wgsl_gpu_benchmark};
+pub use runner::{
+    run_kernel_wgsl_benchmark, run_wgsl_gpu_benchmark, run_wgsl_gpu_benchmark_with_policy,
+};
 pub use wgsl::emit_wgsl_shader;
 
 /// Probes the host for a WebGPU (`wgpu`) adapter and returns `(adapter_name, backend)`.
@@ -63,6 +65,8 @@ impl From<ahsare_ai_dsl::AiDslError> for GpuError {
 pub struct GpuRunReport {
     /// Human-readable GPU or software adapter name.
     pub adapter_name: String,
+    /// Driver-reported device class, including software adapters.
+    pub adapter_type: String,
     /// Active `wgpu` backend name (e.g. `Vulkan`, `Metal`, `Dx12`, `Gl`).
     pub backend: String,
     /// Batch size (`B`).

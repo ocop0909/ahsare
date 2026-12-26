@@ -298,6 +298,17 @@ pub fn run_kernel_wgsl_benchmark(
     x: &[f32],
     batch: usize,
 ) -> Result<GpuRunReport, GpuError> {
+    run_kernel_with_policy(kernel, w1, w2, x, batch, false)
+}
+
+fn run_kernel_with_policy(
+    kernel: &AiKernel,
+    w1: &BitMat158,
+    w2: Option<&BitMat158>,
+    x: &[f32],
+    batch: usize,
+    require_gpu: bool,
+) -> Result<GpuRunReport, GpuError> {
     let (ir, plan) = inspect_kernel_pipeline(kernel)?;
 
     let dim = w1.rows;
@@ -416,7 +427,9 @@ pub fn run_kernel_wgsl_benchmark(
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
     let adapter = request_adapter(&instance)?;
     let adapter_info = adapter.get_info();
+    check_device_type(adapter_info.device_type, require_gpu, &adapter_info.name)?;
     let adapter_name = adapter_info.name.clone();
+    let adapter_type = format!("{:?}", adapter_info.device_type);
     let backend = format!("{:?}", adapter_info.backend);
 
     let (device, queue, has_timestamps) = request_device(&adapter)?;
@@ -696,6 +709,7 @@ pub fn run_kernel_wgsl_benchmark(
 
     Ok(GpuRunReport {
         adapter_name,
+        adapter_type,
         backend,
         batch,
         dim,
@@ -739,7 +753,47 @@ pub fn run_wgsl_gpu_benchmark(
     x: &[f32],
     batch: usize,
 ) -> Result<GpuRunReport, GpuError> {
+    run_wgsl_gpu_benchmark_with_policy(w1, w2, x, batch, false)
+}
+
+/// In strict mode only a driver-reported integrated or discrete GPU can run
+/// the workload. Reject other adapters before requesting a device or queue.
+pub fn run_wgsl_gpu_benchmark_with_policy(
+    w1: &BitMat158,
+    w2: &BitMat158,
+    x: &[f32],
+    batch: usize,
+    require_gpu: bool,
+) -> Result<GpuRunReport, GpuError> {
     let kernel =
         parse_ai_kernel(AHSARE_FFN_V2).map_err(|e| GpuError::UnsupportedPipeline(e.to_string()))?;
-    run_kernel_wgsl_benchmark(&kernel, w1, Some(w2), x, batch)
+    run_kernel_with_policy(&kernel, w1, Some(w2), x, batch, require_gpu)
+}
+
+fn check_device_type(kind: wgpu::DeviceType, strict: bool, name: &str) -> Result<(), GpuError> {
+    use wgpu::DeviceType::{DiscreteGpu, IntegratedGpu};
+    if strict && !matches!(kind, IntegratedGpu | DiscreteGpu) {
+        return Err(GpuError::DeviceError(format!(
+            "E_DEVICE_UNAVAILABLE requested hardware GPU, found {name} ({kind:?})"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::check_device_type;
+    use wgpu::DeviceType::{Cpu, DiscreteGpu, IntegratedGpu, Other, VirtualGpu};
+
+    #[test]
+    fn hardware_requirement_is_checked_before_dispatch() {
+        for kind in [Cpu, VirtualGpu, Other] {
+            check_device_type(kind, false, "test").unwrap();
+            let err = check_device_type(kind, true, "test").unwrap_err();
+            assert!(err.to_string().contains("E_DEVICE_UNAVAILABLE"));
+        }
+        for kind in [IntegratedGpu, DiscreteGpu] {
+            check_device_type(kind, true, "test").unwrap();
+        }
+    }
 }

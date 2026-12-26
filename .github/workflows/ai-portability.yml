@@ -18,6 +18,9 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p ahsare-cli
+      - name: Check CPU and WebGPU results and hardware requirements
+        shell: bash
+        run: bash scripts/check_gpu_device.sh target/release/ahsare
       - if: runner.os == 'Linux'
         run: |
           bash scripts/build_web.sh
