@@ -1,7 +1,7 @@
 name: Learn from corrections
 on:
   push:
-    branches: [learn/control, learn/teach, learn/compare]
+    branches: [learn/control, learn/teach, learn/compare, learn/review]
 permissions:
   contents: read
   actions: read
@@ -88,3 +88,63 @@ jobs:
         with:
           name: compare-${{ matrix.shard }}
           path: records.jsonl
+
+  review:
+    if: github.ref_name == 'learn/review'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0,1,2,3]
+    env:
+      WIDTH: 4
+      SHARD: ${{ matrix.shard }}
+      PYTHONPATH: ${{ github.workspace }}/bench/wild:${{ github.workspace }}/scripts:${{ github.workspace }}/bench/live:${{ github.workspace }}/bench/blind:${{ github.workspace }}/bench/hundred
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: wild-cli
+          run-id: 51980762684
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/cli
+      - run: |
+          docker build -f bench/learn/Dockerfile -t wild bench
+          export AHSARE_CLI="$RUNNER_TEMP/cli/ahsare"
+          chmod +x "$AHSARE_CLI"
+          python3 bench/learn/replay.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: review-${{ matrix.shard }}
+          path: records.jsonl
+
+  score:
+    needs: review
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: review-*
+          path: raw
+      - run: |
+          python3 - <<'PY'
+          import json, pathlib
+          rows = [json.loads(line) for p in pathlib.Path("raw").glob("review-*/records.jsonl") for line in p.read_text().splitlines()]
+          ordered = sorted(rows, key=lambda a:a["index"])
+          pathlib.Path("bench/learn/results/replay.jsonl").write_text("".join(json.dumps(r)+"\n" for r in ordered))
+          PY
+          python3 bench/learn/test_score.py
+          python3 bench/learn/score.py > bench/learn/CASES.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scores
+          path: |
+            bench/learn/results/replay.jsonl
+            bench/learn/results/summary.json
+            bench/learn/CASES.md
