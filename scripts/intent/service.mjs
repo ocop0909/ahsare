@@ -1,3 +1,4 @@
+import {asTable} from './table.mjs';
 import {resolve} from 'node:path';
 import {realpathSync} from 'node:fs';
 import {hash,fail,issue,langs,inspect,rank,extract,checked,ahs,meter,row} from './engine.mjs';
@@ -36,6 +37,7 @@ function alternative(p,plan) {
 function propose(p,req,model,store,finish) {
   const {lang}=req,mode=req.mode??'rule';
   if(!modes.includes(mode)||!['plan','answer'].includes(req.op)) fail('E_REQUEST');
+  if(req.format!==undefined&&!['full','table'].includes(req.format)) fail('E_REQUEST');
   const texts=Array.isArray(req.text)?req.text:[req.text];
   if(!texts.length||texts.length>16||texts.some(t=>typeof t!=='string')) fail('E_REQUEST');
   const plans=[],review=[];
@@ -106,7 +108,7 @@ function propose(p,req,model,store,finish) {
       preserve:'otherwise',tests:tests[i].sort((a,b)=>a[0]-b[0])
     }))};
   const record={request,plans:changed,version:p.version,revision:proof.revision,expires:Date.now()+ttl};
-  return finish(reply,()=>store.put('plan-'+ref,record));
+  return finish(req.format==='table'?asTable(reply):reply,()=>store.put('plan-'+ref,record));
 }
 
 export function service(binary,project,modelPath) {

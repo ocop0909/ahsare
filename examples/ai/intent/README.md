@@ -71,3 +71,5 @@ Set `lang` to `en` (default) or `tr` on each request. Protocol keys and codes ar
 If a single edit would change a caller, `suggest:true` asks for a checked intermediate cutoff. The reply still stops with `E_PRESERVE` and a witness. A suggestion can be null and has no approval reference. Review it and submit a new request to proceed.
 
 Replace `cli` with `editor` for JSON lines or `mcp` for the stdio tool `ahsare_intent`. Both require a grant for apply. Keep grants and private state outside source control. The default `~/.ahsare/intent` can contain pending text, plans and journal snapshots after interruption. Expiration does not erase files. Use this adapter only with trusted local clients. Locks coordinate participating writers. Recovery restores exact postimages and stops on unexpected contents. These checks do not guarantee isolation against external processes or durability through power loss.
+
+Add `"format":"table"` to a plan to share column names across edits. The input array and two bit strings preserve every boundary observation. A budget applies to the formatted reply. See the [offline demo](../../../docs/EDITS_PREVIEW.md).

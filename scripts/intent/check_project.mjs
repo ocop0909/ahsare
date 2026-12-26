@@ -1,3 +1,4 @@
+import {expandTable} from './table.mjs';
 import {join} from 'node:path';
 import {readFileSync,writeFileSync,renameSync,unlinkSync,realpathSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
@@ -48,6 +49,14 @@ export function projectChecks(cli,dir) {
   const plan=ready(local(base));
   assert.equal(ready(local(translate)).revision,plan.revision);
   assert.deepEqual(plan.changes[0].tests,[[299,false,false],[300,false,true],[301,false,true],[499,false,true],[500,true,true],[501,true,true]]);
+  const table=ready(adapter(local,{...translate,format:'table'}));
+  assert.deepEqual(expandTable(table),{...plan,ref:table.ref});
+  const required=meter(cli,row(table));
+  denied(local({...base,format:'table',budget:required-1}),'E_BUDGET');
+  ready(local({...base,format:'table',budget:required}));
+  denied(local({...base,format:'invalid'}),'E_REQUEST');
+  table.rows[0].pop();
+  assert.throws(()=>expandTable(table),/E_TABLE/);
   const eq=[
     'set delivery for gold members to 300','set delivery to 300 only for gold members',
     'set delivery to 300 for gold members','only for gold members set delivery to 300',

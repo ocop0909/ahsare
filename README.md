@@ -9,6 +9,12 @@
   <a href="https://github.com/ocop0909/ahsare/releases/latest"><img src="https://img.shields.io/github/v/release/ocop0909/ahsare?color=38bdf8" alt="Latest Release"></a>
 </p>
 
+**[Verified edits preview · Doğrulanmış düzenlemeler](docs/EDITS_PREVIEW.md)**
+
+Run `node demo.mjs en` in the [preview kit](https://github.com/ocop0909/ahsare/releases/tag/edits-preview-1). Compare six individual edits with a single reviewed batch, then try a forbidden change. Works offline with Node.js 20+.
+
+[Ön sürüm paketinde](https://github.com/ocop0909/ahsare/releases/tag/edits-preview-1) `node demo.mjs tr` çalıştırın. Altı ayrı işlemi tek onaylı toplu değişiklikle karşılaştırın ve yasaklı işlemi sınayın. Node.js 20+ ile çevrimdışı çalışır.
+
 <h3 align="center">Your agent reads a third fewer tokens, and gets the same answers right</h3>
 
 <p align="center">One call, <code>ahsare look</code>, tells an AI agent what it needs to know of its files. One binary with nothing else to install, which also runs the Python agents already write.</p>
