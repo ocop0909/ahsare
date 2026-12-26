@@ -31,6 +31,7 @@ function probe(width, gpu) {
   assert.equal(result.parameters,16*width*width+42*width);
   assert.ok(result.after<result.before && result.norm>0 && result.tile_error<1e-5);
   assert.equal(result.grad.length,44);
+  assert.ok([result.before,result.after,result.norm,...result.grad].every(Number.isFinite));
   if (gpu) {
     console.log(r.stderr.trim());
     const count = Number(/gpu_products=(\d+)/.exec(r.stderr)?.[1]);
@@ -74,7 +75,7 @@ function probe(width, gpu) {
   return result;
 }
 let available = true;
-for (const width of [8,256,384]) {
+for (const width of [8,256,384,792]) {
   const cpu = probe(width,false);
   if (!available) continue;
   const gpu = probe(width,true);

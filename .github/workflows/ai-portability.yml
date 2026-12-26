@@ -30,6 +30,18 @@ jobs:
           elif [[ "$RUNNER_OS" == Linux ]]; then
             bash scripts/check_training.sh "$cli" 256 cpu
           fi
+      - name: Compare cached and uncached output-layer updates
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          cli="$PWD/target/release/ahsare"
+          bash scripts/check_adapt.sh "$cli"
+          data=examples/ai/corpus/train.txt
+          base="$RUNNER_TEMP/base.jsonl"
+          export AHSARE_PYTHON=0
+          "$cli" run --interp --no-return-value examples/ai/session.ahs start "$data" 64 48 789 48 |
+            "$cli" run --interp --no-return-value examples/ai/session.ahs export >"$base"
+          node scripts/bench_adapt.mjs "$cli" "$base" "$data" 5
       - name: Check CPU and WebGPU results and hardware requirements
         shell: bash
         run: bash scripts/check_gpu_device.sh target/release/ahsare

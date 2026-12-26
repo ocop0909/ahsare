@@ -1,0 +1,54 @@
+import "session"
+
+# The last instruction of the decoder is the output projection. Run the
+# existing graph up to its input, without a second copy of the architecture.
+fn frozen_features(net: List, ids: List) -> List:
+    let graph = decoder_graph()
+    let last = len(graph)-1
+    assert graph[last]==["mm",22+last,21], "E_PROJECTION"
+    return output_of(net+[one_hot(ids,len(net[0]))],graph[0:last])
+
+fn projection_grad(head: List, features: List, labels: List) -> List:
+    let pair = cross_entropy(matmul(features,head),labels,len(labels))
+    return [pair[0],matmul(trans(features),pair[1])]
+
+# Use a per-run cache only. Never reuse features after changing the body.
+# Budget is the raw f64 payload, excluding list and interpreter overhead.
+fn adapt_head(net: List, vocab: List, docs: List, epochs: Int, seed: Int, budget: Int) -> List:
+    assert epochs>=1 and epochs<=100 and len(docs)>0, "E_EPOCHS"
+    assert budget>=0, "E_BUDGET"
+    let width = len(net[21])
+    let data = [tokenize_chars(doc,vocab) for doc in docs]
+    var head = net[21]
+    var state = zero_state([head])
+    var cache = [[]]*len(data)
+    var used = 0
+    var hits = 0
+    let rate = 0.2/float(width)
+    for epoch in 0..epochs:
+        for i in permute(len(data),seed+epoch):
+            let ids = data[i]
+            var x = cache[i]
+            if len(x)==0:
+                x = frozen_features(net,[0]+ids)
+                let size = len(x)*width*8
+                if epochs>1 and size<=budget-used:
+                    cache[i] = x
+                    used += size
+            else:
+                hits += 1
+            let pair = projection_grad(head,x,ids+[0])
+            let next = adamw([head],clipped([pair[1]],1.0),state,rate,0.01)
+            head = next[0][0]
+            state = next[1]
+    return [head,used,hits,state[0]]
+
+fn checked_head(patch, base: String, net: List) -> List:
+    assert patch["format"]=="ahsare.head.v1", "E_PATCH_FORMAT"
+    assert patch["base"]==base, "E_PATCH_BASE"
+    let head = patch["head"]
+    assert dims(head)==dims(net[21]), "E_PATCH_SHAPE"
+    for row in head:
+        for v in row:
+            assert type(v)=="Float" and abs(v)<=10000.0, "E_PATCH_NUMBER"
+    return head

@@ -1,0 +1,51 @@
+import "@ai/adapt"
+
+# Reference: recompute gradients for the entire graph, then keep only
+# the gradient of its output matrix. Same order, rate, clipping and decay.
+fn reference(net: List, docs: List, vocab: List, seed: Int, epochs: Int) -> List:
+    var model = net
+    var state = zero_state([net[21]])
+    let rate = 0.2/float(len(net[21]))
+    for e in 0..epochs:
+        for i in permute(len(docs),seed+e):
+            let ids = tokenize_chars(docs[i],vocab)
+            let full = language_grad(model,[0]+ids,ids+[0],len(ids)+1)
+            let step = adamw([model[21]],clipped([full[1][21]],1.0),state,rate,0.01)
+            model[21] = step[0][0]
+            state = step[1]
+    return model[21]
+
+fn main():
+    let docs = ["ab","ba","aba"]
+    let vocab = alphabet(docs)
+    let seed = 789
+    let net = decoder(len(vocab),8,seed)
+    let args = sys.argv
+    if len(args)==2:
+        if args[1]=="shape":
+            print(checked_head({"format":"ahsare.head.v1","base":"x","head":[[1.0]]},"x",net))
+        elif args[1]=="format":
+            print(checked_head({"format":"unknown"},"x",net))
+        elif args[1]=="budget":
+            print(adapt_head(net,vocab,docs,2,seed,-1))
+        else:
+            print(adapt_head(net,vocab,docs,0,seed,0))
+        return
+    var worst = 0.0
+    for doc in docs:
+        let ids = tokenize_chars(doc,vocab)
+        let pair = language_grad(net,[0]+ids,ids+[0],len(ids)+1)
+        let short = projection_grad(net[21],frozen_features(net,[0]+ids),ids+[0])
+        assert pair[0]==short[0], "loss mismatch"
+        worst = max(worst,big_error(pair[1][21],short[1]))
+    assert worst<0.000000001, "gradient mismatch"
+    let slow = reference(net,docs,vocab,seed,4)
+    let off = adapt_head(net,vocab,docs,4,seed,0)
+    let partial = adapt_head(net,vocab,docs,4,seed,192)
+    let full = adapt_head(net,vocab,docs,4,seed,640)
+    assert off[1]==0 and off[2]==0, "cache off"
+    assert partial[1]==192 and partial[2]==3, "partial cache"
+    assert full[1]==640 and full[2]==9 and full[3]==12, "cache hits"
+    assert off[0]==partial[0] and off[0]==full[0] and slow==off[0], "changed updates"
+    assert net==decoder(len(vocab),8,seed) and slow!=net[21], "changed base"
+    print("gradient_error",worst,"steps",full[3],"hits",full[2],"bytes",full[1])

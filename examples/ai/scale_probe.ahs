@@ -6,7 +6,7 @@ fn main():
     let args = sys.argv
     assert len(args)==2, "expected width"
     let width = int(args[1])
-    assert width>=4 and width<=384 and width%4==0, "head width"
+    assert width>=4 and width<=792 and width%4==0, "head width"
     let x = uniform_matrix(13,17,26,1.0)
     let w = uniform_matrix(17,11,71,1.0)
     let error = big_error(matmul(x,w),slow_mm(x,w))

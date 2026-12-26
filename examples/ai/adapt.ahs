@@ -1,0 +1,41 @@
+import "@ai/adapt"
+
+fn main() uses FS:
+    let args = sys.argv
+    assert len(args)>=4, "expected base id and action"
+    let base = args[1]
+    let action = args[2]
+    assert len(base)==64, "E_PATCH_BASE"
+    let session = read_session(false)
+    let header = session[0]
+    let vocab = header["vocab"]
+    var net = session[1]
+    if action=="fit":
+        assert len(args)==6, "fit train epochs cache_bytes"
+        let docs = read_docs(args[3])
+        let meta = provenance(json_decode_exact(file_read(args[3]+".meta.json")),docs)
+        let epochs = int(args[4])
+        let result = adapt_head(net,vocab,docs,epochs,header["plan"]["seed"],int(args[5]))
+        print(json_encode({"format":"ahsare.head.v1","base":base,"training":meta,"epochs":epochs,"steps":result[3],"head":result[0]}))
+        return
+    let patch = json_decode_exact(file_read(args[3]))
+    let head = checked_head(patch,base,net)
+    if action=="score":
+        assert len(args)==7, "score patch base_train train test"
+        let initial = read_docs(args[4])
+        let docs = read_docs(args[5])
+        let test = read_docs(args[6])
+        let meta = provenance(header["training"],initial)
+        let adapted = provenance(patch["training"],docs)
+        for a in test:
+            for b in initial+docs:
+                assert not similar(a,b), "overlapping documents"
+        let before = language_score(net,test,vocab)
+        net[21] = head
+        print("nats/byte",before,"->",language_score(net,test,vocab))
+    elif action=="generate":
+        assert len(args)==6, "generate patch prompt limit"
+        net[21] = head
+        print(complete_text(net,vocab,args[4],int(args[5])))
+    else:
+        raise "unknown action"

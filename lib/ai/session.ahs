@@ -3,7 +3,7 @@ import "model_io"
 # A fixed schedule indexed by optimizer update. Each update uses one
 # document. Store the absolute step, so resuming does not rewarm AdamW.
 fn plan_training(width: Int, vocab: Int, steps: Int, seed: Int):
-    assert width>=4 and width<=384 and width%4==0, "E_WIDTH"
+    assert width>=4 and width<=792 and width%4==0, "E_WIDTH"
     assert vocab>=2 and vocab<=128, "E_VOCAB"
     assert steps>=1 and steps<=100000 and seed>=1 and seed<=1000000, "E_PLAN"
     let shapes = decoder_shapes(vocab,width)
