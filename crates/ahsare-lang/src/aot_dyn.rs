@@ -282,6 +282,9 @@ struct Emitter<'p> {
     cur_line: std::cell::Cell<usize>,
     /// Script-level names that stay `AV`s whatever they are given (see `collect_globals`).
     untyped_globals: HashSet<String>,
+    /// Script lists that only ever hold `True` and `False`, held as bytes `pk_<name>` with
+    /// their length `pk_<name>_n` (`packed_bool_names`, docs/DESIGN_V199.md).
+    packed: HashSet<String>,
     /// Functions whose call cannot change a variable of the caller ([`quiet_functions`]).
     quiet_fns: HashSet<String>,
     /// Functions that can run while a `try` handler is waiting ([`functions_under_try`]).
@@ -847,9 +850,11 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         par_sites: 0,
         fork_flags: std::collections::HashSet::new(),
         par_loops: Vec::new(),
+        packed: HashSet::new(),
     };
     em.validate_program()?;
     em.collect_globals();
+    em.packed = packed_bool_names(program);
     em.quiet_fns = quiet_functions(program, &em.globals, &em.models, &em.effects);
     em.tried_fns = functions_under_try(program, &em.models);
 
@@ -944,6 +949,11 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         em.globals.iter().map(|(name, c)| (c, name)).collect();
     global_names.sort();
     for (g, name) in global_names {
+        if em.packed.contains(name) {
+            let n = c_safe(name);
+            let _ = writeln!(out, "static uint8_t *pk_{n};\nstatic size_t pk_{n}_n;");
+            continue;
+        }
         // As `var_rep` holds it: a declared global of a program whose initialisers run
         // program code stays an `AV` whatever was inferred for it.
         let rep = if em.untyped_globals.contains(name) {
@@ -972,7 +982,12 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
     if em.rooting {
         // A script-level name changed in a `try` body is read from memory after the error
         // is caught: its address is made known, so no value of it is kept across `setjmp`.
-        let mut names: Vec<&String> = em.globals.values().collect();
+        let mut names: Vec<&String> = em
+            .globals
+            .iter()
+            .filter(|(name, _)| !em.packed.contains(*name))
+            .map(|(_, c)| c)
+            .collect();
         names.sort();
         for g in names {
             let _ = writeln!(out, "    ahs_q_keep(&{g});");
@@ -2259,6 +2274,9 @@ impl<'p> Emitter<'p> {
     }
 
     fn emit_stmt_inner(&mut self, stmt: &Stmt, tail: bool) -> Result<(), LangError> {
+        if self.emit_packed_stmt(stmt)? {
+            return Ok(());
+        }
         match stmt {
             Stmt::Let { name, value, .. } => {
                 if self.at_global_level() {
@@ -2844,6 +2862,11 @@ impl<'p> Emitter<'p> {
     }
 
     fn emit_for(&mut self, var: &str, iter: &Expr, body: &[Stmt]) -> Result<(), LangError> {
+        if let Expr::Var(v, _) = iter {
+            if self.packed.contains(v) {
+                return self.emit_packed_for(var, v, body);
+            }
+        }
         let mut pushed_loop = false;
         self.line("{");
         self.indent += 1;
@@ -3245,6 +3268,9 @@ impl<'p> Emitter<'p> {
     /// Emits `expr`; returns its value and how it is held. The C expression stays valid until
     /// the current temporary block closes.
     fn emit_tv(&mut self, expr: &Expr) -> Result<TV, LangError> {
+        if let Some(tv) = self.emit_packed_read(expr)? {
+            return Ok(tv);
+        }
         // What two calls side by side gave (`[worked, first, second]`, docs/DESIGN_V184.md),
         // read as the calls give it: a number stays a number.
         if let Expr::Index { target, index, .. } = expr {
@@ -3736,7 +3762,7 @@ impl<'p> Emitter<'p> {
         let mut lends: Vec<Lend> = Vec::new();
         for (pos, arg) in args.iter().enumerate() {
             let lent = effects.lent.get(pos).copied().unwrap_or(false);
-            if lent && is_place(arg) && !self.place_is_scalar(arg) {
+            if lent && is_place(arg) && !self.place_is_scalar(arg) && !self.packed_root(arg) {
                 let (mut steps, mut temps) = (Vec::new(), Vec::new());
                 let (root, root_c, value) = self.emit_lent_read(arg, &mut steps, &mut temps)?;
                 lends.push(Lend {
@@ -3883,6 +3909,12 @@ impl<'p> Emitter<'p> {
     }
 
     fn emit_call(&mut self, name: &str, args: &[Expr]) -> Result<TV, LangError> {
+        if let ("len", [Expr::Var(v, _)]) = (name, args) {
+            if self.packed.contains(v) && !self.user_fns.contains(name) {
+                self.packed_bound(v);
+                return Ok(TV::new(format!("(int64_t)pk_{}_n", c_safe(v)), Rep::Int).nonneg(true));
+            }
+        }
         // `{k: v for ...}`, which the parser writes `__py_dict([[k, v] for ...])`: no pairs.
         if let (
             crate::habit_calls::DICT_FN,
@@ -4153,7 +4185,7 @@ impl<'p> Emitter<'p> {
             // holds `ys` while it reads it) are let go before the change: a list still held
             // by one of them would be copied whole on every call.
             self.drop_temps_since(before, &vals);
-            let slot = if is_place(target) {
+            let slot = if is_place(target) && !self.packed_root(target) {
                 self.emit_place(target)?
             } else {
                 let t = self.emit_expr(target)?;
@@ -4531,24 +4563,437 @@ impl<'p> Emitter<'p> {
             if let (true, Expr::ListLit(row, _)) = (w > 0, &pair[0]) {
                 for part in row {
                     let k = self.emit_tv(part)?;
-                    self.line(&format!("ahs_list_push_move({out}, ahs_q_retain({}));", k.av()));
+                    self.line(&format!("ahs_q_push_move({out}, ahs_q_retain({}));", k.av()));
                 }
                 let v = self.emit_tv(&pair[1])?;
-                self.line(&format!("ahs_list_push_move({out}, ahs_q_retain({}));", v.av()));
+                self.line(&format!("ahs_q_push_move({out}, ahs_q_retain({}));", v.av()));
                 return Ok(());
             }
             let k = self.emit_tv(&pair[0])?;
             let v = self.emit_tv(&pair[1])?;
-            self.line(&format!("ahs_list_push_move({out}, ahs_q_retain({}));", k.av()));
-            self.line(&format!("ahs_list_push_move({out}, ahs_q_retain({}));", v.av()));
+            self.line(&format!("ahs_q_push_move({out}, ahs_q_retain({}));", k.av()));
+            self.line(&format!("ahs_q_push_move({out}, ahs_q_retain({}));", v.av()));
             return Ok(());
         }
         let v = self.emit_tv(item)?;
         self.line(&format!(
-            "ahs_list_push_move({out}, ahs_q_retain({}));",
+            "ahs_q_push_move({out}, ahs_q_retain({}));",
             v.av()
         ));
         Ok(())
+    }
+}
+
+/// Script lists of `True` and `False` held as bytes (docs/DESIGN_V199.md).
+impl<'p> Emitter<'p> {
+    /// Whether the place `e` stands in a byte list (`xs[i]`, whose root is one).
+    fn packed_root(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Var(v, _) => self.packed.contains(v),
+            Expr::Index { target, .. } | Expr::FieldAccess { target, .. } => self.packed_root(target),
+            _ => false,
+        }
+    }
+
+    /// Inside a function, the check that the script has bound the list (`lookup_bound`).
+    fn packed_bound(&mut self, name: &str) {
+        let local = self.frames.iter().any(|f| f.vars.contains_key(name));
+        if self.in_function && !local {
+            if let Some(flag) = self.script_flags.get(name).cloned() {
+                let lit = self.literal(name);
+                self.line(&format!("if (!{flag}) ahs_unknown_symbol({lit}.u.s->data);"));
+            }
+        }
+    }
+
+    /// The position `index` names in the list `name`, checked as a list's index is.
+    fn packed_at(&mut self, name: &str, index: &Expr, write: bool) -> Result<String, LangError> {
+        let i = self.emit_tv(index)?;
+        let n = c_safe(name);
+        let w = i32::from(write);
+        let at = self.fresh("at");
+        if i.rep == Rep::Int {
+            self.line(&format!("const size_t {at} = ahs_pk_at({}, pk_{n}_n, {w});", i.c));
+        } else {
+            self.line(&format!("const size_t {at} = ahs_pk_at_v({}, pk_{n}_n, {w});", i.av()));
+        }
+        Ok(at)
+    }
+
+    /// `xs[i]` of a byte list: a `Bool`.
+    fn emit_packed_read(&mut self, expr: &Expr) -> Result<Option<TV>, LangError> {
+        let Expr::Index { target, index, .. } = expr else {
+            return Ok(None);
+        };
+        let Expr::Var(v, _) = &**target else {
+            return Ok(None);
+        };
+        if !self.packed.contains(v) {
+            return Ok(None);
+        }
+        self.packed_bound(v);
+        let at = self.packed_at(v, index, false)?;
+        let b = self.fresh("b");
+        self.line(&format!("const bool {b} = pk_{}[{at}] != 0;", c_safe(v)));
+        Ok(Some(TV::new(b, Rep::Bool)))
+    }
+
+    /// `xs = [True for i in range(n)]`, `xs = [False] * n` and `xs[i] = v` of a byte list.
+    fn emit_packed_stmt(&mut self, stmt: &Stmt) -> Result<bool, LangError> {
+        match stmt {
+            Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. }
+                if self.packed.contains(name) =>
+            {
+                let n = c_safe(name);
+                self.open();
+                match bool_fill(value) {
+                    Some(BoolFill::Range { value: b, start, end }) => {
+                        let a = self.emit_tv(start)?;
+                        let e = self.emit_tv(end)?;
+                        let len = self.fresh("n");
+                        self.line(&format!(
+                            "const size_t {len} = ahs_q_range_len({}, {});",
+                            self.range_bound(&a),
+                            self.range_bound(&e)
+                        ));
+                        self.line(&format!("ahs_pk_fill(&pk_{n}, &pk_{n}_n, {len}, {});", i32::from(b)));
+                    }
+                    Some(BoolFill::Repeat { value: b, count }) => {
+                        let c = self.emit_tv(count)?;
+                        if c.rep == Rep::Int {
+                            self.line(&format!(
+                                "ahs_pk_fill(&pk_{n}, &pk_{n}_n, ahs_pk_count({}), {});",
+                                c.c,
+                                i32::from(b)
+                            ));
+                        } else {
+                            // Python's own rules for the count: the list as it would be.
+                            let v = self.emit_tv(value)?;
+                            self.line(&format!("ahs_pk_from(&pk_{n}, &pk_{n}_n, {});", v.av()));
+                        }
+                    }
+                    None => unreachable!("packed_bool_names takes only fills"),
+                }
+                self.close();
+                if let Some(flag) = self.script_flags.get(name).cloned() {
+                    self.line(&format!("{flag} = true;"));
+                }
+                Ok(true)
+            }
+            Stmt::IndexAssign {
+                target,
+                index,
+                op: None,
+                value,
+                ..
+            } if matches!(target, Expr::Var(v, _) if self.packed.contains(v)) => {
+                let Expr::Var(name, _) = target else {
+                    unreachable!("matched above")
+                };
+                self.open();
+                let v = self.emit_tv(value)?;
+                let b = self.truth(&v);
+                let bv = self.fresh("b");
+                self.line(&format!("const bool {bv} = {b};"));
+                self.packed_bound(name);
+                let at = self.packed_at(name, index, true)?;
+                self.line(&format!("pk_{}[{at}] = {bv};", c_safe(name)));
+                self.close();
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// `for x in xs:` over a byte list: `x` a `Bool`. Nothing gives `xs` another list while
+    /// the loop runs (`packed_bool_names`).
+    fn emit_packed_for(&mut self, var: &str, name: &str, body: &[Stmt]) -> Result<(), LangError> {
+        let n = c_safe(name);
+        self.line("{");
+        self.indent += 1;
+        self.push_frame();
+        self.packed_bound(name);
+        let k = self.fresh("k");
+        self.line(&format!("for (size_t {k} = 0; {k} < pk_{n}_n; {k}++) {{"));
+        self.indent += 1;
+        self.line(&format!("if ({k} >= AHS_MAX_LOOP_ITERATIONS) ahs_loop_limit();"));
+        self.loop_stack.push((self.frames.len(), self.try_stack.len()));
+        self.push_frame();
+        let c = self.declare_local(var);
+        self.assign_var(&c, &TV::new(format!("(pk_{n}[{k}] != 0)"), Rep::Bool));
+        let r = self.emit_block_stmts(body, false);
+        self.loop_stack.pop();
+        r?;
+        self.pop_frame();
+        self.indent -= 1;
+        self.line("}");
+        self.pop_frame();
+        self.indent -= 1;
+        self.line("}");
+        Ok(())
+    }
+}
+
+/// What a byte list is made from.
+enum BoolFill<'e> {
+    /// `[b for i in range(s, e)]`
+    Range { value: bool, start: &'e Expr, end: &'e Expr },
+    /// `[b] * n`
+    Repeat { value: bool, count: &'e Expr },
+}
+
+fn bool_fill(e: &Expr) -> Option<BoolFill<'_>> {
+    match e {
+        Expr::ListComp {
+            item,
+            vars,
+            iter,
+            cond: None,
+            ..
+        } if vars.len() == 1 => match (&**item, &**iter) {
+            (Expr::BoolLit(b, _), Expr::Range { start, end, .. }) => Some(BoolFill::Range {
+                value: *b,
+                start,
+                end,
+            }),
+            _ => None,
+        },
+        Expr::Binary {
+            op: BinOp::Mul,
+            left,
+            right,
+            ..
+        } => match (&**left, &**right) {
+            (Expr::ListLit(items, line), count) | (count, Expr::ListLit(items, line))
+                if !crate::ast::is_tuple_line(*line) =>
+            {
+                match items.as_slice() {
+                    [Expr::BoolLit(b, _)] => Some(BoolFill::Repeat { value: *b, count }),
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Script names that can be held as bytes: every value given them is a fill of `True` or
+/// `False` given at the script's top level, and every use reads or sets an element with a
+/// value that is `True` or `False`, takes `len`, or walks it with `for`. No function gives
+/// them a value or has a name of that spelling; none of `par`'s functions reads them.
+fn packed_bool_names(program: &Program) -> HashSet<String> {
+    let declared: HashSet<&str> = program.globals.iter().map(|g| g.name.as_str()).collect();
+    let mut names: HashSet<String> = program
+        .top_stmts
+        .iter()
+        .filter_map(|s| match s {
+            Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. }
+                if bool_fill(value).is_some() && !declared.contains(name.as_str()) =>
+            {
+                Some(name.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    // Anything else that gives a value under the name.
+    let mut gone: HashSet<String> = HashSet::new();
+    for s in &program.top_stmts {
+        if let Stmt::Let { name, value, .. } | Stmt::Assign { name, value, .. } = s {
+            if bool_fill(value).is_none() {
+                gone.insert(name.clone());
+            }
+        }
+        for b in stmt_blocks(s) {
+            names_set(b, &mut gone);
+        }
+    }
+    for f in &program.functions {
+        for p in &f.params {
+            gone.insert(p.name.clone());
+        }
+        names_set(&f.body, &mut gone);
+        if f.name.starts_with("__par") {
+            stmts_names_read(&f.body, &mut gone);
+        }
+    }
+    names.retain(|n| !gone.contains(n));
+    // Every use is one of the allowed ones; reads count as `True`/`False` values only for
+    // names that stay.
+    loop {
+        let before = names.len();
+        let snapshot = names.clone();
+        names.retain(|x| {
+            let mut ok = true;
+            let mut seen = 0usize;
+            let mut allowed = 0usize;
+            let mut visit = |stmts: &[Stmt]| {
+                uses_in_stmts(stmts, x, &snapshot, &mut seen, &mut allowed, &mut ok)
+            };
+            visit(&program.top_stmts);
+            for f in &program.functions {
+                visit(&f.body);
+            }
+            for g in &program.globals {
+                count_uses(&g.init, x, &mut seen, &mut allowed, &mut ok);
+            }
+            ok && seen == allowed
+        });
+        if names.len() == before {
+            break;
+        }
+    }
+    names
+}
+
+/// The names `stmts` give values to, at any depth.
+fn names_set(stmts: &[Stmt], out: &mut HashSet<String>) {
+    for s in stmts {
+        match s {
+            Stmt::Let { name, .. } | Stmt::Assign { name, .. } | Stmt::CompoundAssign { name, .. } => {
+                out.insert(name.clone());
+            }
+            Stmt::For { var, .. } => {
+                out.insert(var.clone());
+            }
+            Stmt::Try { err_name: Some(n), .. } => {
+                out.insert(n.clone());
+            }
+            _ => {}
+        }
+        for b in stmt_blocks(s) {
+            names_set(b, out);
+        }
+    }
+}
+
+/// The names `stmts` read, at any depth.
+fn stmts_names_read(stmts: &[Stmt], out: &mut HashSet<String>) {
+    for s in stmts {
+        for e in stmt_exprs(s) {
+            collect_vars(e, out);
+        }
+        for b in stmt_blocks(s) {
+            stmts_names_read(b, out);
+        }
+    }
+}
+
+fn collect_vars(e: &Expr, out: &mut HashSet<String>) {
+    if let Expr::Var(v, _) = e {
+        out.insert(v.clone());
+    }
+    for c in expr_children(e) {
+        collect_vars(c, out);
+    }
+}
+
+/// Whether `e` is always `True` or `False` when it runs.
+fn boolish(e: &Expr, packed: &HashSet<String>) -> bool {
+    match e {
+        Expr::BoolLit(..) => true,
+        Expr::Unary { op: UnaryOp::Not, .. } => true,
+        Expr::Binary { op, left, right, .. } => match op {
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => true,
+            BinOp::And | BinOp::Or => boolish(left, packed) && boolish(right, packed),
+            _ => false,
+        },
+        Expr::Cond {
+            then_expr,
+            else_expr,
+            ..
+        } => boolish(then_expr, packed) && boolish(else_expr, packed),
+        Expr::Index { target, .. } => matches!(&**target, Expr::Var(v, _) if packed.contains(v)),
+        _ => false,
+    }
+}
+
+fn uses_in_stmts(
+    stmts: &[Stmt],
+    x: &str,
+    packed: &HashSet<String>,
+    seen: &mut usize,
+    allowed: &mut usize,
+    ok: &mut bool,
+) {
+    for s in stmts {
+        match s {
+            Stmt::IndexAssign {
+                target,
+                index,
+                op,
+                value,
+                ..
+            } => {
+                if matches!(target, Expr::Var(v, _) if v == x) {
+                    *seen += 1;
+                    if op.is_none() && boolish(value, packed) {
+                        *allowed += 1;
+                    }
+                } else if expr_mentions(target, x) {
+                    // `xs[i][j] = v`, a place inside an element.
+                    *ok = false;
+                }
+                count_uses(index, x, seen, allowed, ok);
+                count_uses(value, x, seen, allowed, ok);
+            }
+            Stmt::FieldAssign { target, value, .. } => {
+                if expr_mentions(target, x) {
+                    *ok = false;
+                }
+                count_uses(value, x, seen, allowed, ok);
+            }
+            Stmt::For {
+                iter: Expr::Var(v, _),
+                ..
+            } if v == x => {
+                *seen += 1;
+                *allowed += 1;
+            }
+            _ => {
+                for e in stmt_exprs(s) {
+                    count_uses(e, x, seen, allowed, ok);
+                }
+            }
+        }
+        for b in stmt_blocks(s) {
+            uses_in_stmts(b, x, packed, seen, allowed, ok);
+        }
+    }
+}
+
+fn expr_mentions(e: &Expr, x: &str) -> bool {
+    expr_any(e, &|e| matches!(e, Expr::Var(v, _) if v == x))
+}
+
+fn count_uses(e: &Expr, x: &str, seen: &mut usize, allowed: &mut usize, ok: &mut bool) {
+    match e {
+        Expr::Var(v, _) if v == x => *seen += 1,
+        Expr::Index { target, index, .. } if matches!(&**target, Expr::Var(v, _) if v == x) => {
+            *seen += 1;
+            *allowed += 1;
+            count_uses(index, x, seen, allowed, ok);
+        }
+        Expr::Call { name, args, .. } if name == "len" && matches!(args.as_slice(), [Expr::Var(v, _)] if v == x) => {
+            *seen += 1;
+            *allowed += 1;
+        }
+        Expr::MethodCall { target, args, .. } => {
+            if expr_mentions(target, x) && !matches!(&**target, Expr::Var(..)) {
+                // A method of an element: the element is no place of its own here.
+                *ok = false;
+            }
+            count_uses(target, x, seen, allowed, ok);
+            for a in args {
+                count_uses(a, x, seen, allowed, ok);
+            }
+        }
+        Expr::ListComp { vars, .. } if vars.iter().any(|v| v == x) => *ok = false,
+        _ => {
+            for c in expr_children(e) {
+                count_uses(c, x, seen, allowed, ok);
+            }
+        }
     }
 }
 

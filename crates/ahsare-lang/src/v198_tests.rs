@@ -95,3 +95,66 @@ print(sorted(big.items()))
     ];
     assert_eq!(out, want);
 }
+
+#[test]
+fn adding_to_a_count_in_place() {
+    let out = py(r#"from collections import defaultdict, Counter
+c = {}
+for i in range(900):
+    w = "w" + str(i % 7)
+    if w in c:
+        c[w] += 1
+    else:
+        c[w] = 1
+d = defaultdict(int)
+for i in range(1000):
+    d[i % 13] -= 2
+e = Counter()
+for i in range(600):
+    e[(i % 3, i % 4)] += 1
+    e[(i % 3, i % 4)] *= 1
+m = {"a": 1.5, 2: 2**62}
+m["a"] += 1
+m[2] *= 4
+try:
+    m["zz"] += 1
+except KeyError as err:
+    print("KeyError", err)
+print(sorted(c.items()), d[5], len(d), e[(1, 1)], len(e))
+print(m)
+"#);
+    let want = [
+        r#"KeyError 'zz'"#,
+        r#"[('w0', 129), ('w1', 129), ('w2', 129), ('w3', 129), ('w4', 128), ('w5', 128), ('w6', 128)] -154 13 50 12"#,
+        r#"{'a': 2.5, 2: 18446744073709551616}"#,
+    ];
+    assert_eq!(out, want);
+}
+
+#[test]
+fn counting_by_an_amount_a_name_holds() {
+    let out = py(r#"totals = {}
+names = ["a", "b", "c"]
+for i in range(900):
+    k = names[i % 3]
+    v = i % 13
+    totals[k] = totals.get(k, 0) + v
+    w = 0.5 if i == 7 else 2
+    totals[k] += w
+grid = {}
+for i in range(300):
+    x = i % 4
+    y = i % 3
+    s = "s" if i == 299 else i
+    try:
+        grid[(x, y)] = grid.get((x, y), 0) + s
+    except TypeError:
+        print("TypeError", i)
+print(sorted(totals.items()), sorted(grid.items())[:3], len(grid))
+"#);
+    let want = [
+        r#"TypeError 299"#,
+        r#"[('a', 2394), ('b', 2393.5), ('c', 2396)] [((0, 0), 3600), ((0, 1), 3700), ((0, 2), 3800)] 12"#,
+    ];
+    assert_eq!(out, want);
+}
