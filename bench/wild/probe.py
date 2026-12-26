@@ -70,6 +70,11 @@ outcomes = Counter()
 failed = []
 hits = {}
 frames = {}
+conditions = None
+if mode == "trace" and os.environ.get("LEARN_FACTS"):
+    from conditions import Observations
+
+    conditions = Observations()
 
 
 def trace(frame, event, arg):
@@ -77,6 +82,8 @@ def trace(frame, event, arg):
         return None
     if event == "line":
         row = (frame.f_code.co_filename[len(prefix) :], frame.f_lineno)
+        if conditions:
+            conditions.observe(frame, row)
         hits[row] = len(hits) if row not in hits else hits[row]
     return trace
 
@@ -96,6 +103,8 @@ class Probe:
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_call(self, item):
         hits.clear()
+        if conditions:
+            conditions.current.clear()
         if mode == "trace":
             sys.settrace(trace)
         elif monitor:
@@ -118,6 +127,8 @@ class Probe:
                 and report.when == "call"
                 and (report.passed or report.failed)
             ):
+                if conditions and report.failed:
+                    conditions.commit()
                 for key, order in hits.items():
                     entry = frames.setdefault(key, [0, 0, 0])
                     entry[int(report.passed)] += 1
@@ -160,6 +171,8 @@ with (
     )
 result = {"code": int(code), "counts": dict(outcomes), "failed": failed}
 if mode == "trace":
+    if conditions:
+        result["sameIf"] = conditions.rows()
     result.update(stack=stack[-12:], error=error)
     result["hits"] = [[p, n, *info] for (p, n), info in frames.items() if info[0]]
 if mode == "edges":

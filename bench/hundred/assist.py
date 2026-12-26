@@ -94,6 +94,7 @@ def assist(root, test, trace, assess, model=None, extra=None, library=None):
         from memory import proposals as learned
 
         # Transfer at most four edits, inside the original sixteen-attempt cap.
+        inactive = {tuple(row) for row in trace.get("sameIf", [])}
         for file, g, locations, _ in files:
             pool = dict(locations)
             for block in ast.walk(g.tree):
@@ -105,11 +106,23 @@ def assist(root, test, trace, assess, model=None, extra=None, library=None):
                             pool[handler.lineno] = len(pool)
             old_visible = g.visible
             g.visible = set(pool)
-            for candidate in learned(g, pool, library, error=trace["error"]):
+            rejected = []
+            for candidate in learned(
+                g,
+                pool,
+                library,
+                error=trace["error"],
+                stable={n for path, n in inactive if path == file},
+                rejected=rejected,
+            ):
                 if submit(file, g, *candidate):
                     return out
                 if len(arm["trials"]) >= 4:
                     break
+            if rejected:
+                arm.setdefault("filtered", []).extend(
+                    [[file, *row] for row in rejected]
+                )
             g.visible = old_visible
             if len(arm["trials"]) >= 4:
                 break

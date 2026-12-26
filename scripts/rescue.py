@@ -126,7 +126,7 @@ def propose(root, case, response=None, *, library=None, example=None, save=None)
         strategy = partial(review, response=response)
     else:
         strategy = partial(assist, extra="first", library=library)
-    result, chosen = repair(case, root, strategy, preserve)
+    result, chosen = repair({**case, "facts": bool(library)}, root, strategy, preserve)
     arm = result["lean"]
     attempts = arm.get("trials", [])
     trace = result["trace"]
@@ -140,6 +140,7 @@ def propose(root, case, response=None, *, library=None, example=None, save=None)
     }
     if library:
         report["library"] = library["digest"]
+        report["filtered"] = len(arm.get("filtered", []))
         report["learnedAttempts"] = sum(
             t["kind"].startswith("learn/") for t in attempts
         )

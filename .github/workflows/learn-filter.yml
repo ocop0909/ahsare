@@ -1,0 +1,39 @@
+name: Conditional edits
+on:
+  push:
+    branches: [learn/filter]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  filtered:
+    if: github.ref_name == 'learn/filter'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]
+    env:
+      WIDTH: 16
+      SHARD: ${{ matrix.shard }}
+      PYTHONPATH: ${{ github.workspace }}/bench/wild:${{ github.workspace }}/scripts:${{ github.workspace }}/bench/live:${{ github.workspace }}/bench/blind:${{ github.workspace }}/bench/hundred
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: wild-cli
+          run-id: 51980762684
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/cli
+      - run: |
+          docker build -f bench/learn/Dockerfile -t wild bench
+          export AHSARE_CLI="$RUNNER_TEMP/cli/ahsare"
+          chmod +x "$AHSARE_CLI"
+          python3 bench/learn/filtered.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: filtered-${{ matrix.shard }}
+          path: records.jsonl

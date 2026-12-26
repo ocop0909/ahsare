@@ -260,7 +260,7 @@ def load(path):
     return record
 
 
-def proposals(guard, focus, store, error=None):
+def proposals(guard, focus, store, error=None, stable=(), rejected=None):
     index = {}
     for e in store["entries"]:
         index.setdefault(len(e["rule"][0]), []).append(e)
@@ -274,14 +274,16 @@ def proposals(guard, focus, store, error=None):
             continue
         rules = index[len(source[0])]
         opt = option(guard.tree, n)
-        jobs.append(["suggest", source[0], opt, [r["rule"] for r in rules]])
+        jobs.append(
+            ["suggest", source[0], opt, [r["rule"] for r in rules], n in stable]
+        )
         details.append((n, rules))
     results = ahsare(jobs, PROGRAM)
     for (n, rules), matches in zip(details, results, strict=True):
         # Conflicting outcomes from the same shape require human review.
-        if len({s for _, s in matches}) != 1:
+        if len({s for _, s, _ in matches}) != 1:
             continue
-        j, text = matches[0]
+        j, text, skip = matches[0]
         template = rules[j]["rule"]
         if (
             error is not None
@@ -295,5 +297,9 @@ def proposals(guard, focus, store, error=None):
         try:
             data = guard.apply(json.dumps(answer))
         except Invalid:
+            continue
+        if skip:
+            if rejected is not None:
+                rejected.append([n, rules[j]["id"]])
             continue
         yield "learn/" + rules[j]["id"], answer, data

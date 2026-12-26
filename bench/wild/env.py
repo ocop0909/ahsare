@@ -90,6 +90,7 @@ def check(root, c, mode, *nodes):
         "--name",
         key,
         "--network=none",
+        *(["-e", "LEARN_FACTS=1"] if c.get("facts") and mode == "trace" else []),
         "--read-only",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",

@@ -9,3 +9,4 @@ ENV LEARN_VERSIONS=1 PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 PYTEST_DISABLE_P
 USER 65534:65534
 ENTRYPOINT ["python","-B","/probe.py"]
 COPY hundred/observe.py hundred/edges.py /
+COPY learn/conditions.py /
