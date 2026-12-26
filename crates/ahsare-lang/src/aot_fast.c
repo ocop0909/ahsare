@@ -1026,6 +1026,162 @@ static AV ahs_py_strip(AV s, AV chars, int which, const char *method) {
 AHS_FN AV ahs_f___py_strip(AV s, AV chars) { return ahs_py_strip(s, chars, 0, "strip"); }
 AHS_FN AV ahs_f___py_lstrip(AV s, AV chars) { return ahs_py_strip(s, chars, 1, "lstrip"); }
 AHS_FN AV ahs_f___py_rstrip(AV s, AV chars) { return ahs_py_strip(s, chars, 2, "rstrip"); }
+/* Appends the title (`upper` 2), upper (1) or lower mapping of the code point `cp`, `cl` bytes at byte
+   `k` of `s`; `Σ` lowers by the final-sigma rule read in all of `s` (`ahs_case_map`). */
+static void ahs_put_case(SB *b, const AStr *s, size_t k, int cl, uint32_t cp, int upper) {
+    const uint32_t *m = NULL;
+    int i;
+    if (cp < 0x80) {
+        char c = (char)cp;
+        if (upper && c >= 'a' && c <= 'z') c = (char)(c - 32);
+        if (!upper && c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        sb_putc(b, c);
+        return;
+    }
+    if (!upper && cp == 0x3A3) {
+        int final = ahs_ignorable_then_cased(s, k, 0) &&
+                    !ahs_ignorable_then_cased(s, k + (size_t)cl, 1);
+        sb_put_cp(b, final ? 0x3C2 : 0x3C3);
+        return;
+    }
+    /* `upper` 2: title case, the upper case but for the title table's characters. */
+    if (upper == 2) m = ahs_case_lookup(ahs_title_tab, ahs_title_tab_n, cp);
+    if (!m)
+        m = upper ? ahs_case_lookup(ahs_upper_tab, ahs_upper_tab_n, cp)
+                  : ahs_case_lookup(ahs_lower_tab, ahs_lower_tab_n, cp);
+    if (!m)
+        sb_put_cp(b, cp);
+    else
+        for (i = 0; i < 3 && m[i]; i++) sb_put_cp(b, m[i]);
+}
+/* Whether the upper (`up` 1) or lower mapping of `cp` is other characters. */
+static int ahs_case_maps(uint32_t cp, int up) {
+    if (cp < 0x80) return up ? (cp >= 'a' && cp <= 'z') : (cp >= 'A' && cp <= 'Z');
+    /* `Σ` lowers by the final-sigma rule, outside the lower table. */
+    if (!up && cp == 0x3A3) return 1;
+    return (up ? ahs_case_lookup(ahs_upper_tab, ahs_upper_tab_n, cp)
+               : ahs_case_lookup(ahs_lower_tab, ahs_lower_tab_n, cp)) != NULL;
+}
+/* `s.title()` (`which` 0), `s.swapcase()` (1), `s.capitalize()` (2) (`recase` in pyrt.rs). */
+static AV ahs_py_recase(AV s, int which, const char *method) {
+    SB b = {NULL, 0, 0};
+    size_t k = 0;
+    int prev = 0, first = 1;
+    if (s.tag != AT_STR)
+        ahs_fail("AttributeError: '%s' object has no attribute '%s'", ahs_kind_name(s), method);
+    while (k < s.u.s->len) {
+        int cl = 1, up;
+        uint32_t cp = (unsigned char)s.u.s->data[k];
+        if (cp >= 0x80) cp = utf8_decode(s.u.s->data + k, &cl);
+        if (which == 0) {
+            up = !prev;
+        } else if (which == 1) {
+            int u = ahs_case_maps(cp, 1), l = ahs_case_maps(cp, 0);
+            up = u && !l ? 1 : (l && !u ? 0 : -1);
+        } else {
+            up = first;
+        }
+        if (up < 0)
+            sb_put_cp(&b, cp);
+        else
+            ahs_put_case(&b, s.u.s, k, cl, cp, up && which != 1 ? 2 : up);
+        prev = cp < 0x80 ? ((cp | 32) >= 'a' && (cp | 32) <= 'z')
+                         : ahs_in_ranges(ahs_cased_all_tab, ahs_cased_all_tab_n, cp);
+        first = 0;
+        k += (size_t)cl;
+    }
+    return sb_finish(&b);
+}
+AHS_FN AV ahs_f___py_title(AV s) { return ahs_py_recase(s, 0, "title"); }
+AHS_FN AV ahs_f___py_swapcase(AV s) { return ahs_py_recase(s, 1, "swapcase"); }
+AHS_FN AV ahs_f___py_capitalize(AV s) { return ahs_py_recase(s, 2, "capitalize"); }
+/* `s.istitle()` (`istitle` in pyrt.rs). */
+AHS_FN AV ahs_f___py_istitle(AV s) {
+    size_t k = 0;
+    int prev = 0, cased = 0;
+    if (s.tag != AT_STR)
+        ahs_fail("AttributeError: '%s' object has no attribute 'istitle'", ahs_kind_name(s));
+    while (k < s.u.s->len) {
+        int cl = 1, up, low;
+        uint32_t cp = (unsigned char)s.u.s->data[k];
+        if (cp < 0x80) {
+            up = cp >= 'A' && cp <= 'Z';
+            low = cp >= 'a' && cp <= 'z';
+        } else {
+            const uint32_t *t;
+            cp = utf8_decode(s.u.s->data + k, &cl);
+            t = ahs_case_lookup(ahs_title_tab, ahs_title_tab_n, cp);
+            up = ahs_in_ranges(ahs_isupper_tab, ahs_isupper_tab_n, cp) ||
+                 (t && t[0] == cp && t[1] == 0);
+            low = ahs_in_ranges(ahs_islower_tab, ahs_islower_tab_n, cp);
+        }
+        if (up || low) {
+            if (up == prev) return ahs_bool(0);
+            prev = cased = 1;
+        } else {
+            prev = 0;
+        }
+        k += (size_t)cl;
+    }
+    return ahs_bool(cased);
+}
+/* `s.zfill(n)` (`which` 0, `fill` NULL), `s.center(n, c)` (1), `ljust` (2), `rjust` (3)
+   (`pad` in pyrt.rs). */
+static AV ahs_py_pad(AV s, AV n, AV fill, int which, const char *method) {
+    int64_t width, k, left;
+    size_t len, flen = 1, i, at = 0;
+    const char *f = "0";
+    SB b = {NULL, 0, 0};
+    if (s.tag != AT_STR)
+        ahs_fail("AttributeError: '%s' object has no attribute '%s'", ahs_kind_name(s), method);
+    if (n.tag == AT_INT)
+        width = n.u.i;
+    else if (n.tag == AT_BOOL)
+        width = n.u.b ? 1 : 0;
+    else
+        ahs_fail("TypeError: '%s' object cannot be interpreted as an integer", ahs_kind_name(n));
+    if (which != 0 && fill.tag == AT_UNIT) {
+        f = " ";
+    } else if (which != 0) {
+        size_t c;
+        int cl;
+        if (fill.tag != AT_STR)
+            ahs_fail("TypeError: The fill character must be a unicode character, not %s",
+                     ahs_kind_name(fill));
+        f = fill.u.s->data;
+        flen = fill.u.s->len;
+        c = 0;
+        if (flen > 0) {
+            if ((unsigned char)f[0] < 0x80)
+                c = 1;
+            else {
+                utf8_decode(f, &cl);
+                c = (size_t)cl;
+            }
+        }
+        if (flen == 0 || c != flen)
+            ahs_fail("TypeError: The fill character must be exactly one character long");
+    }
+    len = 0;
+    for (i = 0; i < s.u.s->len; i++)
+        if (((unsigned char)s.u.s->data[i] & 0xC0) != 0x80) len++;
+    k = width - (int64_t)len;
+    if (k <= 0) return ahs_retain(s);
+    if (width > (int64_t)AHS_MAX_BUILT) ahs_fail_built_limit("String too long (%zu bytes)", (size_t)width);
+    left = which == 2 ? 0 : (which == 1 ? k / 2 + (k & width & 1) : k);
+    if (which == 0 && s.u.s->len > 0 && (s.u.s->data[0] == '-' || s.u.s->data[0] == '+')) {
+        sb_putc(&b, s.u.s->data[0]);
+        at = 1;
+    }
+    for (i = 0; i < (size_t)left; i++) sb_put(&b, f, flen);
+    sb_put(&b, s.u.s->data + at, s.u.s->len - at);
+    for (i = 0; i < (size_t)(k - left); i++) sb_put(&b, f, flen);
+    return sb_finish(&b);
+}
+AHS_FN AV ahs_f___py_zfill(AV s, AV n) { return ahs_py_pad(s, n, ahs_unit(), 0, "zfill"); }
+AHS_FN AV ahs_f___py_center(AV s, AV n, AV c) { return ahs_py_pad(s, n, c, 1, "center"); }
+AHS_FN AV ahs_f___py_ljust(AV s, AV n, AV c) { return ahs_py_pad(s, n, c, 2, "ljust"); }
+AHS_FN AV ahs_f___py_rjust(AV s, AV n, AV c) { return ahs_py_pad(s, n, c, 3, "rjust"); }
 /* `(a - ((a % k) + k) % k) / k` of a value whose kind is known only when the program runs:
    Python's `a // k` (`floored_div_general` in vm.rs). */
 AHS_FN AV ahs_py_floordivk(AV a, int64_t k) {

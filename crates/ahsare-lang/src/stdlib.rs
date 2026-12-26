@@ -738,7 +738,7 @@ fn expect_arity(what: &str, args: &[Value], expected: usize) -> Result<(), LangE
     Ok(())
 }
 
-fn check_len(len: usize, what: &str) -> Result<(), LangError> {
+pub(crate) fn check_len(len: usize, what: &str) -> Result<(), LangError> {
     if len > MAX_BUILT_LEN {
         return Err(err(format!(
             "`{what}` would build {len} elements (limit {MAX_BUILT_LEN})"

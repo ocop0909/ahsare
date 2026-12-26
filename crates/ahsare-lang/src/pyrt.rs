@@ -129,6 +129,18 @@ pub(crate) const KEY3_FN: &str = "__py_key3";
 pub(crate) const STRIP_FN: &str = "__py_strip";
 pub(crate) const LSTRIP_FN: &str = "__py_lstrip";
 pub(crate) const RSTRIP_FN: &str = "__py_rstrip";
+/// `s.title()`, `s.swapcase()`, `s.capitalize()` of a text or of bytes (docs/DESIGN_V181.md).
+pub(crate) const TITLE_FN: &str = "__py_title";
+pub(crate) const SWAPCASE_FN: &str = "__py_swapcase";
+pub(crate) const CAPITALIZE_FN: &str = "__py_capitalize";
+/// `s.istitle()`: every upper or title-case letter after an uncased character, every lower
+/// one after a cased character, and at least one cased character.
+pub(crate) const ISTITLE_FN: &str = "__py_istitle";
+/// `s.zfill(n)`, `s.center(n, c)`, `s.ljust(n, c)`, `s.rjust(n, c)` of a text or of bytes.
+pub(crate) const ZFILL_FN: &str = "__py_zfill";
+pub(crate) const CENTER_FN: &str = "__py_center";
+pub(crate) const LJUST_FN: &str = "__py_ljust";
+pub(crate) const RJUST_FN: &str = "__py_rjust";
 
 /// Whether a function of this file reads or changes files: it needs `uses FS`.
 pub(crate) fn needs_files(name: &str) -> bool {
@@ -230,6 +242,9 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         DDICT_FN | DDNEW_FN | APPEND_FN | FILL_FN | IS_FN | BOR_FN | BAND_FN | BXOR_FN
         | IXOR_FN | IAND_FN | SHL_FN | SHR_FN | MARK_FN | WHY_FN | MOD_FN | FDIV_FN | KEY2_FN => 2,
         STRIP_FN | LSTRIP_FN | RSTRIP_FN => 2,
+        TITLE_FN | SWAPCASE_FN | CAPITALIZE_FN | ISTITLE_FN => 1,
+        ZFILL_FN => 2,
+        CENTER_FN | LJUST_FN | RJUST_FN => 3,
         SET_FN | TUPLE_FN | WHAT_FN | SETGENB_FN | DICTOF_FN => 1,
         SETSLICE_FN => 4,
         RX_ESCAPE => 1,
@@ -339,6 +354,257 @@ fn strip_bytes(name: &str, l: &crate::list::List, chars: &Value) -> Result<Value
         crate::list::List::from_items(crate::list::Items::Int(items[lo..hi].to_vec()))
             .shaped(l.shape()),
     ))
+}
+
+/// [`TITLE_FN`], [`SWAPCASE_FN`], [`CAPITALIZE_FN`] of the text or bytes `s`. A letter of
+/// `title` is in title case after a character that is not cased and lower after one that
+/// is; `swapcase` changes a character with only a lower or only an upper mapping;
+/// `capitalize` puts the first character in title case and the rest in lower. Bytes change only ASCII letters.
+fn recase(name: &str, s: &Value) -> Result<Value, LangError> {
+    // One ASCII letter as it comes out, given whether the character before was cased.
+    let ascii = |k: usize, b: u8, prev: bool| -> u8 {
+        let (up, low) = (b.is_ascii_uppercase(), b.is_ascii_lowercase());
+        let to_upper = match name {
+            TITLE_FN => !prev,
+            SWAPCASE_FN => low,
+            _ => k == 0,
+        };
+        if to_upper && low {
+            b - 32
+        } else if !to_upper && up {
+            b + 32
+        } else {
+            b
+        }
+    };
+    if let Value::List(l) = s {
+        if l.shape().is_bytes() {
+            let mut prev = false;
+            let items: Vec<i64> = l
+                .iter()
+                .enumerate()
+                .map(|(k, v)| match v {
+                    Value::Int(n @ 0..=255) => {
+                        let b = n as u8;
+                        let out = ascii(k, b, prev);
+                        prev = b.is_ascii_alphabetic();
+                        i64::from(out)
+                    }
+                    Value::Int(n) => n,
+                    _ => -1,
+                })
+                .collect();
+            return Ok(Value::List(
+                crate::list::List::from_items(crate::list::Items::Int(items)).shaped(l.shape()),
+            ));
+        }
+    }
+    let Value::Str(text) = s else {
+        return Err(err(format!(
+            "AttributeError: '{}' object has no attribute '{}'",
+            kind_name(s),
+            name.trim_start_matches("__py_")
+        )));
+    };
+    let t = text.as_str();
+    if t.is_ascii() {
+        let mut prev = false;
+        let bytes: Vec<u8> = t
+            .bytes()
+            .enumerate()
+            .map(|(k, b)| {
+                let out = ascii(k, b, prev);
+                prev = b.is_ascii_alphabetic();
+                out
+            })
+            .collect();
+        return Ok(Value::Str(crate::Text::from(
+            String::from_utf8(bytes).unwrap_or_default(),
+        )));
+    }
+    use crate::case_map::{is_cased, maps, push_lower_at, push_title, push_upper};
+    let mut out = String::with_capacity(t.len());
+    let mut prev = false;
+    for (k, (i, c)) in t.char_indices().enumerate() {
+        let to_upper = match name {
+            TITLE_FN => Some(!prev),
+            // `Σ` lowers by the final-sigma rule, outside the lower table.
+            SWAPCASE_FN => match (maps(c, true), maps(c, false) || c == 'Σ') {
+                (true, false) => Some(true),
+                (false, true) => Some(false),
+                _ => None,
+            },
+            _ => Some(k == 0),
+        };
+        match to_upper {
+            Some(true) if name == SWAPCASE_FN => push_upper(&mut out, c),
+            Some(true) => push_title(&mut out, c),
+            Some(false) => push_lower_at(&mut out, t, i, c),
+            None => out.push(c),
+        }
+        prev = is_cased(c);
+    }
+    Ok(Value::Str(crate::Text::from(out)))
+}
+
+/// [`ISTITLE_FN`] of the text or bytes `s`, as Python reads it.
+fn istitle(s: &Value) -> Result<Value, LangError> {
+    let mut cased = false;
+    let mut prev = false;
+    // One character, by whether it is upper or title case, lower case, or neither.
+    let mut step = |up: bool, low: bool| -> bool {
+        if up || low {
+            if up == prev {
+                return false;
+            }
+            prev = true;
+            cased = true;
+        } else {
+            prev = false;
+        }
+        true
+    };
+    let ok = match s {
+        Value::Str(t) => t.as_str().chars().all(|c| {
+            step(
+                c.is_uppercase() || crate::case_map::is_title(c),
+                c.is_lowercase(),
+            )
+        }),
+        Value::List(l) if l.shape().is_bytes() => l.iter().all(|v| match v {
+            Value::Int(n @ 0..=255) => step(
+                (n as u8).is_ascii_uppercase(),
+                (n as u8).is_ascii_lowercase(),
+            ),
+            _ => step(false, false),
+        }),
+        _ => {
+            return Err(err(format!(
+                "AttributeError: '{}' object has no attribute 'istitle'",
+                kind_name(s)
+            )))
+        }
+    };
+    Ok(Value::Bool(ok && cased))
+}
+
+/// [`ZFILL_FN`], [`CENTER_FN`], [`LJUST_FN`], [`RJUST_FN`]: `args` are the text or bytes, the
+/// width and, but for `zfill`, the fill character, `()` when it was left out.
+fn pad(name: &str, args: &[Value]) -> Result<Value, LangError> {
+    let method = name.trim_start_matches("__py_");
+    let bytes = matches!(&args[0], Value::List(l) if l.shape().is_bytes());
+    if !bytes && !matches!(args[0], Value::Str(_)) {
+        return Err(err(format!(
+            "AttributeError: '{}' object has no attribute '{method}'",
+            kind_name(&args[0])
+        )));
+    }
+    let width = match &args[1] {
+        Value::Int(n) => *n,
+        Value::Bool(b) => i64::from(*b),
+        other => {
+            return Err(err(format!(
+                "TypeError: '{}' object cannot be interpreted as an integer",
+                kind_name(other)
+            )))
+        }
+    };
+    // How many fill characters go before and after `len` characters.
+    let sides = |len: usize| -> Result<Option<(usize, usize)>, LangError> {
+        let k = width.saturating_sub(len as i64);
+        if k <= 0 {
+            return Ok(None);
+        }
+        crate::stdlib::check_len(width as usize, method)?;
+        let left = match name {
+            LJUST_FN => 0,
+            CENTER_FN => k / 2 + (k & width & 1),
+            _ => k,
+        };
+        Ok(Some((left as usize, (k - left) as usize)))
+    };
+    if let Value::List(l) = &args[0] {
+        if l.shape().is_bytes() {
+            let fill = match args.get(2) {
+                None => b'0',
+                Some(Value::Unit) => b' ',
+                Some(Value::List(f)) if f.shape().is_bytes() && f.len() == 1 => match f.get(0) {
+                    Some(Value::Int(n)) => n as u8,
+                    _ => b' ',
+                },
+                Some(other) => {
+                    return Err(err(format!(
+                        "TypeError: {method}() argument 2 must be a byte string of length 1, not {}",
+                        kind_name(other)
+                    )))
+                }
+            };
+            let items: Vec<i64> = l
+                .iter()
+                .map(|v| match v {
+                    Value::Int(n) => n,
+                    _ => -1,
+                })
+                .collect();
+            let mut out = items.clone();
+            if let Some((left, right)) = sides(items.len())? {
+                let signed = name == ZFILL_FN && matches!(items.first(), Some(43 | 45));
+                out = Vec::with_capacity(items.len() + left + right);
+                if signed {
+                    out.push(items[0]);
+                }
+                out.extend(std::iter::repeat(i64::from(fill)).take(left));
+                out.extend_from_slice(&items[usize::from(signed)..]);
+                out.extend(std::iter::repeat(i64::from(fill)).take(right));
+            }
+            return Ok(Value::List(
+                crate::list::List::from_items(crate::list::Items::Int(out)).shaped(l.shape()),
+            ));
+        }
+    }
+    let Value::Str(text) = &args[0] else {
+        return Err(err(format!(
+            "AttributeError: '{}' object has no attribute '{method}'",
+            kind_name(&args[0])
+        )));
+    };
+    let fill = match args.get(2) {
+        None => '0',
+        // The fill character left out.
+        Some(Value::Unit) => ' ',
+        Some(Value::Str(f)) => {
+            let mut cs = f.as_str().chars();
+            match (cs.next(), cs.next()) {
+                (Some(c), None) => c,
+                _ => {
+                    return Err(err(
+                        "TypeError: The fill character must be exactly one character long"
+                            .to_string(),
+                    ))
+                }
+            }
+        }
+        Some(other) => {
+            return Err(err(format!(
+                "TypeError: The fill character must be a unicode character, not {}",
+                kind_name(other)
+            )))
+        }
+    };
+    let t = text.as_str();
+    let len = if t.is_ascii() { t.len() } else { t.chars().count() };
+    let Some((left, right)) = sides(len)? else {
+        return Ok(args[0].clone());
+    };
+    let signed = name == ZFILL_FN && (t.starts_with('-') || t.starts_with('+'));
+    let mut out = String::with_capacity(t.len() + (left + right) * fill.len_utf8());
+    if signed {
+        out.push_str(&t[..1]);
+    }
+    out.extend(std::iter::repeat(fill).take(left));
+    out.push_str(&t[usize::from(signed)..]);
+    out.extend(std::iter::repeat(fill).take(right));
+    Ok(Value::Str(crate::Text::from(out)))
 }
 
 /// [`KEY2_FN`], [`KEY3_FN`]: one number for small whole numbers, the list of the
@@ -809,6 +1075,9 @@ pub(crate) fn call_with_arity(
         MOD_FN => python_mod(&args[0], &args[1]),
         KEY2_FN | KEY3_FN => Ok(cache_key(args)),
         STRIP_FN | LSTRIP_FN | RSTRIP_FN => strip(name, &args[0], &args[1]),
+        TITLE_FN | SWAPCASE_FN | CAPITALIZE_FN => recase(name, &args[0]),
+        ISTITLE_FN => istitle(&args[0]),
+        ZFILL_FN | CENTER_FN | LJUST_FN | RJUST_FN => pad(name, args),
         FDIV_FN => python_fdiv(&args[0], &args[1]),
         GENB_FN => GEN_BUDGET.with(|b| match b.replace(0) {
             0 => Err(err(ENDLESS_UNASKED.to_string())),

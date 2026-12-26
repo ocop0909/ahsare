@@ -350,9 +350,6 @@ fn __py_isidentifier(s):
             return false
     return true
 
-fn __py_istitle(s):
-    return s == __py_title(s) and s.lower() != s.upper()
-
 fn __py_sum_from(xs, start):
     t = start
     for x in xs:
