@@ -5704,6 +5704,44 @@ static void ahs_merge_sort(AV *a, AV *tmp, size_t n, int keyed) {
     memcpy(a, tmp, sizeof(AV) * n);
 }
 
+static void ahs_sort_i64(int64_t *a, int64_t *tmp, size_t n) {
+    size_t mid, i, j, k;
+    if (n <= 16) {
+        for (i = 1; i < n; i++) {
+            int64_t x = a[i];
+            for (j = i; j > 0 && a[j - 1] > x; j--) a[j] = a[j - 1];
+            a[j] = x;
+        }
+        return;
+    }
+    mid = n / 2;
+    ahs_sort_i64(a, tmp, mid);
+    ahs_sort_i64(a + mid, tmp, n - mid);
+    if (a[mid - 1] <= a[mid]) return;
+    i = 0;
+    j = mid;
+    k = 0;
+    while (i < mid && j < n) tmp[k++] = a[j] < a[i] ? a[j++] : a[i++];
+    while (i < mid) tmp[k++] = a[i++];
+    while (j < n) tmp[k++] = a[j++];
+    memcpy(a, tmp, sizeof(int64_t) * n);
+}
+
+/* `sorted(xs)`, `xs.sort()`: a list of whole numbers alone is sorted as plain int64_t in the
+   room of `tmp` (two of them fit in one AV), the rest by the total order (docs/DESIGN_V190.md). */
+static void ahs_sort_items(AV *a, AV *tmp, size_t n) {
+    size_t k;
+    int64_t *v = (int64_t *)tmp;
+    for (k = 0; k < n; k++)
+        if (a[k].tag != AT_INT) {
+            ahs_merge_sort(a, tmp, n, 0);
+            return;
+        }
+    for (k = 0; k < n; k++) v[k] = a[k].u.i;
+    ahs_sort_i64(v, v + n, n);
+    for (k = 0; k < n; k++) a[k].u.i = v[k];
+}
+
 /* ---------------------------------------------------------------- copy-on-write */
 
 static AV ahs_list_copy(AList *src) {
@@ -7176,7 +7214,7 @@ AHS_FN AV ahs_f_sorted(AV v) {
     out = ahs_list_copy(items.u.l);
     ahs_release(items);
     tmp = (AV *)ahs_alloc(sizeof(AV) * (out.u.l->len ? out.u.l->len : 1));
-    ahs_merge_sort(out.u.l->items, tmp, out.u.l->len, 0);
+    ahs_sort_items(out.u.l->items, tmp, out.u.l->len);
     free(tmp);
     return out;
 }
@@ -7253,6 +7291,196 @@ static AV ahs_best_by(AV v, int want_min) {
     out = ahs_retain(pairs.u.l->items[best].u.l->items[1]);
     ahs_release(pairs);
     return out;
+}
+/* The same three on a flat list: for each pair its key and then its element, `w == 0`, or
+   with a key written as a tuple of `w` items, those items and then the element; no list is
+   made for a pair or for such a key (docs/DESIGN_V190.md). A key of `w` items orders as the
+   tuple of them would. */
+static AV ahs_row_tuple(const AV *items, size_t w) {
+    AV t = ahs_list_new(w);
+    size_t i;
+    for (i = 0; i < w; i++) ahs_list_push_move(t, ahs_retain(items[i]));
+    t.u.l->tuple = 1;
+    return t;
+}
+static void ahs_rows_check(const AV *a, size_t n, size_t w) {
+    size_t k, i, step = w ? w + 1 : 2;
+    if (w) { /* a tuple orders against a tuple: only a value that orders nothing stops it */
+        for (k = 0; k < n; k++)
+            for (i = 0; i < w; i++)
+                if (ahs_unorderable(a[step * k + i])) {
+                    AV first = ahs_row_tuple(a, w), bad = ahs_row_tuple(a + step * k, w);
+                    ahs_fail("`by` cannot order %s and %s values", ahs_type_name(first), ahs_type_name(bad));
+                }
+        return;
+    }
+    if (n && ahs_rank(a[0]) < 0)
+        ahs_fail("`by` cannot order %s and %s values", ahs_type_name(a[0]), ahs_type_name(a[0]));
+    for (k = 0; k < n; k++) {
+        AV key = a[2 * k];
+        if (ahs_rank(key) != ahs_rank(a[0]) || ahs_unorderable(key) ||
+            (a[0].tag == AT_QTY && !ahs_dim_eq(a[0].u.q->dim, key.u.q->dim)))
+            ahs_fail("`by` cannot order %s and %s values", ahs_type_name(a[0]), ahs_type_name(key));
+    }
+}
+static int ahs_row_order(const AV *x, const AV *y, size_t w) {
+    size_t i;
+    if (!w) return ahs_total_order(*x, *y);
+    for (i = 0; i < w; i++) {
+        int c = ahs_total_order(x[i], y[i]);
+        if (c) return c;
+    }
+    return 0;
+}
+typedef struct {
+    int64_t key;
+    size_t at;
+} AhsIntKey;
+static void ahs_sort_int_keys(AhsIntKey *a, AhsIntKey *tmp, size_t n) {
+    size_t mid, i, j, k;
+    if (n < 2) return;
+    if (n <= 16) { /* insertion: stable, and quick on short runs */
+        for (i = 1; i < n; i++) {
+            AhsIntKey x = a[i];
+            for (j = i; j > 0 && a[j - 1].key > x.key; j--) a[j] = a[j - 1];
+            a[j] = x;
+        }
+        return;
+    }
+    mid = n / 2;
+    ahs_sort_int_keys(a, tmp, mid);
+    ahs_sort_int_keys(a + mid, tmp, n - mid);
+    if (a[mid - 1].key <= a[mid].key) return;
+    i = 0;
+    j = mid;
+    k = 0;
+    while (i < mid && j < n) tmp[k++] = a[j].key < a[i].key ? a[j++] : a[i++];
+    while (i < mid) tmp[k++] = a[i++];
+    while (j < n) tmp[k++] = a[j++];
+    memcpy(a, tmp, sizeof(AhsIntKey) * n);
+}
+/* Keys that are all tuples (or lists) of the same few whole numbers: compared as rows of
+   int64_t, in the order `ahs_total_order` gives them. */
+#define AHS_ROW_KEYS 4
+typedef struct {
+    int64_t key[AHS_ROW_KEYS];
+    size_t at;
+} AhsRowKey;
+static int ahs_row_less(const AhsRowKey *a, const AhsRowKey *b, size_t w) {
+    size_t i;
+    for (i = 0; i < w; i++)
+        if (a->key[i] != b->key[i]) return a->key[i] < b->key[i];
+    return 0;
+}
+static void ahs_sort_row_keys(AhsRowKey *a, AhsRowKey *tmp, size_t n, size_t w) {
+    size_t mid, i, j, k;
+    if (n < 2) return;
+    if (n <= 16) {
+        for (i = 1; i < n; i++) {
+            AhsRowKey x = a[i];
+            for (j = i; j > 0 && ahs_row_less(&x, &a[j - 1], w); j--) a[j] = a[j - 1];
+            a[j] = x;
+        }
+        return;
+    }
+    mid = n / 2;
+    ahs_sort_row_keys(a, tmp, mid, w);
+    ahs_sort_row_keys(a + mid, tmp, n - mid, w);
+    if (!ahs_row_less(&a[mid], &a[mid - 1], w)) return;
+    i = 0;
+    j = mid;
+    k = 0;
+    while (i < mid && j < n) tmp[k++] = ahs_row_less(&a[j], &a[i], w) ? a[j++] : a[i++];
+    while (i < mid) tmp[k++] = a[i++];
+    while (j < n) tmp[k++] = a[j++];
+    memcpy(a, tmp, sizeof(AhsRowKey) * n);
+}
+/* Whole-number keys, `w` items of a row or the items of list keys (`w == 0`), as rows of
+   int64_t; 0 when some key is not that. */
+static size_t ahs_int_row_width(const AV *a, size_t n, size_t w) {
+    size_t k, i, step = w ? w + 1 : 2;
+    if (!n) return 0;
+    if (!w) {
+        if (a[0].tag != AT_LIST) return 0;
+        w = a[0].u.l->len;
+        if (w == 0 || w > AHS_ROW_KEYS) return 0;
+        for (k = 0; k < n; k++) {
+            AV key = a[2 * k];
+            if (key.tag != AT_LIST || key.u.l->len != w) return 0;
+            for (i = 0; i < w; i++)
+                if (key.u.l->items[i].tag != AT_INT) return 0;
+        }
+        return w;
+    }
+    if (w > AHS_ROW_KEYS) return 0;
+    for (k = 0; k < n; k++)
+        for (i = 0; i < w; i++)
+            if (a[step * k + i].tag != AT_INT) return 0;
+    return w;
+}
+static void ahs_sort_rows_at(const AV *a, size_t step, size_t w, size_t *at, size_t *tmp, size_t n) {
+    size_t mid, i, j, k;
+    if (n < 2) return;
+    mid = n / 2;
+    ahs_sort_rows_at(a, step, w, at, tmp, mid);
+    ahs_sort_rows_at(a, step, w, at + mid, tmp, n - mid);
+    i = 0;
+    j = mid;
+    k = 0;
+    while (i < mid && j < n)
+        tmp[k++] = ahs_row_order(a + step * at[j], a + step * at[i], w) < 0 ? at[j++] : at[i++];
+    while (i < mid) tmp[k++] = at[i++];
+    while (j < n) tmp[k++] = at[j++];
+    memcpy(at, tmp, sizeof(size_t) * n);
+}
+AHS_FN AV ahs_by_rows(AV flat, size_t w) {
+    size_t k, i, step = w ? w + 1 : 2, n = flat.u.l->len / step, rw;
+    const AV *a = flat.u.l->items;
+    AV out;
+    int ints = !w;
+    ahs_rows_check(a, n, w);
+    for (k = 0; k < n && ints; k++) ints = a[2 * k].tag == AT_INT;
+    rw = ints ? 0 : ahs_int_row_width(a, n, w);
+    out = ahs_list_new(n);
+    if (rw) {
+        AhsRowKey *keys = (AhsRowKey *)ahs_alloc(sizeof(AhsRowKey) * 2 * n);
+        for (k = 0; k < n; k++) {
+            const AV *row = w ? a + step * k : a[2 * k].u.l->items;
+            for (i = 0; i < rw; i++) keys[k].key[i] = row[i].u.i;
+            keys[k].at = k;
+        }
+        ahs_sort_row_keys(keys, keys + n, n, rw);
+        for (k = 0; k < n; k++) out.u.l->items[k] = ahs_retain(a[step * keys[k].at + step - 1]);
+        free(keys);
+    } else if (ints) {
+        AhsIntKey *keys = (AhsIntKey *)ahs_alloc(sizeof(AhsIntKey) * (n ? 2 * n : 1));
+        for (k = 0; k < n; k++) {
+            keys[k].key = a[2 * k].u.i;
+            keys[k].at = k;
+        }
+        ahs_sort_int_keys(keys, keys + n, n);
+        for (k = 0; k < n; k++) out.u.l->items[k] = ahs_retain(a[2 * keys[k].at + 1]);
+        free(keys);
+    } else {
+        size_t *at = (size_t *)ahs_alloc(sizeof(size_t) * (n ? 2 * n : 1));
+        for (k = 0; k < n; k++) at[k] = k;
+        ahs_sort_rows_at(a, step, w, at, at + n, n);
+        for (k = 0; k < n; k++) out.u.l->items[k] = ahs_retain(a[step * at[k] + step - 1]);
+        free(at);
+    }
+    out.u.l->len = n;
+    return out;
+}
+AHS_FN AV ahs_best_by_rows(AV flat, size_t w, int want_min) {
+    size_t k, best = 0, step = w ? w + 1 : 2, n = flat.u.l->len / step;
+    const AV *a = flat.u.l->items;
+    ahs_rows_check(a, n, w);
+    if (n == 0) ahs_fail("`%s` of an empty list", want_min ? "min" : "max");
+    for (k = 1; k < n; k++) {
+        int c = ahs_row_order(a + step * k, a + step * best, w);
+        if (want_min ? c < 0 : c > 0) best = k;
+    }
+    return ahs_retain(a[step * best + step - 1]);
 }
 AHS_FN AV ahs_f___maxby(AV v) { return ahs_best_by(v, 0); }
 AHS_FN AV ahs_f___minby(AV v) { return ahs_best_by(v, 1); }
@@ -12355,7 +12583,7 @@ AHS_FN AV ahs_mm_sort(AV *slot) {
     AV *tmp;
     ahs_check_orderable(l->items, l->len, "sort");
     tmp = (AV *)ahs_alloc(sizeof(AV) * (l->len ? l->len : 1));
-    ahs_merge_sort(l->items, tmp, l->len, 0);
+    ahs_sort_items(l->items, tmp, l->len);
     free(tmp);
     return ahs_unit();
 }
