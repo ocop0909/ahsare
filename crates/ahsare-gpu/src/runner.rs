@@ -1,5 +1,7 @@
 //! Real `wgpu` WebGPU compute execution, packing, statistical benchmarking, and CPU reference verification.
 
+pub(crate) mod dense;
+
 use std::time::Instant;
 
 use ahsare_ai_dsl::{

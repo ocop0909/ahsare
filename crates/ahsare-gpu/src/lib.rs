@@ -6,6 +6,7 @@ mod runner;
 mod wgsl;
 
 pub use cuda::emit_cuda_kernel;
+pub use runner::dense::DenseSession;
 pub use runner::{
     run_kernel_wgsl_benchmark, run_wgsl_gpu_benchmark, run_wgsl_gpu_benchmark_with_policy,
 };

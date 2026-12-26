@@ -13,6 +13,8 @@ mod contracts;
 pub mod context;
 mod desugar;
 mod det_math;
+mod dense;
+pub use dense::install_f32_matmul;
 mod dict;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod disk;

@@ -738,7 +738,7 @@ fn expect_arity(what: &str, args: &[Value], expected: usize) -> Result<(), LangE
     Ok(())
 }
 
-fn check_len(len: usize, what: &str) -> Result<(), LangError> {
+pub(crate) fn check_len(len: usize, what: &str) -> Result<(), LangError> {
     if len > MAX_BUILT_LEN {
         return Err(err(format!(
             "`{what}` would build {len} elements (limit {MAX_BUILT_LEN})"
@@ -2604,6 +2604,9 @@ fn parse_csv(text: &str) -> Result<Value, LangError> {
 
 /// `a @ b` / `matmul(a, b)`: product of two matrices given as lists of equal-length rows.
 fn matmul(a: &Value, b: &Value) -> Result<Value, LangError> {
+    if let Some(answer) = crate::dense::product(a, b)? {
+        return Ok(answer);
+    }
     fn rows<'v>(
         m: &'v Value,
         which: &str,

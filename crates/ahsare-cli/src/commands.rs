@@ -69,6 +69,7 @@ pub fn print_short_help() {
 
 /// Prints every command and option.
 pub fn print_help() {
+    println!("  ahsare run --gpu-matmul FILE     Use hardware GPU f32 matrix products");
     println!(
         "ahsare {} - General-Purpose & 1.58-Bit AI Systems Language\n",
         env!("CARGO_PKG_VERSION")

@@ -4,6 +4,7 @@ mod context;
 mod cost;
 mod edit;
 mod exclusions;
+mod gpu_run;
 mod hand_over;
 mod look;
 mod pkg;
@@ -219,6 +220,7 @@ fn cli_main() {
             let mut show_return = true;
             let mut engine = None;
             let mut caught = false;
+            let mut gpu_matmul = false;
             let mut file = None;
             // Tool scripts (docs/DESIGN_V13.md): any of these options sends the run there.
             let mut tool_run = toolrun::ToolRun::default();
@@ -267,6 +269,7 @@ fn cli_main() {
             }
             for arg in plain {
                 match arg.as_str() {
+                    "--gpu-matmul" => gpu_matmul = true,
                     "--jit" => jit = true,
                     "--require-jit" => {
                         jit = true;
@@ -312,6 +315,10 @@ fn cli_main() {
             };
             let tools_env = std::env::var_os("AHSARE_TOOLS").filter(|v| !v.is_empty());
             let with_tools = with_tools || (!jit && tools_env.is_some());
+            if gpu_matmul && (engine == Some(run_auto::Engine::Native) || jit || with_tools || way_back::active()) {
+                eprintln!("Error: --gpu-matmul requires a plain interpreted run");
+                std::process::exit(1);
+            }
             if engine == Some(run_auto::Engine::Native) && (jit || caught || with_tools) {
                 eprintln!(
                     "Error: '--native' cannot be used with {}",
@@ -354,6 +361,8 @@ fn cli_main() {
                 }
                 tool_run.show_return = show_return;
                 toolrun::cmd_run_tools(file, tool_run)
+            } else if gpu_matmul {
+                gpu_run::run(file, opts)
             } else if jit {
                 commands::cmd_run_jit(file, opts)
             } else if caught {
