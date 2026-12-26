@@ -1218,6 +1218,11 @@ pub(crate) const FK_PUSHAT: u8 = 18;
     allow(dead_code)
 )]
 pub(crate) const FK_FIELD: u8 = 19;
+#[cfg_attr(
+    not(all(feature = "jit", not(target_arch = "wasm32"))),
+    allow(dead_code)
+)]
+pub(crate) const FK_BIN: u8 = 20;
 
 /// The fast-case kind of `op`, if it has one.
 #[cfg_attr(
@@ -1248,6 +1253,7 @@ pub(crate) fn fast_kind(op: &Op) -> Option<u8> {
         Op::JmpIf { .. } | Op::JmpIfNot { .. } => FK_TRUTH,
         Op::PushAt { .. } => FK_PUSHAT,
         Op::Field { .. } | Op::FieldSet { op: None, .. } | Op::Rec { .. } => FK_FIELD,
+        Op::Bin { .. } => FK_BIN,
         _ => return None,
     })
 }
@@ -4914,6 +4920,34 @@ impl AhsareInterpreter {
                         self.meth_err = Some((root as *const VmCode as usize, pc, err));
                         return FAST_SLOW;
                     }
+                }
+            }
+            Op::Bin { op, dst, a, b } if K == FK_BIN => {
+                // Two texts joined or compared, two lists of one kind joined: what
+                // `vm_bin` does with them, which cannot fail; anything else is `vm.rs`'s
+                // (docs/DESIGN_V202.md).
+                let fits = match (
+                    peek(&self.script, slots, consts, a),
+                    peek(&self.script, slots, consts, b),
+                ) {
+                    (Some(Value::Str(_)), Some(Value::Str(_))) => matches!(
+                        op,
+                        BinOp::Add
+                            | BinOp::Eq
+                            | BinOp::Ne
+                            | BinOp::Lt
+                            | BinOp::Le
+                            | BinOp::Gt
+                            | BinOp::Ge
+                    ),
+                    _ => op == BinOp::Add && lists_join(&self.script, slots, consts, a, b),
+                };
+                if !fits {
+                    return FAST_SLOW;
+                }
+                match self.vm_bin(op, a, b, slots, consts) {
+                    Ok(val) => put(&mut slots[dst as usize], val),
+                    Err(_) => return FAST_SLOW,
                 }
             }
             Op::Field { dst, a, name } if K == FK_FIELD => {
