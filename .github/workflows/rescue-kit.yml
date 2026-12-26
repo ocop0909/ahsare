@@ -1,0 +1,47 @@
+name: Rescue kit
+on:
+  push:
+    branches: [hundred/kit]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          mkdir -p kit out
+          git archive HEAD LICENSE scripts/{guarded_edit,structural_edits,edit_protocol,rescue}.py \
+            examples/ai/{find_fault,rank_module,repair,recovery,guarded_edit,rescue}.ahs \
+            bench/live/{model,context,common}.py bench/blind/localize.py \
+            bench/wild/{cases.json,env.py,trial.py,improved.py,recovery.py,search.py,probe.py,witness.py} \
+            bench/hundred/{Dockerfile,ideas.py,preserve.py,observe.py,assist.py,test_assist.py,test_cli.py} | tar -xf - -C kit
+          cp docs/RESCUE.md kit/README.md
+          echo "$GITHUB_SHA" >kit/COMMIT
+      - uses: actions/download-artifact@v4
+        with:
+          name: wild-cli
+          run-id: 51980762684
+          github-token: ${{ github.token }}
+          path: kit
+      - run: |
+          chmod +x kit/ahsare
+          tar -czf out/rescue-linux-x64.tar.gz kit
+          (cd out && sha256sum *.tar.gz >SHA256SUMS)
+          cd "$RUNNER_TEMP"
+          tar -xzf "$GITHUB_WORKSPACE/out/rescue-linux-x64.tar.gz"
+          cd kit
+          export PYTHONDONTWRITEBYTECODE=1
+          docker build -t ahsare-rescue:1 -f bench/hundred/Dockerfile bench
+          python3 scripts/rescue.py --demo --lang tr
+          export AHSARE_CLI="$PWD/ahsare"
+          export PYTHONPATH="$PWD/scripts:$PWD/bench/live:$PWD/bench/blind:$PWD/bench/wild"
+          python3 bench/hundred/test_assist.py
+          python3 bench/hundred/test_cli.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rescue-kit
+          path: out

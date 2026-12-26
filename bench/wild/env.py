@@ -72,6 +72,8 @@ def grade(c):
 
 
 def suite(c):
+    if c.get("local"):
+        return "tests"
     return {"pyflakes": "pyflakes/test", "toolz": "toolz/tests"}.get(name(c), "tests")
 
 
@@ -98,9 +100,13 @@ def check(root, c, mode, *nodes):
         "/tmp:rw,noexec,nosuid,size=256m",
         "-v",
         str(root) + ":/src:ro",
-        "wild",
+        *(
+            ["--pull=never", "-e", "PYTEST_ADDOPTS=", "ahsare-rescue:1"]
+            if c.get("local")
+            else ["wild"]
+        ),
         mode,
-        NAMES.get(name(c), name(c)),
+        name(c) if c.get("local") else NAMES.get(name(c), name(c)),
         *nodes,
     ]
     try:

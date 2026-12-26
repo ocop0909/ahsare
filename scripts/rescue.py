@@ -1,0 +1,240 @@
+"""Find a Python edit from one failing test module without changing the checkout."""
+
+import argparse
+import difflib
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+BENCH = Path(__file__).resolve().parents[1] / "bench"
+for folder in ("live", "blind", "wild", "hundred"):
+    sys.path.insert(0, str(BENCH / folder))
+
+STATUS = {
+    "review": ("Review patch", "Yamayı incele"),
+    "no_candidate": ("No accepted edit", "Kabul edilen değişiklik yok"),
+    "suite_failed": ("Project tests failed", "Proje testleri geçmedi"),
+    "no_failure": ("No reproducible failure", "Hata yeniden üretilemedi"),
+    "unavailable": (
+        "Check environment and test path",
+        "Ortamı ve test yolunu kontrol et",
+    ),
+}
+
+
+def snapshot(source, root):
+    total = 0
+    count = 0
+    for folder, dirs, files in os.walk(source):
+        here = Path(folder)
+        dirs[:] = sorted(
+            d
+            for d in dirs
+            if not d.startswith(".")
+            and d
+            not in {"venv", "__pycache__", "node_modules", "dist", "target", "build"}
+            and not (here / d).is_symlink()
+        )
+        dest = root / here.relative_to(source)
+        dest.mkdir(exist_ok=True, parents=True, mode=0o755)
+        dest.chmod(0o755)
+        for name in sorted(files):
+            src = here / name
+            if name.startswith(".") or src.suffix.lower() not in {
+                ".py",
+                ".pyi",
+                ".toml",
+                ".cfg",
+                ".ini",
+                ".txt",
+                ".json",
+                ".csv",
+                ".rst",
+                ".md",
+                ".yaml",
+                ".yml",
+            }:
+                continue
+            meta = src.lstat()
+            if not stat.S_ISREG(meta.st_mode):
+                continue
+            count += 1
+            total += meta.st_size
+            if count > 12000 or total > 64 * 1024**2:
+                raise ValueError("snapshot size")
+            shutil.copyfile(src, dest / name)
+            (dest / name).chmod(0o644)
+
+
+def project(root, package, test):
+    if (
+        not re.fullmatch(r"tests/(?:[\w-]+/)*[\w-]+\.py", test)
+        or not (root / test).is_file()
+    ):
+        raise ValueError("expected tests/path.py")
+    if not package:
+        choices = [
+            p.parent.name
+            for base in (root, root / "src")
+            for p in base.glob("*/__init__.py")
+            if p.parent.name not in {"tests", "src", "docs", "examples"}
+        ]
+        if len(choices) != 1:
+            raise ValueError("specify --package")
+        package = choices[0]
+    if not package.isidentifier() or not any(
+        (base / package / "__init__.py").is_file()
+        or (base / (package + ".py")).is_file()
+        for base in (root, root / "src")
+    ):
+        raise ValueError("package")
+    return {"local": True, "repo": "local/" + package, "test": test, "fix": "local"}
+
+
+def diff(before, after, path):
+    lines = difflib.unified_diff(
+        before.decode().splitlines(True),
+        after.decode().splitlines(True),
+        "a/" + path,
+        "b/" + path,
+    )
+    return "".join(
+        s if s.endswith("\n") else s + "\n\\ No newline at end of file\n" for s in lines
+    )
+
+
+def propose(root, case):
+    from assist import assist
+    from env import passed
+    from preserve import preserve
+    from trial import repair
+
+    result, chosen = repair(case, root, assist, preserve)
+    arm = result["lean"]
+    attempts = arm.get("trials", [])
+    trace = result["trace"]
+    report = {
+        "status": "no_candidate",
+        "ranked": result["top"][:2],
+        "attempts": len(attempts),
+        "vetoes": sum("veto" in t for t in attempts),
+        "modelCalls": 0,
+        "trace": trace,
+    }
+    if trace["code"] != 1:
+        report["status"] = "no_failure" if trace["code"] == 0 else "unavailable"
+    if "selected" in arm:
+        report["suite"] = arm["suite"]["counts"]
+        if not passed(arm["suite"]):
+            report["status"] = "suite_failed"
+            return report
+        last = attempts[-1]
+        before = (root / arm["path"]).read_bytes()
+        if hashlib.sha256(before).hexdigest() != result["source"]:
+            raise ValueError("snapshot changed")
+        if not last["preserve"]["shared"]:
+            report["warning"] = "no_shared_calls"
+        report.update(
+            status="review",
+            file=arm["path"],
+            source=result["source"],
+            method=last["kind"],
+            preserve=last["preserve"],
+            patch=diff(before, chosen[last["candidate"]], arm["path"]),
+        )
+    if "handoff" in result:
+        report.update(handoff=result["handoff"], source=result["source"])
+    return report
+
+
+def demo(root):
+    root.mkdir(mode=0o755)
+    (root / "demo").mkdir()
+    (root / "tests").mkdir()
+    (root / "demo/__init__.py").write_text(
+        "def is_count(value):\n    return isinstance(value, int)\n"
+    )
+    (root / "tests/test_count.py").write_text(
+        "from demo import is_count\n"
+        "def test_number():\n    assert is_count(3)\n"
+        "def test_flag():\n    assert not is_count(True)\n"
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("repo", type=Path, nargs="?")
+    parser.add_argument("--demo", action="store_true")
+    parser.add_argument("test", nargs="?", help="tests/test_example.py")
+    parser.add_argument("--package", help="Python import name")
+    parser.add_argument("--lang", choices=("tr", "en"), default="en")
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="include bounded local context for unresolved tasks",
+    )
+    args = parser.parse_args()
+    if (
+        args.demo
+        and (args.repo or args.test or args.package)
+        or not args.demo
+        and not (args.repo and args.test)
+    ):
+        parser.error("use --demo or REPO tests/test_example.py")
+    os.environ.setdefault("RUNNER_TEMP", tempfile.gettempdir())
+    bundled = BENCH.parent / "ahsare"
+    cli = shutil.which(
+        os.environ.get("AHSARE_CLI", str(bundled) if bundled.is_file() else "ahsare")
+    )
+    try:
+        if not cli:
+            raise ValueError("AHSARE_CLI")
+        os.environ["AHSARE_CLI"] = str(Path(cli).resolve())
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "tree"
+            if args.demo:
+                args.repo = Path(d) / "sample"
+                demo(args.repo)
+                args.test = "tests/test_count.py"
+            source = args.repo.resolve(strict=True)
+            if not source.is_dir() or root.is_relative_to(source):
+                raise ValueError("project directory")
+            snapshot(source, root)
+            report = propose(root, project(root, args.package, args.test))
+    except (
+        ValueError,
+        OSError,
+        RuntimeError,
+        SyntaxError,
+        subprocess.SubprocessError,
+    ) as err:
+        report = {"status": "unavailable", "reason": str(err)[:160]}
+    status = report["status"]
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False))
+    else:
+        print(
+            STATUS[status][args.lang == "tr"],
+            report.get("reason", ""),
+            " ".join(report.get("ranked", [])),
+            file=sys.stderr,
+        )
+        if report.get("warning"):
+            print(
+                "Ortak çağrı yok" if args.lang == "tr" else "No shared calls",
+                file=sys.stderr,
+            )
+        if "patch" in report:
+            print(report["patch"], end="")
+    return 0 if status == "review" else (2 if status == "unavailable" else 1)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
