@@ -6,6 +6,7 @@ import os
 import resource
 import shutil
 import sys
+import unittest
 from collections import Counter
 from pathlib import Path
 
@@ -20,6 +21,15 @@ prefix = root + "/"
 resource.setrlimit(resource.RLIMIT_AS, (1100 * 1024**2, 1100 * 1024**2))
 mode = sys.argv[1]
 package = sys.argv[2]
+# git archives lack wheel-generated version modules. Keep this inside the container.
+if package == "prettytable":
+    version = Path("src/prettytable/_version.py")
+    if version.parent.exists() and not version.exists():
+        version.write_text('__version__ = version = "0+checkout"\n')
+if package == "markdown":
+    # The upstream unittest loader imports TestSuite into a test module.
+    # It is a suite container, not a TestCase.
+    unittest.TestSuite.__test__ = False
 assert Path(__import__(package).__file__).resolve().is_relative_to(root)
 stack = []
 error = ""
@@ -42,9 +52,8 @@ frames = {}
 
 
 def trace(frame, event, arg):
-    if event == "call":
-        if not production(frame.f_code.co_filename):
-            return None
+    if event == "call" and not production(frame.f_code.co_filename):
+        return None
     if event == "line":
         row = (frame.f_code.co_filename[len(prefix) :], frame.f_lineno)
         hits[row] = len(hits) if row not in hits else hits[row]
@@ -91,6 +100,7 @@ class Probe:
 
     def pytest_collectreport(self, report):
         if report.failed:
+            print(str(report.longrepr)[-280:], file=sys.__stderr__)
             outcomes["collection"] += 1
             failed.append(report.nodeid)
 

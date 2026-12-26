@@ -104,6 +104,8 @@ def check(root, c, mode, *nodes):
         if p.returncode in (125, 126, 127):
             raise RuntimeError("Docker failed", p.stderr[-300:])
         if not p.returncode:
+            if os.environ.get("DEBUG_CONTROL") and p.stderr:
+                print(p.stderr[-310:])
             return json.loads(p.stdout.splitlines()[-1])
         if os.environ.get("DEBUG_CONTROL"):
             print(c["fix"][:7], mode, p.stderr[-320:])
