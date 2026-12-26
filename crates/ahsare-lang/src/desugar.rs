@@ -1681,6 +1681,20 @@ fn count_in_loops(program: &mut Program) {
     if own_enumerate && own_zip && own_type {
         return;
     }
+    /// A loop name set to `value`: `let` for a name of the loop's own, a plain assignment
+    /// for one set before the loop (which the loop updates).
+    fn put_name(set: bool, name: String, value: Expr, line: usize) -> Stmt {
+        if set {
+            Stmt::Assign { name, value, line }
+        } else {
+            Stmt::Let {
+                name,
+                ty: None,
+                value,
+                line,
+            }
+        }
+    }
     fn unpacked(e: &Expr, item: &str, at: i64) -> bool {
         match e {
             Expr::Index { target, index, .. } => {
@@ -1746,23 +1760,34 @@ fn count_in_loops(program: &mut Program) {
             }
             _ => return None,
         };
-        let (index_name, item_name) = match body.as_slice() {
-            [Stmt::Let {
-                name: a, value: va, ..
-            }, Stmt::Let {
-                name: b, value: vb, ..
-            }, ..]
-                if unpacked(va, var, 0) && unpacked(vb, var, 1) =>
-            {
-                (a.clone(), b.clone())
-            }
-            _ => return None,
+        // The two names: `let`s of the loop's own, or names set before it, which the loop
+        // only updates (each keeps its kind in what the loop becomes).
+        let named = |st: &Stmt| match st {
+            Stmt::Let { name, value, .. } => Some((name.clone(), value.clone(), false)),
+            Stmt::Assign { name, value, .. } => Some((name.clone(), value.clone(), true)),
+            _ => None,
         };
+        let (index_name, item_name, index_set, item_set) =
+            match (body.first().and_then(named), body.get(1).and_then(named)) {
+                (Some((a, va, sa)), Some((b, vb, sb)))
+                    if unpacked(&va, var, 0) && unpacked(&vb, var, 1) =>
+                {
+                    (a, b, sa, sb)
+                }
+                _ => return None,
+            };
         *n += 1;
         let line = *line;
         if inner.0 == "zip" {
             return Some(zip_loop(
-                var, iter, body, line, *n, inner.1, index_name, item_name,
+                var,
+                iter,
+                body,
+                line,
+                *n,
+                inner.1,
+                (index_name, index_set),
+                (item_name, item_set),
             ));
         }
         if inner.0.is_empty() {
@@ -1784,33 +1809,36 @@ fn count_in_loops(program: &mut Program) {
                         line,
                     };
                     body.drain(..2);
-                    for (k, name) in [index_name, item_name].into_iter().enumerate() {
-                        body.insert(
-                            k,
-                            Stmt::Let {
-                                name,
-                                ty: None,
-                                value: pick(var, chain.iter().map(|parts| parts[k].clone()), line),
-                                line,
-                            },
-                        );
+                    for (k, (name, set)) in [(index_name, index_set), (item_name, item_set)]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let value = pick(var, chain.iter().map(|parts| parts[k].clone()), line);
+                        body.insert(k, put_name(set, name, value, line));
                     }
                     return Some(before);
                 }
             }
-            return Some(map_loop(st, *n, line, pairs, index_name, item_name));
+            return Some(map_loop(
+                st,
+                *n,
+                line,
+                pairs,
+                (index_name, index_set),
+                (item_name, item_set),
+            ));
         }
         let items = inner.1[0].clone();
         let counter = format!("__enum_count_{n}");
         body.drain(..2);
         body.insert(
             0,
-            Stmt::Let {
-                name: index_name,
-                ty: None,
-                value: Expr::Var(counter.clone(), line),
+            put_name(
+                index_set,
+                index_name,
+                Expr::Var(counter.clone(), line),
                 line,
-            },
+            ),
         );
         body.insert(
             1,
@@ -1825,12 +1853,7 @@ fn count_in_loops(program: &mut Program) {
         // it did before (an item name with no value yet is not shown).
         body.insert(
             2,
-            Stmt::Let {
-                name: item_name,
-                ty: None,
-                value: Expr::Var(var.clone(), line),
-                line,
-            },
+            put_name(item_set, item_name, Expr::Var(var.clone(), line), line),
         );
         *iter = items;
         Some(vec![Stmt::Let {
@@ -1880,8 +1903,8 @@ fn count_in_loops(program: &mut Program) {
         n: usize,
         line: usize,
         pairs: Expr,
-        key_name: String,
-        value_name: String,
+        (key_name, key_set): (String, bool),
+        (value_name, value_set): (String, bool),
     ) -> Vec<Stmt> {
         let held = format!("__pairs_of_{n}");
         let Stmt::For {
@@ -1899,26 +1922,14 @@ fn count_in_loops(program: &mut Program) {
         map_body.drain(..2);
         map_body.insert(
             0,
-            Stmt::Let {
-                name: key_name,
-                ty: None,
-                value: Expr::Var(var.clone(), line),
-                line,
-            },
+            put_name(key_set, key_name, Expr::Var(var.clone(), line), line),
         );
-        map_body.insert(
-            1,
-            Stmt::Let {
-                name: value_name,
-                ty: None,
-                value: Expr::Index {
-                    target: Box::new(Expr::Var(held.clone(), line)),
-                    index: Box::new(Expr::Var(var.clone(), line)),
-                    line,
-                },
-                line,
-            },
-        );
+        let value_at = Expr::Index {
+            target: Box::new(Expr::Var(held.clone(), line)),
+            index: Box::new(Expr::Var(var.clone(), line)),
+            line,
+        };
+        map_body.insert(1, put_name(value_set, value_name, value_at, line));
         let map_for = Stmt::For {
             var: var.clone(),
             iter: Expr::Var(held.clone(), line),
@@ -1969,8 +1980,8 @@ fn count_in_loops(program: &mut Program) {
         line: usize,
         n: usize,
         args: Vec<Expr>,
-        left_name: String,
-        right_name: String,
+        (left_name, left_set): (String, bool),
+        (right_name, right_set): (String, bool),
     ) -> Vec<Stmt> {
         let left = format!("__zip_left_{n}");
         let right = format!("__zip_right_{n}");
@@ -2021,24 +2032,8 @@ fn count_in_loops(program: &mut Program) {
             line,
         };
         body.drain(..2);
-        body.insert(
-            0,
-            Stmt::Let {
-                name: left_name,
-                ty: None,
-                value: at(&left),
-                line,
-            },
-        );
-        body.insert(
-            1,
-            Stmt::Let {
-                name: right_name,
-                ty: None,
-                value: at(&right),
-                line,
-            },
-        );
+        body.insert(0, put_name(left_set, left_name, at(&left), line));
+        body.insert(1, put_name(right_set, right_name, at(&right), line));
         before
     }
     /// The parts of the items of a written-out list a loop walks, each worked out before

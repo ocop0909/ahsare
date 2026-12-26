@@ -2876,9 +2876,11 @@ fn enumerate_loop(s: &mut Stmt, count: &mut usize) -> Option<Stmt> {
         _ => return None,
     };
     // The two names the parser unpacks the pair into, first in the body.
-    let picked = |s: &Stmt, at: i64| -> Option<String> {
-        let Stmt::Let { name, value, .. } = s else {
-            return None;
+    let picked = |s: &Stmt, at: i64| -> Option<(String, bool)> {
+        let (name, value, set) = match s {
+            Stmt::Let { name, value, .. } => (name, value, false),
+            Stmt::Assign { name, value, .. } => (name, value, true),
+            _ => return None,
         };
         let Expr::Index { target, index, .. } = value else {
             return None;
@@ -2890,12 +2892,13 @@ fn enumerate_loop(s: &mut Stmt, count: &mut usize) -> Option<Stmt> {
             && matches!(args.first(), Some(Expr::Var(n, _)) if n == item)
             && matches!(args.get(1), Some(Expr::IntLit(2, _)))
             && matches!(**index, Expr::IntLit(i, _) if i == at);
-        ok.then(|| name.clone())
+        ok.then(|| (name.clone(), set))
     };
     if body.len() < 2 {
         return None;
     }
-    let (Some(i_name), Some(x_name)) = (picked(&body[0], 0), picked(&body[1], 1)) else {
+    let (Some((i_name, i_set)), Some((x_name, x_set))) = (picked(&body[0], 0), picked(&body[1], 1))
+    else {
         return None;
     };
     // The item is read nowhere else.
@@ -2914,24 +2917,25 @@ fn enumerate_loop(s: &mut Stmt, count: &mut usize) -> Option<Stmt> {
         Some(start) => bin(BinOp::Add, var(&at, line), start, line),
         None => var(&at, line),
     };
-    let mut inner = vec![
-        Stmt::Let {
-            name: i_name,
-            ty: None,
-            value: position,
-            line,
-        },
-        Stmt::Let {
-            name: x_name,
-            ty: None,
-            value: Expr::Index {
-                target: Box::new(var(&seq_name, line)),
-                index: Box::new(var(&at, line)),
+    // Each name keeps how the parser set it: a Python name set before the loop is updated.
+    let put = |set: bool, name: String, value: Expr| {
+        if set {
+            Stmt::Assign { name, value, line }
+        } else {
+            Stmt::Let {
+                name,
+                ty: None,
+                value,
                 line,
-            },
-            line,
-        },
-    ];
+            }
+        }
+    };
+    let item_at = Expr::Index {
+        target: Box::new(var(&seq_name, line)),
+        index: Box::new(var(&at, line)),
+        line,
+    };
+    let mut inner = vec![put(i_set, i_name, position), put(x_set, x_name, item_at)];
     inner.append(&mut rest);
     // A loop of one turn holds the sequence: `break` in the body ends both.
     Some(Stmt::For {
