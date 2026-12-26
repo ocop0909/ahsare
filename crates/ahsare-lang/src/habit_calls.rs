@@ -3110,6 +3110,7 @@ pub(crate) fn finish(
         // written back.
         crate::habit_loopvar::loop_names_live_on(program);
         crate::habit_py::new_lists(program);
+        crate::habit_anyall::lazy_any_all(program);
     }
     // The functions that find a method by the value it is called on.
     rewriter.plain_methods = true;

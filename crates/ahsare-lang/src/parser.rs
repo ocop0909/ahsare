@@ -260,8 +260,8 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
         methods: Vec::new(),
         sigs: Vec::new(),
         raw: false,
+        lazy_arg: false,
         last_fn_value: false,
-        genexp_arg: false,
         lazy_all_any: [false; 2],
         fn_head: false,
         loop_head: false,
@@ -299,8 +299,8 @@ pub(crate) fn parse_raw(tokens: &[Token]) -> Result<Program, LangError> {
         methods: Vec::new(),
         sigs: Vec::new(),
         raw: true,
+        lazy_arg: false,
         last_fn_value: false,
-        genexp_arg: false,
         lazy_all_any: [false; 2],
         fn_head: false,
         loop_head: false,
@@ -383,15 +383,14 @@ struct Parser<'a> {
     /// Only the declarations are wanted: no pass runs over them (the helper functions of
     /// `habit_calls.rs` are read this way).
     raw: bool,
+    /// The argument list just read was one generator without square brackets.
+    lazy_arg: bool,
     /// The names Python's `global` lines give the script (`habits::global_names`): a function
     /// that sets one sets the script's, wherever the script first sets it, or if only
     /// functions do.
     global_names: Vec<String>,
     /// Whether the last `fn` parsed was `fn name(...) = value`.
     last_fn_value: bool,
-    /// Whether the last argument list parsed was a sole generator expression, as in
-    /// `all(x for x in xs)` (docs/DESIGN_V192.md).
-    genexp_arg: bool,
     /// The program gives `all` and `any` no meaning of its own (a `def`, a name set or
     /// passed on): only then are they the built-ins that stop early (docs/DESIGN_V192.md).
     lazy_all_any: [bool; 2],
@@ -5721,7 +5720,6 @@ impl<'a> Parser<'a> {
 
     fn parse_arg_list(&mut self) -> Result<Vec<Expr>, LangError> {
         let mut args = Vec::new();
-        let mut genexp = false;
         while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
             let line = self.line();
             // `f(*xs)`, `f(**opts)` (docs/DESIGN_V33.md): a list spread into the arguments,
@@ -5752,7 +5750,7 @@ impl<'a> Parser<'a> {
             // `sum(x * x for x in xs)`: a sole comprehension argument needs no brackets.
             if args.is_empty() && matches!(self.peek_kind(), TokenKind::Kw(Keyword::For)) {
                 args.push(self.parse_comp_tail(arg, line)?);
-                genexp = true;
+                self.lazy_arg = matches!(self.peek_kind(), TokenKind::RParen);
                 break;
             }
             args.push(arg);
@@ -5762,8 +5760,6 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        // Set last, so that argument lists inside this one do not decide it.
-        self.genexp_arg = genexp;
         Ok(args)
     }
 
@@ -5843,19 +5839,32 @@ impl<'a> Parser<'a> {
                     {
                         self.parse_model_init(name, line)
                     } else {
+                        self.lazy_arg = false;
                         let args = self.parse_arg_list()?;
                         self.expect_kind(&TokenKind::RParen, ")")?;
-                        // Python's `all(x for x in xs)` and `any(...)` stop at the first
-                        // element that settles them (docs/DESIGN_V192.md).
+                        // `any(f(x) for x in xs)`: marked for `habit_anyall`, unless the
+                        // program gives the name a meaning of its own (docs/DESIGN_V192.md).
+                        let line = if self.lazy_arg
+                            && self.python
+                            && !self.raw
+                            && match name.as_str() {
+                                "all" => self.lazy_all_any[0],
+                                "any" => self.lazy_all_any[1],
+                                _ => false,
+                            }
+                        {
+                            line | crate::ast::LAZY_CALL_LINE
+                        } else {
+                            line
+                        };
+                        // Marked, the call also names the helper that takes the elements one
+                        // at a time, wherever it stands (docs/DESIGN_V192.md).
                         let name = match name.as_str() {
-                            "all" if self.python && self.genexp_arg && self.lazy_all_any[0] => {
-                                ALL_GEN.to_string()
-                            }
-                            "any" if self.python && self.genexp_arg && self.lazy_all_any[1] => {
-                                ANY_GEN.to_string()
-                            }
+                            "all" if line & crate::ast::LAZY_CALL_LINE != 0 => ALL_GEN.to_string(),
+                            "any" if line & crate::ast::LAZY_CALL_LINE != 0 => ANY_GEN.to_string(),
                             _ => name,
                         };
+                        self.lazy_arg = false;
                         Ok(Expr::Call { name, args, line })
                     }
                 } else {
@@ -6133,8 +6142,8 @@ impl<'a> Parser<'a> {
                         methods: Vec::new(),
                         sigs: Vec::new(),
                         raw: false,
+                        lazy_arg: false,
                         last_fn_value: false,
-        genexp_arg: false,
         lazy_all_any: [false; 2],
                         fn_head: false,
                         loop_head: false,
@@ -6238,8 +6247,8 @@ impl<'a> Parser<'a> {
             methods: Vec::new(),
             sigs: Vec::new(),
             raw: false,
+            lazy_arg: false,
             last_fn_value: false,
-        genexp_arg: false,
         lazy_all_any: [false; 2],
             fn_head: false,
             loop_head: false,

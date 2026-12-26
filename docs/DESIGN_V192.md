@@ -22,12 +22,16 @@ with it, against Python's 117 ms.
 
 ## What changed
 
-1. The parser (`parse_arg_list`, `genexp_arg`) notes an argument list that is a sole
-   generator expression. In a program read by Python's rules, `all(...)` and `any(...)` of
-   one become calls of the helpers `__py_allg` and `__py_anyg` (`parser::ALL_GEN`,
-   `ANY_GEN`; in `habit_calls::PRELUDE`, each simply `all(xs)` / `any(xs)`). A program that
-   gives `all` or `any` a meaning of its own (a `def`, or the name used other than in a
-   call) keeps its calls as they are (`own_name`).
+1. The parser marks a call of `any` or `all` whose one argument is a generator written
+   without square brackets (`ast::LAZY_CALL_LINE`, docs/DESIGN_V193.md). In a program read
+   by Python's rules such a call also becomes a call of the helper `__py_allg` or
+   `__py_anyg` (`parser::ALL_GEN`, `ANY_GEN`; in `habit_calls::PRELUDE`, each simply
+   `all(xs)` / `any(xs)`). A program that gives `all` or `any` a meaning of its own (a
+   `def`, or the name used other than in a call) keeps its calls as they are (`own_name`).
+   `habit_anyall` (DESIGN_V193) still turns a marked call over a comprehension of one name
+   that its statement works out first into a loop before the statement; every other marked
+   call (a later argument of `print`, the right side of `or`, a generator of two names such
+   as `for k, v in m.items()`) is left to the helper.
 2. `vm.rs` (`comp_settle`) builds such a call as the comprehension's loop with no list: each
    element is tested by Python's truth as it comes (`jump`), the first that settles the
    answer ends the walk, and the answer is `True`/`False` as Python gives it.
@@ -38,6 +42,9 @@ with it, against Python's 117 ms.
 
 Everything else that reads the helper (the tree walker, a generator whose comprehension the
 VM does not take) calls `all`/`any` of the list, as before.
+
+DESIGN_V193 came into `main` while this was open; with both, gen_take's calls are loops of
+V193 and the rest is this note's.
 
 ## Numbers
 
