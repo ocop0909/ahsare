@@ -1,56 +1,123 @@
-//! Tests for docs/DESIGN_V186.md: a division by zero says what Python says, and `a // b`
-//! of a divisor held in a name is answered in Rust.
+//! Tests for docs/DESIGN_V186.md: a parameter a function passes on to itself as `p - k` or
+//! `p + k` stays a plain number, since calls go only so deep; a running sum is bounded by
+//! where it starts, or by the bound of `while name < e`.
 
-use std::path::Path;
+use crate::aot_dyn_tests::{compile_native, native_toolchain_ready};
+use crate::AhsareInterpreter;
+use std::process::Command;
 
-use crate::{source_for_path, AhsareInterpreter};
+fn python(src: &str) -> String {
+    format!("{src}{}\n", crate::lexer::PYTHON_RULES_LINE)
+}
 
-fn py(src: &str) -> Vec<String> {
-    let src = source_for_path(Path::new("t.py"), src.to_string());
-    match AhsareInterpreter::from_source(&src) {
-        Ok(i) => i.logs,
-        Err(e) => panic!("{e}\n{src}"),
+fn c_of(src: &str) -> String {
+    let tokens = crate::lexer::lex(src).unwrap();
+    let program = crate::parser::parse(&tokens).unwrap();
+    crate::checker::check_program(&program).unwrap();
+    crate::aot_dyn::emit_dynamic_c99(&program, "rec.py").unwrap()
+}
+
+const FIB: &str = "def depth(n, k):
+    if n <= 0:
+        return k
+    return depth(n - 1, k + n % 7)
+def up(n, acc):
+    if n >= 50:
+        return acc
+    return up(n + 1, acc * 3 + n)
+print(depth(40, 0), up(0, 1))
+";
+
+#[test]
+fn a_counter_passed_to_the_same_function_stays_plain() {
+    let src = python(FIB);
+    let c = c_of(&src);
+    assert!(c.contains("f_depth(int64_t a0, int64_t a1)"), "{c}");
+    // `acc * 3` grows at every call: that parameter is a value that can pass 64 bits.
+    assert!(c.contains("f_up(int64_t a0, AV a1)"), "{c}");
+    if !native_toolchain_ready() {
+        return;
     }
+    let want: String = AhsareInterpreter::from_source_keeping_output(&src)
+        .map_err(|(e, _)| e)
+        .unwrap()
+        .logs()
+        .iter()
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let bin = compile_native(&src, &c);
+    let out = Command::new(&bin)
+        .env("ASAN_OPTIONS", "detect_leaks=1")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&bin);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), want);
 }
 
-#[test]
-fn divisions_by_zero_say_what_python_says() {
-    let out = py(r#"s = "a"
-n = 2
-for f in [lambda: 1 / 0, lambda: 1 // 0, lambda: 1 % 0, lambda: 1.0 / 0, lambda: 1.0 // 0, lambda: 1.0 % 0, lambda: 5 // 0.0, lambda: 7 % 0.0, lambda: (10**20) // 0, lambda: (10**20) / 0, lambda: True // False, lambda: s // n, lambda: None // 1, lambda: ([1] % None)]:
-    try:
-        print(f())
-    except (ZeroDivisionError, TypeError) as e:
-        print(type(e).__name__, e)
-d = 7
-print(sum(i // d + (i - 5) // (d + i % 3) for i in range(100)), (-7) // 2, 7 // -2, 7.5 // 2, -(10**20) // 7, 10 // 2.5)
-"#);
-    let want = [
-        r#"ZeroDivisionError division by zero"#,
-        r#"ZeroDivisionError integer division or modulo by zero"#,
-        r#"ZeroDivisionError integer modulo by zero"#,
-        r#"ZeroDivisionError float division by zero"#,
-        r#"ZeroDivisionError float floor division by zero"#,
-        r#"ZeroDivisionError float modulo by zero"#,
-        r#"ZeroDivisionError float floor division by zero"#,
-        r#"ZeroDivisionError float modulo by zero"#,
-        r#"ZeroDivisionError integer division or modulo by zero"#,
-        r#"ZeroDivisionError division by zero"#,
-        r#"ZeroDivisionError integer division or modulo by zero"#,
-        r#"TypeError unsupported operand type(s) for //: 'str' and 'int'"#,
-        r#"TypeError unsupported operand type(s) for //: 'NoneType' and 'int'"#,
-        r#"TypeError unsupported operand type(s) for %: 'list' and 'NoneType'"#,
-        r#"1188 -4 -4 3.0 -14285714285714285715 4.0"#,
-    ];
-    assert_eq!(out, want);
-}
+/// A sum that starts near 2^63 goes past it; a sum in `while j < n` from a start that is
+/// never below 0 stays a plain number.
+const SUMS: &str = "x = 9223372036854775000
+for i in range(1000):
+    x += 1
+print(x)
+y = 9223372036854775000
+for i in range(1000):
+    y = y + i
+print(y)
+n = 300000
+flags = [True] * n
+count = 0
+i = 2
+while i * i < n:
+    if flags[i]:
+        j = i * i
+        while j < n:
+            flags[j] = False
+            j += i
+    i += 1
+for f in flags:
+    if f:
+        count += 1
+print(count)
+";
 
 #[test]
-fn an_ahsare_floor_division_keeps_its_words() {
-    let src = "x = 0\nprint(7 // x)\n";
-    let err = AhsareInterpreter::from_source(src)
-        .err()
-        .map(|e| e.to_string())
-        .unwrap_or_default();
-    assert!(err.contains("Division by zero"), "{err}");
+fn running_sums_start_where_the_name_starts() {
+    let src = python(SUMS);
+    let c = c_of(&src);
+    let body = c.split("static int ahs_program(void)").last().unwrap();
+    assert!(
+        body.contains("int64_t v_j_")
+            || body.contains("static int64_t g_j;")
+            || c.contains("static int64_t g_j;"),
+        "{c}"
+    );
+    if !native_toolchain_ready() {
+        return;
+    }
+    let want: String = AhsareInterpreter::from_source_keeping_output(&src)
+        .map_err(|(e, _)| e)
+        .unwrap()
+        .logs()
+        .iter()
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert!(want.starts_with("9223372036854776000\n"), "{want}");
+    let bin = compile_native(&src, &c);
+    let out = Command::new(&bin)
+        .env("ASAN_OPTIONS", "detect_leaks=1")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&bin);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), want);
 }

@@ -1158,7 +1158,7 @@ fn eval_float_arith(op: &str, l: f64, r: f64) -> Result<Value, LangError> {
 }
 
 /// The error of a Float divided by zero: Python's words under Python's rules
-/// (docs/DESIGN_V186.md), Ahsare's otherwise.
+/// (docs/DESIGN_V187.md), Ahsare's otherwise.
 #[cold]
 fn float_by_zero(ahsare: &str, python: &str) -> LangError {
     LangError::RuntimeError(if crate::dict::python_rules_running() {
@@ -1169,7 +1169,7 @@ fn float_by_zero(ahsare: &str, python: &str) -> LangError {
 }
 
 /// Whether `l / r` divides a whole number by the zero a `.py` program's `/` made a Float:
-/// Python says `division by zero` of `1 / 0` (docs/DESIGN_V186.md).
+/// Python says `division by zero` of `1 / 0` (docs/DESIGN_V187.md).
 fn whole_by_float_zero(op: &str, l: &Value, r: &Value) -> bool {
     op == "/"
         && matches!(r, Value::Float(x) if *x == 0.0)

@@ -148,7 +148,7 @@ pub(crate) const FINDFROM_FN: &str = "__py_find_from";
 pub(crate) const COUNTFROM_FN: &str = "__py_count_from";
 
 /// Python's `a // b` of a divisor held in a name: the quotient rounded down, with Python's
-/// errors (docs/DESIGN_V186.md).
+/// errors (docs/DESIGN_V187.md).
 pub(crate) const FLOORDIV_FN: &str = crate::habit_calls::FLOOR_DIV_FN;
 /// `s.title()`, `s.swapcase()`, `s.capitalize()` of a text or of bytes (docs/DESIGN_V181.md).
 pub(crate) const TITLE_FN: &str = "__py_title";
@@ -2330,7 +2330,7 @@ fn python_mod(a: &Value, b: &Value) -> Result<Value, LangError> {
     if let Value::Str(t) = a {
         return crate::pyfmt::percent(t, b).map(|s| Value::Str(crate::Text::from(s)));
     }
-    // Two values Python cannot take a remainder of: its words (docs/DESIGN_V186.md).
+    // Two values Python cannot take a remainder of: its words (docs/DESIGN_V187.md).
     let number = |v: &Value| {
         matches!(
             v,

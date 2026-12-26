@@ -232,6 +232,13 @@ struct Emitter<'p> {
     par_range_bits: u8,
     /// While the fast form of a statement is emitted (see [`Emitter::try_fast`]).
     fast: Option<Fast>,
+    /// The bound `e` of the last `name < e` (or `<=`) emitted: how far `e` reaches.
+    last_bound: Option<u8>,
+    /// Running sums at the top of the body of `while name < e`, before anything else gives
+    /// the name a value, by the statement's address: the name and how far `e` reaches.
+    bounded: HashMap<usize, (String, u8)>,
+    /// The bound of the running sum being emitted (see `bounded`).
+    acc_upper: Option<u8>,
     /// The comprehension about to be emitted is `__py_dict`'s pairs: each goes straight
     /// into a map (docs/DESIGN_V107.md). Taken by the comprehension, so none inside it sees it.
     comp_into_map: bool,
@@ -440,6 +447,14 @@ struct TV {
     /// The value of the name the statement assigns, read as an operand of `x + e` or
     /// `x - e` (or `x += e`): a sum that grows by `e` at each pass.
     acc: bool,
+    /// With `acc`: how far the values given to the name by other statements reach.
+    acc_base: u8,
+    /// A running sum's result (see [`Reps::bits`]): kept apart from the name's other values.
+    acc_res: bool,
+    /// With `acc`: the sum is the body of `while name < e` and `e` is below 2^bits.
+    acc_upper: Option<u8>,
+    /// An Int known to be 0 or more.
+    nonneg: bool,
     /// An `AV` that is always a whole number (an Int, or a Big past 64 bits).
     wide: bool,
 }
@@ -452,6 +467,10 @@ impl TV {
             borrowed: false,
             bits: 64,
             acc: false,
+            acc_base: 64,
+            acc_res: false,
+            acc_upper: None,
+            nonneg: false,
             wide: false,
         }
     }
@@ -459,6 +478,11 @@ impl TV {
     /// A whole number: a plain Int, or an `AV` that is always one.
     fn whole(&self) -> bool {
         self.rep == Rep::Int || self.wide
+    }
+
+    fn nonneg(mut self, yes: bool) -> TV {
+        self.nonneg = yes;
+        self
     }
 
     fn with_bits(mut self, bits: u8) -> TV {
@@ -510,6 +534,8 @@ struct Reps {
     wide: std::collections::BTreeSet<String>,
     /// Names given anything else.
     not_wide: std::collections::BTreeSet<String>,
+    /// Python programs: plain Int names (and parameters) given a value that may be below 0.
+    neg: std::collections::BTreeSet<String>,
 }
 
 /// The fast form of a statement on whole-number names held as `AV`s
@@ -566,8 +592,9 @@ fn int_bits(n: i64) -> u8 {
     (64 - n.unsigned_abs().leading_zeros()) as u8
 }
 
-/// Steps of a loop a program can take: a sum that grows by below 2^b at each step stays
-/// below 2^(b + 30) (docs/DESIGN_V182.md). A program past it stops with `Integer overflow`
+/// Steps a running sum takes: at most 2^29 (a loop stops after 10,000,000 passes), so a
+/// sum that grows by below 2^b at each step stays below 2^(b + 30) from a small start
+/// (docs/DESIGN_V182.md, DESIGN_V186.md). A program past it stops with `Integer overflow`
 /// where Python would go on: no result is ever wrong.
 const LOOP_STEP_BITS: u8 = 30;
 
@@ -594,7 +621,17 @@ fn bits_key_result(name: &str) -> String {
 }
 
 impl Reps {
+    /// How far a name reaches: its values, and the running sums kept on it (`key~`).
     fn bits_of(&self, key: &str) -> u8 {
+        if self.all_dyn {
+            return 64;
+        }
+        let acc = self.bits.get(&format!("{key}~")).copied().unwrap_or(0);
+        self.bits.get(key).copied().unwrap_or(0).max(acc)
+    }
+
+    /// How far the values given to a name other than its running sums reach.
+    fn base_of(&self, key: &str) -> u8 {
         if self.all_dyn {
             return 64;
         }
@@ -692,6 +729,7 @@ impl Reps {
         }
         self.wide.extend(other.wide.iter().cloned());
         self.not_wide.extend(other.not_wide.iter().cloned());
+        self.neg.extend(other.neg.iter().cloned());
     }
 
     /// Names nothing was ever assigned to (code that cannot run) are held as `AV`s.
@@ -745,6 +783,9 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         acc_name: None,
         par_range_bits: 64,
         fast: None,
+        last_bound: None,
+        bounded: HashMap::new(),
+        acc_upper: None,
         comp_into_map: false,
         user_fns: program.functions.iter().map(|f| f.name.as_str()).collect(),
         models: program
@@ -941,6 +982,25 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         "int main(int argc, char **argv) {\n    ahs_argc = argc;\n    ahs_argv = argv;\n    ahs_watch_parent();\n    return ahs_run_on_big_stack(ahs_program);\n}\n",
     );
     Ok(out)
+}
+
+/// Whether `s` may give `name` a value: an assignment to it anywhere inside, or a loop
+/// over it.
+fn stmt_may_set(s: &Stmt, name: &str) -> bool {
+    match s {
+        Stmt::Let { name: n, .. }
+        | Stmt::Assign { name: n, .. }
+        | Stmt::CompoundAssign { name: n, .. } => n == name,
+        Stmt::For { var, body, .. } => var == name || body.iter().any(|b| stmt_may_set(b, name)),
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => then_body.iter().chain(else_body).any(|b| stmt_may_set(b, name)),
+        Stmt::While { body, .. } => body.iter().any(|b| stmt_may_set(b, name)),
+        Stmt::IndexAssign { .. } | Stmt::FieldAssign { .. } | Stmt::Expr { .. } => false,
+        _ => true,
+    }
 }
 
 fn stmts_use_try(stmts: &[Stmt]) -> bool {
@@ -1529,6 +1589,29 @@ impl<'p> Emitter<'p> {
 
     /// The same for an Int below 2^bits.
     fn note_assign_bits(&mut self, c: &str, rep: Rep, bits: u8) {
+        self.note_assign_parts(c, rep, bits, 0);
+    }
+
+    /// The same where `acc` is the reach of running sums given to it (kept apart, so a sum
+    /// is bounded by the name's other values and not by itself).
+    fn note_sign(&mut self, c: &str, v: &TV) {
+        if self.py && v.rep == Rep::Int && !v.nonneg {
+            if let Some(key) = self.var_key(c) {
+                self.found.neg.insert(key);
+            }
+        }
+    }
+
+    fn var_nonneg(&self, c: &str) -> bool {
+        self.py && self.var_key(c).is_some_and(|k| !self.reps.neg.contains(&k))
+    }
+
+    fn note_assign_parts(&mut self, c: &str, rep: Rep, bits: u8, acc: u8) {
+        if self.py && rep == Rep::Int && acc > 0 {
+            if let Some(key) = self.var_key(c) {
+                self.found.raise_bits(format!("{key}~"), acc);
+            }
+        }
         match self.var_keys.get(c) {
             Some(VarKey::Local(seq)) => {
                 let seq = *seq;
@@ -1578,6 +1661,22 @@ impl<'p> Emitter<'p> {
         self.reps.wide.contains(&key) && !self.reps.not_wide.contains(&key)
     }
 
+    fn var_key(&self, c: &str) -> Option<String> {
+        match self.var_keys.get(c) {
+            Some(VarKey::Local(seq)) => Some(bits_key_local(*seq)),
+            Some(VarKey::Global(name)) => Some(bits_key_global(name)),
+            None => None,
+        }
+    }
+
+    /// How far the values given to the plain Int name `c`, running sums aside, reach.
+    fn var_base_bits(&self, c: &str) -> u8 {
+        if !self.py {
+            return 64;
+        }
+        self.var_key(c).map_or(64, |k| self.reps.base_of(&k))
+    }
+
     /// How far the plain Int name `c` reaches (64 when nothing is known).
     fn var_bits(&self, c: &str) -> u8 {
         if !self.py {
@@ -1593,7 +1692,15 @@ impl<'p> Emitter<'p> {
     fn raise_param_tv(&mut self, name: &str, i: usize, v: &TV) {
         self.found.raise_param(name, i, v.rep);
         if self.py && v.rep == Rep::Int {
-            self.found.raise_bits(bits_key_param(name, i), v.bits);
+            let key = bits_key_param(name, i);
+            if !v.nonneg {
+                self.found.neg.insert(key.clone());
+            }
+            if v.acc_res {
+                self.found.raise_bits(format!("{key}~"), v.bits);
+            } else {
+                self.found.raise_bits(key, v.bits);
+            }
         }
     }
 
@@ -1607,14 +1714,15 @@ impl<'p> Emitter<'p> {
         let rep = self.var_rep(c);
         if rep.is_scalar() {
             let bits = if rep == Rep::Int { self.var_bits(c) } else { 64 };
+            let nonneg = rep == Rep::Int && self.var_nonneg(c);
             // A script-level scalar is copied: a function called later in the statement may
             // give the name a new value, and this read is the value before that.
             if matches!(self.var_keys.get(c), Some(VarKey::Global(_))) && !self.calm {
                 let t = self.fresh("t");
                 self.line(&format!("const {} {t} = {c}; (void){t};", rep.c_type()));
-                return TV::new(t, rep).with_bits(bits);
+                return TV::new(t, rep).with_bits(bits).nonneg(nonneg);
             }
-            return TV::new(c, rep).with_bits(bits);
+            return TV::new(c, rep).with_bits(bits).nonneg(nonneg);
         }
         let wide = self.var_wide(c);
         if self.calm {
@@ -1624,6 +1732,10 @@ impl<'p> Emitter<'p> {
                 borrowed: true,
                 bits: 64,
                 acc: false,
+                acc_base: 64,
+                acc_res: false,
+                acc_upper: None,
+                nonneg: false,
                 wide,
             };
         }
@@ -1634,7 +1746,12 @@ impl<'p> Emitter<'p> {
 
     /// Gives the C variable `c` the value `v` (which stays the caller's to release).
     fn assign_var(&mut self, c: &str, v: &TV) {
-        self.note_assign_bits(c, v.rep, v.bits);
+        self.note_sign(c, v);
+        if v.acc_res {
+            self.note_assign_parts(c, v.rep, 0, v.bits);
+        } else {
+            self.note_assign_bits(c, v.rep, v.bits);
+        }
         self.note_wide(c, v);
         let rep = self.var_rep(c);
         if rep.is_scalar() {
@@ -1757,10 +1874,19 @@ impl<'p> Emitter<'p> {
             if !lent {
                 let c = self.declare_local(&p.name);
                 let mut arg = TV::new(format!("a{i}"), self.param_rep(&f.name, i));
+                let mut base = arg.bits;
                 if self.py && arg.rep == Rep::Int && !crate::desugar::generated_fn(&f.name) {
-                    arg.bits = self.reps.bits_of(&bits_key_param(&f.name, i));
+                    let key = bits_key_param(&f.name, i);
+                    arg.bits = self.reps.bits_of(&key);
+                    base = self.reps.base_of(&key);
                 }
-                self.note_assign_bits(&c, arg.rep, arg.bits);
+                // The parameter's running sums (`f(n - 1)` inside `f`) stay apart here too.
+                let acc = if arg.bits > base { arg.bits } else { 0 };
+                if self.py && arg.rep == Rep::Int {
+                    arg.nonneg = !self.reps.neg.contains(&bits_key_param(&f.name, i));
+                }
+                self.note_sign(&c, &arg);
+                self.note_assign_parts(&c, arg.rep, base, acc);
                 let rep = self.var_rep(&c);
                 if rep.is_scalar() {
                     self.line(&format!("{c} = {};", self.coerce(&arg, rep)));
@@ -2078,6 +2204,47 @@ impl<'p> Emitter<'p> {
     }
 
     fn emit_stmt_as_written(&mut self, stmt: &Stmt, tail: bool) -> Result<(), LangError> {
+        let key = stmt as *const Stmt as usize;
+        self.acc_upper = self.bounded.get(&key).map(|(_, b)| *b);
+        let r = self.emit_stmt_inner(stmt, tail);
+        self.acc_upper = None;
+        r
+    }
+
+    /// Marks the running sums `name += e` (and `name = name + e`) at the top of the body of
+    /// `while name < bound`, before any statement that may give `name` another value.
+    fn mark_bounded_sums(&mut self, name: &str, bits: u8, body: &[Stmt]) {
+        let global = !self.frames.iter().any(|f| f.vars.contains_key(name));
+        for s in body {
+            let sum = match s {
+                Stmt::CompoundAssign {
+                    name: n,
+                    op: CompoundOp::AddAssign,
+                    ..
+                } => n == name,
+                Stmt::Assign {
+                    name: n,
+                    value: Expr::Binary { op: BinOp::Add, left, right, .. },
+                    ..
+                } => {
+                    n == name
+                        && (matches!(&**left, Expr::Var(v, _) if v == name)
+                            || matches!(&**right, Expr::Var(v, _) if v == name))
+                }
+                _ => false,
+            };
+            if sum {
+                self.bounded
+                    .insert(s as *const Stmt as usize, (name.to_string(), bits));
+                return;
+            }
+            if stmt_may_set(s, name) || (global && stmt_is_volatile(s, self)) {
+                return;
+            }
+        }
+    }
+
+    fn emit_stmt_inner(&mut self, stmt: &Stmt, tail: bool) -> Result<(), LangError> {
         match stmt {
             Stmt::Let { name, value, .. } => {
                 if self.at_global_level() {
@@ -2206,6 +2373,9 @@ impl<'p> Emitter<'p> {
                 if self.py && cur.rep == Rep::Int {
                     cur.bits = self.var_bits(&cname);
                     cur.acc = matches!(op.bin_op(), BinOp::Add | BinOp::Sub);
+                    cur.acc_base = self.var_base_bits(&cname);
+                    cur.nonneg = self.var_nonneg(&cname);
+                    cur.acc_upper = self.acc_upper;
                 }
                 let r = self.emit_arith(op.bin_op(), &cur, &v);
                 self.assign_var(&cname, &r);
@@ -2280,7 +2450,15 @@ impl<'p> Emitter<'p> {
                 self.line(&format!("long {n} = 0;"));
                 self.line("for (;;) {");
                 self.indent += 1;
+                self.last_bound = None;
                 let c = self.emit_cond(cond)?;
+                if let (true, Some(b), Expr::Binary { op: BinOp::Lt | BinOp::Le, left, .. }) =
+                    (self.py, self.last_bound, cond)
+                {
+                    if let Expr::Var(name, _) = &**left {
+                        self.mark_bounded_sums(name, b, body);
+                    }
+                }
                 self.line(&format!("if (!{c}) break;"));
                 self.line(&format!(
                     "if (++{n} > AHS_MAX_LOOP_ITERATIONS) ahs_loop_limit();"
@@ -2512,20 +2690,50 @@ impl<'p> Emitter<'p> {
         }
         match (l.rep, r.rep) {
             (Rep::Int, Rep::Int) if self.py => {
-                let bits = match op {
-                    // A running sum: `x + e` assigned to `x` grows by `e` at each pass.
-                    BinOp::Add | BinOp::Sub if l.acc && !r.acc => {
-                        r.bits.max(1).saturating_add(LOOP_STEP_BITS)
+                // A running sum: `x + e` assigned to `x` grows by `e` at each pass, from
+                // where the name's other values leave it.
+                // At most 2^29 passes add below 2^step each: below 2^(step + 29), and with a
+                // start below 2^(step + 28) the whole stays below 2^(step + 30).
+                let sum_of = |base: u8, step: u8| {
+                    let step = step.max(1);
+                    if base <= step.saturating_add(LOOP_STEP_BITS - 2) {
+                        step.saturating_add(LOOP_STEP_BITS)
+                    } else {
+                        base.max(step.saturating_add(LOOP_STEP_BITS - 1)).saturating_add(1)
                     }
-                    BinOp::Add if r.acc && !l.acc => l.bits.max(1).saturating_add(LOOP_STEP_BITS),
+                };
+                let acc_res = (l.acc && !r.acc && matches!(op, BinOp::Add | BinOp::Sub))
+                    || (r.acc && !l.acc && op == BinOp::Add);
+                // A sum in `while name < e` that adds a step of 0 or more to a name that is
+                // never below 0: below `e` before the step, so below `e` + step after it.
+                let upper = |acc: &TV, step: &TV| match acc.acc_upper {
+                    Some(b) if acc.nonneg && step.nonneg && op == BinOp::Add => {
+                        Some(b.max(step.bits).saturating_add(1))
+                    }
+                    _ => None,
+                };
+                let bits = match op {
+                    BinOp::Add | BinOp::Sub if l.acc && !r.acc => {
+                        upper(l, r).unwrap_or_else(|| sum_of(l.acc_base, r.bits))
+                    }
+                    BinOp::Add if r.acc && !l.acc => {
+                        upper(r, l).unwrap_or_else(|| sum_of(r.acc_base, l.bits))
+                    }
                     BinOp::Add | BinOp::Sub => l.bits.max(r.bits).saturating_add(1),
                     BinOp::Mul => l.bits.saturating_add(r.bits),
                     BinOp::Div => l.bits,
                     _ => r.bits,
                 };
                 if bits <= 62 || matches!(op, BinOp::Div | BinOp::Rem) {
-                    self.scalar(Rep::Int, &format!("ahs_i_{name}({}, {})", l.c, r.c))
+                    let nonneg = l.nonneg
+                        && r.nonneg
+                        && matches!(op, BinOp::Add | BinOp::Mul | BinOp::Div | BinOp::Rem);
+                    let mut t = self
+                        .scalar(Rep::Int, &format!("ahs_i_{name}({}, {})", l.c, r.c))
                         .with_bits(bits.min(64))
+                        .nonneg(nonneg);
+                    t.acc_res = acc_res;
+                    t
                 } else {
                     let mut t = TV::dynamic(self.owned(&format!("ahs_w_{name}({}, {})", l.c, r.c)));
                     t.wide = true;
@@ -2540,7 +2748,7 @@ impl<'p> Emitter<'p> {
                 let (a, b) = (format!("(double)({})", l.c), format!("(double)({})", r.c));
                 let init = match op {
                     BinOp::Add | BinOp::Sub | BinOp::Mul => format!("{a} {ch} {b}"),
-                    // A whole number divided by zero has its own words (docs/DESIGN_V186.md).
+                    // A whole number divided by zero has its own words (docs/DESIGN_V187.md).
                     BinOp::Div if l.rep == Rep::Int => format!("ahs_d_divi({a}, {b})"),
                     _ => format!("ahs_d_{name}({a}, {b})"),
                 };
@@ -2646,7 +2854,8 @@ impl<'p> Emitter<'p> {
             self.push_frame();
             let c = self.declare_local(var);
             let bits = range_var_bits(&a, &b);
-            self.assign_var(&c, &TV::new(k, Rep::Int).with_bits(bits));
+            let nonneg = a.rep == Rep::Int && a.nonneg;
+            self.assign_var(&c, &TV::new(k, Rep::Int).with_bits(bits).nonneg(nonneg));
         } else {
             let it = self.fresh("it");
             self.line(&format!("AV {it} = ahs_unit();"));
@@ -3000,7 +3209,8 @@ impl<'p> Emitter<'p> {
                 },
                 Rep::Int,
             )
-            .with_bits(int_bits(*n))),
+            .with_bits(int_bits(*n))
+            .nonneg(*n >= 0)),
             Expr::FloatLit(f, _) => Ok(TV::new(c_double_expr(*f), Rep::Float)),
             Expr::BoolLit(b, _) => Ok(TV::new(b.to_string(), Rep::Bool)),
             Expr::UnitLit(_) => Ok(TV::dynamic("ahs_unit()")),
@@ -3042,6 +3252,8 @@ impl<'p> Emitter<'p> {
                 let mut v = self.read_var(&c);
                 if self.acc_name.as_deref() == Some(name.as_str()) {
                     v.acc = true;
+                    v.acc_base = self.var_base_bits(&c);
+                    v.acc_upper = self.acc_upper;
                 }
                 Ok(v)
             }
@@ -3251,6 +3463,10 @@ impl<'p> Emitter<'p> {
             borrowed: true,
             bits: 64,
             acc: false,
+            acc_base: 64,
+            acc_res: false,
+            acc_upper: None,
+            nonneg: false,
             wide: false,
         }
     }
@@ -3285,6 +3501,7 @@ impl<'p> Emitter<'p> {
         if let Some((code, sym)) = cmp {
             let l = self.emit_tv(left)?;
             let r = self.emit_tv(right)?;
+            self.last_bound = (r.rep == Rep::Int).then_some(r.bits);
             return Ok(match (l.rep, r.rep) {
                 (Rep::Int, Rep::Int) | (Rep::Float, Rep::Float) => {
                     self.scalar(Rep::Bool, &format!("{} {sym} {}", l.c, r.c))
@@ -3312,10 +3529,11 @@ impl<'p> Emitter<'p> {
                 let av = self.emit_tv(a)?;
                 match av.rep {
                     Rep::Int => {
-                        let bits = av.bits;
+                        let (bits, nonneg) = (av.bits, av.nonneg);
                         return Ok(self
                             .scalar(Rep::Int, &format!("ahs_i_floordivk({}, {k})", av.c))
-                            .with_bits(bits));
+                            .with_bits(bits)
+                            .nonneg(nonneg));
                     }
                     Rep::Float => {
                         let init = format!("ahs_d_floordiv({}, {k}.0)", av.c);
@@ -3338,10 +3556,11 @@ impl<'p> Emitter<'p> {
                 let av = self.emit_tv(a)?;
                 let bv = self.emit_tv(b)?;
                 if av.rep == Rep::Int && bv.rep == Rep::Int {
-                    let bits = bv.bits;
+                    let (bits, nonneg) = (bv.bits, bv.nonneg);
                     return Ok(self
                         .scalar(Rep::Int, &format!("ahs_i_floormod({}, {})", av.c, bv.c))
-                        .with_bits(bits));
+                        .with_bits(bits)
+                        .nonneg(nonneg));
                 }
                 // A `Float`: Python's remainder in one step, where `+ b` would lose the low
                 // digits (docs/DESIGN_V152.md).
@@ -3562,8 +3781,31 @@ impl<'p> Emitter<'p> {
             return self.emit_lending_call(name, args, &effects);
         }
         let mut vals = Vec::with_capacity(args.len());
+        let own: Vec<String> = if self.py && self.cur_fn.as_deref() == Some(name) {
+            self.program
+                .functions
+                .iter()
+                .find(|f| f.name == name)
+                .map(|f| f.params.iter().map(|p| p.name.clone()).collect())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         for (i, a) in args.iter().enumerate() {
-            let v = self.emit_tv(a)?;
+            // `f(n - 1)` inside `f`: the parameter moves by `1` at each call, and calls go
+            // no deeper than a loop goes round (docs/DESIGN_V186.md).
+            let before = self.acc_name.take();
+            if let Some(p) = own.get(i) {
+                if matches!(a, Expr::Binary { op: BinOp::Add | BinOp::Sub, left, right, .. }
+                    if matches!(&**left, Expr::Var(n, _) if n == p)
+                        || matches!(&**right, Expr::Var(n, _) if n == p))
+                {
+                    self.acc_name = Some(p.clone());
+                }
+            }
+            let v = self.emit_tv(a);
+            self.acc_name = before;
+            let v = v?;
             self.raise_param_tv(name, i, &v);
             let rep = self.param_rep(name, i);
             vals.push(self.coerce(&v, rep));
@@ -3725,7 +3967,8 @@ impl<'p> Emitter<'p> {
             // or stop the program.
             ("len", [_]) => Some(
                 self.scalar(Rep::Int, &format!("ahs_f_len({}).u.i", args[0].av()))
-                    .with_bits(40),
+                    .with_bits(40)
+                    .nonneg(true),
             ),
             ("int", [Rep::Int]) | ("float", [Rep::Float]) => Some(args[0].clone()),
             ("int", [Rep::Dyn | Rep::Float]) if self.py => None,
@@ -3826,7 +4069,10 @@ impl<'p> Emitter<'p> {
         let vals = self.emit_args(args)?;
         if method == "len" && vals.is_empty() {
             // `ahs_m_len` answers an Int or stops the program.
-            return Ok(self.scalar(Rep::Int, &format!("ahs_m_len({t}).u.i")).with_bits(40));
+            return Ok(self
+                .scalar(Rep::Int, &format!("ahs_m_len({t}).u.i"))
+                .with_bits(40)
+                .nonneg(true));
         }
         let mut all = vec![t.clone()];
         all.extend(vals.iter().cloned());
@@ -4056,7 +4302,8 @@ impl<'p> Emitter<'p> {
         if vars.len() == 1 {
             let c = self.declare_local(&vars[0]);
             let bits = range_var_bits(&a, &b);
-            self.assign_var(&c, &TV::new(k, Rep::Int).with_bits(bits));
+            let nonneg = a.rep == Rep::Int && a.nonneg;
+            self.assign_var(&c, &TV::new(k, Rep::Int).with_bits(bits).nonneg(nonneg));
         } else {
             // An Int cannot be unpacked: the runtime says so.
             let u = self.owned(&format!("ahs_f_unpack(ahs_int({k}), {}LL)", vars.len()));
