@@ -586,6 +586,10 @@ fn fast_expr(e: &Expr) -> bool {
             ) && fast_expr(left)
                 && fast_expr(right)
         }
+        // `a + b` beside a class that takes `+` (docs/DESIGN_V205.md).
+        Expr::Call { name, args, .. } => {
+            number_operator(name).is_some() && args.len() == 2 && args.iter().all(fast_expr)
+        }
         _ => false,
     }
 }
@@ -598,6 +602,7 @@ fn fast_names<'e>(e: &'e Expr, out: &mut Vec<&'e str>) {
             fast_names(left, out);
             fast_names(right, out);
         }
+        Expr::Call { args, .. } => args.iter().for_each(|a| fast_names(a, out)),
         _ => {}
     }
 }
@@ -2358,10 +2363,14 @@ impl<'p> Emitter<'p> {
             Stmt::Assign { name, value, .. } => {
                 self.open();
                 // `x = x + e`: a running sum (see [`TV::acc`]).
+                let by_call = matches!(value, Expr::Call { name: f, args, .. }
+                    if matches!(number_operator(f), Some(BinOp::Add | BinOp::Sub))
+                        && args.iter().any(|a| matches!(a, Expr::Var(n, _) if n == name)));
                 if self.py
-                    && matches!(value, Expr::Binary { op: BinOp::Add | BinOp::Sub, left, right, .. }
+                    && (by_call
+                        || matches!(value, Expr::Binary { op: BinOp::Add | BinOp::Sub, left, right, .. }
                         if matches!(&**left, Expr::Var(n, _) if n == name)
-                            || matches!(&**right, Expr::Var(n, _) if n == name))
+                            || matches!(&**right, Expr::Var(n, _) if n == name)))
                 {
                     self.acc_name = Some(name.clone());
                 }
@@ -3909,6 +3918,19 @@ impl<'p> Emitter<'p> {
     }
 
     fn emit_call(&mut self, name: &str, args: &[Expr]) -> Result<TV, LangError> {
+        // `a + b` in a program whose classes take `+` is `__py_o_add(a, b)`; two numbers add
+        // as numbers, with no call (docs/DESIGN_V205.md).
+        if let (Some(op), [a, b]) = (number_operator(name), args) {
+            let numeric = |r: Option<Rep>| matches!(r, Some(Rep::Int | Rep::Float | Rep::Dyn));
+            if self.user_fns.contains(name)
+                && numeric(self.number_rep(a))
+                && numeric(self.number_rep(b))
+            {
+                let x = self.emit_tv(a)?;
+                let y = self.emit_tv(b)?;
+                return Ok(self.emit_arith(op, &x, &y));
+            }
+        }
         if let ("len", [Expr::Var(v, _)]) = (name, args) {
             if self.packed.contains(v) && !self.user_fns.contains(name) {
                 self.packed_bound(v);
@@ -4586,6 +4608,49 @@ impl<'p> Emitter<'p> {
 
 /// Script lists of `True` and `False` held as bytes (docs/DESIGN_V199.md).
 impl<'p> Emitter<'p> {
+    /// How `e` is held when that is a plain number known before emitting it: a literal, a
+    /// name held as a number, or `+`, `-`, `*` and `-x` of such values.
+    fn number_rep(&self, e: &Expr) -> Option<Rep> {
+        match e {
+            Expr::IntLit(..) => Some(Rep::Int),
+            Expr::FloatLit(..) => Some(Rep::Float),
+            Expr::Var(name, _) => {
+                // Nothing given yet (an early pass): taken as a number, as the passes
+                // take every name until a value says otherwise.
+                let c = self.lookup(name).ok()?;
+                // A whole number held as a value, read as a number inside the fast form.
+                if self.fast.as_ref().is_some_and(|f| f.names.contains(&c)) {
+                    return Some(Rep::Int);
+                }
+                match self.var_rep(&c) {
+                    Rep::Bottom => Some(Rep::Int),
+                    rep @ (Rep::Int | Rep::Float) => Some(rep),
+                    // A value that is only ever a whole number (docs/DESIGN_V183.md).
+                    Rep::Dyn if self.var_wide(&c) => Some(Rep::Dyn),
+                    _ => None,
+                }
+            }
+            Expr::Unary {
+                op: UnaryOp::Neg,
+                expr,
+                ..
+            } => self.number_rep(expr),
+            Expr::Binary {
+                op: BinOp::Add | BinOp::Sub | BinOp::Mul,
+                left,
+                right,
+                ..
+            } => Some(number_join(self.number_rep(left)?, self.number_rep(right)?)),
+            Expr::Call { name, args, .. } if number_operator(name).is_some() => {
+                match args.as_slice() {
+                    [a, b] => Some(number_join(self.number_rep(a)?, self.number_rep(b)?)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// Whether the place `e` stands in a byte list (`xs[i]`, whose root is one).
     fn packed_root(&self, e: &Expr) -> bool {
         match e {
@@ -4731,6 +4796,26 @@ impl<'p> Emitter<'p> {
         self.indent -= 1;
         self.line("}");
         Ok(())
+    }
+}
+
+/// The operator behind one of `habit_ops`'s functions for `+`, `-` and `*`.
+fn number_operator(name: &str) -> Option<BinOp> {
+    match name {
+        "__py_o_add" => Some(BinOp::Add),
+        "__py_o_sub" => Some(BinOp::Sub),
+        "__py_o_mul" => Some(BinOp::Mul),
+        _ => None,
+    }
+}
+
+/// How the result of `+`, `-` or `*` of two numbers held so is held, for `number_rep`: a
+/// whole-number value (`Dyn`) stays one with a whole number, and is a `Float` with a `Float`.
+fn number_join(a: Rep, b: Rep) -> Rep {
+    match (a, b) {
+        (Rep::Int, Rep::Int) => Rep::Int,
+        (Rep::Float, _) | (_, Rep::Float) => Rep::Float,
+        _ => Rep::Dyn,
     }
 }
 
