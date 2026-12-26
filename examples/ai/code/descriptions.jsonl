@@ -1,0 +1,6 @@
+["pair","a","b","Subtracts its second argument from its first argument."]
+["pair","b","a","Returns `true` if the first argument is greater than the second; `false` otherwise."]
+["pair","a","b","Returns `true` if the first argument is less than the second; `false` otherwise."]
+["pair","b","a","Subtract two numbers."]
+["pair","a","b","Checks if `value` is greater than `other`."]
+["pair","b","a","Checks if `value` is less than `other`."]

@@ -107,6 +107,24 @@ function external() {
   }
 }
 
+// Separate probe with the verbatim task descriptions. Unsupported prompts
+// should be visible in the report, never replaced with a normalized request.
+function descriptions() {
+  const cases=readFileSync(src('descriptions.jsonl'),'utf8').trim().split(/\r?\n/).map(line=>JSON.parse(line));
+  assert.equal(cases.length,6);
+  report.descriptions=cases.map(req=>{
+    try {
+      return {req,source:predict('order',[req])[0]};
+    } catch(e) {
+      if(!e.message.includes('E_PAIR')) throw e;
+      return {req,rejected:'E_PAIR'};
+    }
+  });
+  const rejected=report.descriptions.filter(r=>r.rejected).length;
+  console.log('Original descriptions rejected:',rejected,'of',cases.length);
+  assert.equal(rejected,6,'Newly supported descriptions require external grading');
+}
+
 function pairs() {
   const names=['price tax','amount limit','total fee','income cost','score target','left right','credit debit','x y','a b','first second'];
   const rows=[];
@@ -192,6 +210,7 @@ try {
   }
   writeFileSync(models.order,serialized);
   external();
+  descriptions();
   pairs();
   thresholds();
   maps();

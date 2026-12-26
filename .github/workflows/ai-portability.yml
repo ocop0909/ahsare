@@ -36,6 +36,9 @@ jobs:
           cli=target/release/ahsare
           if [[ -f "$cli.exe" ]]; then cli="$cli.exe"; fi
           node scripts/check_guarded_change.mjs "$cli"
+      - name: Measure 30 reversible changes in two CLI formats
+        if: runner.os == 'Linux'
+        run: node bench/edit/learned.mjs target/release/ahsare
       - name: Compare forward, reverse and AdamW step with Ahsare
         shell: bash
         run: |

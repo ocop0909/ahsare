@@ -31,3 +31,13 @@ All seven Lodash cases qualify for [subtract](https://github.com/lodash/lodash/b
 [gt](https://github.com/lodash/lodash/blob/4.17.21/lodash.js#L10641-L10649)
 and [lt](https://github.com/lodash/lodash/blob/4.17.21/lodash.js#L11658-L11666).
 The numeric triples in external.json are first operand, second operand and result.
+
+## Additional raw-language probe
+
+After the pre-registered test, replay the original first documentation
+sentences in [descriptions.jsonl](descriptions.jsonl) in the same order.
+These English sentences are unmodified apart from removing comment prefixes
+and normalizing line breaks. They use the same six upstream sources cited above.
+The model is frozen. There is no hint, paraphrase or fallback to a function name.
+All six requests stop at the input grammar. This post-hoc check is separate
+from the blind numerical evaluation and from a test with new human participants.
