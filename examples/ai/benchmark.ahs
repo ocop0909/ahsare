@@ -1,0 +1,67 @@
+import "model_io"
+import "execution"
+
+fn compressed(params: List) -> List:
+    var packed = []
+    var data = 0
+    var extra = 0
+    for m in params:
+        var rows = []
+        for row in m:
+            let encoded = pack_row(row)
+            data += len(encoded[0])
+            extra += 8
+            rows.push(encoded)
+        packed.push(rows)
+    return [packed,data,extra]
+
+fn expanded(packed: List) -> List:
+    var params = []
+    for layer_rows in packed:
+        params.push([unpack_row(row) for row in layer_rows])
+    return params
+
+fn main() uses FS:
+    let args = sys.argv
+    assert len(args)==3, "checkpoint test"
+    let start = time.time()
+    let raw = file_read(args[1])
+    let model = load_decoder(raw)
+    let loaded = time.time()
+    let params = model["weights"]
+    let vocab = model["vocab"]
+    let docs = read_docs(args[2])
+    let packed = compressed(params)
+    let quant = expanded(packed[0])
+    let warmup = time.time()
+    let example = tokenize_chars(docs[0],vocab)
+    let warm = logits_for(params,example)
+    let ready = time.time()
+    let full = language_score(params,docs,vocab)
+    let then = time.time()
+    let ternary = language_score(quant,docs,vocab)
+    let end = time.time()
+    print("full bytes, packed bytes, scale bytes",numeric_bytes(params),packed[1],packed[2])
+    print("JSON UTF-8 bytes, weight arrays only",len(utf8_bytes(json_encode(params))),len(utf8_bytes(json_encode(packed[0]))))
+    print("nats/byte full vs expanded ternary",full,ternary)
+    print("load and warmup seconds",loaded-start,ready-warmup)
+    print("full and expanded eval seconds",then-ready,end-then)
+    var latencies = []
+    for i in 0..50:
+        let begin = time.time()
+        let scores = logits_for(params,example)
+        latencies.push(time.time()-begin)
+        assert scores == warm, "inference drift"
+    let ordered = sorted(latencies)
+    let elements = numeric_bytes(params)/8
+    let n = len(example)
+    let d = len(params[0][0])
+    # Two blocks. Each has four d*d attention projections, two d*2d
+    # feed-forward maps, two n*n*d attention contractions. Include both
+    # embedding and readout (one-hot matrix multiplication here).
+    let macs = 2*(8*n*d*d+2*n*n*d)+2*n*d*len(vocab)
+    let before = time.time()
+    let pair = language_grad(params,[0]+example,example+[0],n+1)
+    let step = adamw(params,clipped(pair[1],1.0),zero_state(params),0.01,0.01)
+    print("train step seconds",time.time()-before,"parameters",elements)
+    print("prediction input length, matrix MACs, p50 p95 seconds",n,macs,ordered[24],ordered[47])

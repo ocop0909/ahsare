@@ -1,0 +1,6 @@
+import "model_io"
+
+fn main() uses FS:
+    let args = sys.argv
+    assert len(args)==2, "dataset"
+    print(corpus_id(read_docs(args[1])))

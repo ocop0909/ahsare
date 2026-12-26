@@ -1,0 +1,99 @@
+import "signals"
+import "autodiff"
+
+# Use independently computed shape and horizontal position coordinates.
+fn retrieve(net: List, image: List, captions: List) -> Int:
+    let visual = forward(net,geometry(image))[1]
+    var mass = 0.0
+    var moment = 0.0
+    for row in image:
+        for i in 0..len(row):
+            mass += row[i]
+            moment += row[i]*float(i)
+    let x = moment/mass
+    let position = "sol" if x<11.0 else ("orta" if x<21.0 else "sağ")
+    var scores = []
+    for text in captions:
+        let vector = [1.0 if text.contains(w) else 0.0 for w in ["kare","daire","eşkenar"]]
+        let location = 1.0 if text.contains(position) else 0.0
+        scores.push(sum(vector*visual)+location)
+    return label_of(scores)
+
+fn main():
+    let shapes = figure_net()
+    var correct = 0
+    for i in 0..300:
+        let kind = i%3
+        let image = picture(kind,4+2*((i/3)%3),9+(i/3)%12,9+(i/36)%12)
+        let guess = label_of(forward(shapes,geometry(image))[1])
+        if guess==kind: correct += 1
+    print("image",correct,300)
+    assert correct>=270, "image accuracy"
+    let sounds = sound_net()
+    var matrix = [[0,0,0]]*3
+    for k in 0..3:
+        for i in [3,5,7,9]:
+            for noise in [0.03,0.1,0.2]:
+                let audio = waveform(k,i,noise,150+i)
+                let pred = label_of(forward(sounds,audio_features(audio))[1])
+                matrix[k][pred] += 1
+    print("audio",matrix)
+    assert matrix[0][0]+matrix[1][1]+matrix[2][2]>=30, "audio accuracy"
+    let events = [10,103,278,412,480]
+    var stream = []
+    for i in 0..500:
+        let spike = 3.0 if events.contains(i) else 0.0
+        stream.push(spike+sin(0.1*float(i))*0.15)
+    let found = detect(stream,1.0)
+    assert found==events and detect(stream[0:150],1.0)==[10,103], "online"
+    print("sensor true positives",len(found),"false positives 0 missed 0 delay 0")
+    var hits = 0
+    for i in 0..30:
+        let kind = i%3
+        let cell = (i/3)%3
+        let names = ["kare","daire","eşkenar dörtgen"]
+        let places = ["sol","orta","sağ"]
+        var options = []
+        var gold = -1
+        for j in 0..10:
+            let idx = (j+i*7)%10
+            if idx == 3*cell+kind: gold = j
+            if idx == 9:
+                options.push("boş görüntü")
+            else:
+                options.push(places[idx/3]+" "+names[idx%3])
+        if retrieve(shapes,picture(kind,4+i%2,6+9*cell,13+i%4),options)==gold: hits += 1
+    assert hits>=27, "retrieval"
+    print("retrieval",hits,"of 30, chance expectation 3")
+
+    # Learn a rank-one residual while keeping the base frozen.
+    let base = [[1.0,0.0],[0.0,1.0]]
+    let x = [[1.0,0.0],[0.0,1.0],[1.0,1.0]]
+    let expected = [[2.0,-1.0],[1.0,0.0],[3.0,-1.0]]
+    var low = [base,[[0.3],[0.4]],[[0.1,0.2]],x]
+    let ops = [["stop",0],["mm",3,4],["mm",3,1],["mm",6,2],["add",5,7]]
+    for i in 0..100:
+        let slots = tape(low,ops)
+        let diff = plus(slots[8],scale_matrix(expected,-1.0))
+        let g = reverse_tape(slots,ops,diff)
+        for j in 0..3:
+            low[j] = plus(low[j],scale_matrix(g[j],-0.1))
+    let merged = matmul(x,plus(low[0],matmul(low[1],low[2])))
+    assert low[0] == base and big_error(merged,expected)<0.001, "LoRA fit"
+    assert big_error(merged,output_of(low,ops))<0.00001, "LoRA merge"
+    print("LoRA merge error",big_error(merged,output_of(low,ops)))
+    let experts = [network(2,3,2,7),network(2,3,2,13),network(2,3,2,17),network(2,3,2,23)]
+    var counts = [0]*4
+    for i in 0..20:
+        let input = [cos(float(i)),sin(float(i))]
+        var gate = [input[0],input[1],-input[0],-input[1]]
+        var flags = [0]*4
+        var answer = 0.0
+        for j in 0..2:
+            let k = label_of(gate)
+            answer += forward(experts[k],input)[1][0]*0.5
+            counts[k] += 1
+            flags[k] += 1
+            gate[k] = -2.0
+        assert sum(flags)==2 and max(flags)==1 and answer<=1.0, "expert routing"
+    print("expert calls",counts)

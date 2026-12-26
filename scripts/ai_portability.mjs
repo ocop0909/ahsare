@@ -57,6 +57,26 @@ try {
     assert.ok(result.ok, result.error);
     assert.deepEqual(JSON.parse(result.stdout),classes);
     console.log('Offline WASM matches the native interpreter on 100 predictions');
+    // A standalone page. All inputs are fixed repository data. Block fetches
+    // and remove the embedded module from the DOM before dumping the result.
+    const html = join(dir,'offline.html');
+    const page = `<!doctype html><meta charset="utf-8">
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'">
+      <body>waiting<script>
+      ${loader.replace('export async function','async function')}
+      const binary = Uint8Array.from(atob("${bytes.toString('base64')}"), c=>c.charCodeAt(0));
+      const mod = new WebAssembly.Module(binary);
+      const runner = new Ahsare(new WebAssembly.Instance(mod,{}).exports,mod);
+      const output = runner.run(${JSON.stringify(source).replaceAll('<','\\u003c')});
+      const ok = output.ok && JSON.stringify(JSON.parse(output.stdout)) === '${JSON.stringify(classes)}';
+      document.body.textContent = ok ? "browser-ok" : "mismatch";
+      </script></body>`;
+    writeFileSync(html,page);
+    const dom = execFileSync('google-chrome', ['--headless','--disable-background-networking',
+      '--no-first-run','--disable-sync','--user-data-dir='+join(dir,'profile'),
+      '--dump-dom','file://'+html],{encoding:'utf8',timeout:60000,maxBuffer:64000000});
+    assert.ok(dom.includes('<body>browser-ok'), 'browser and native classes differ');
+    console.log('Offline Chrome matches 100 predictions');
   }
 } finally {
   rmSync(dir,{recursive:true,force:true});

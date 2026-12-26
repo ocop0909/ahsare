@@ -1,11 +1,13 @@
-import "transformer"
+import "model_io"
 
 fn main() uses FS:
     let args = sys.argv
     assert len(args) == 3, "train.txt seed"
     let train = read_docs(args[1])
+    assert len(train)>=2, "need multiple documents"
+    let meta = provenance(json_decode_exact(file_read(args[1]+".meta.json")),train)
     let vocab = alphabet(train)
     let seed = int(args[2])
     assert seed > 0 and seed <= 1000000, "seed"
     let params = train_lm(train,vocab,seed,24)
-    print(json_encode({"format":"ahsare.decoder.v1","vocab":vocab,"weights":params,"seed":seed,"epochs":24}))
+    print(json_encode({"format":"ahsare.decoder.v1","vocab":vocab,"weights":params,"seed":seed,"epochs":24,"training":meta}))

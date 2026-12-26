@@ -1,0 +1,42 @@
+import "transformer"
+
+# Non-cryptographic checksum over normalized training lines, including
+# their delimiters. Used for accidental mixups, never for authentication.
+fn corpus_id(docs: List) -> String:
+    var h = 17
+    for doc in docs:
+        for b in utf8_bytes(doc+"\n"):
+            h = (h*257+b)%2147483647
+    return str(h)
+
+fn provenance(meta, docs: List):
+    for key in ["source","version","permission","split","checksum"]:
+        let field = meta[key] else ""
+        assert type(field)=="String" and len(field.trim())>0, "E_PROVENANCE"
+    assert meta["checksum"]==corpus_id(docs), "E_DATA_MISMATCH"
+    return meta
+
+fn load_decoder(raw: String):
+    assert len(raw) <= 262144, "E_SIZE"
+    assert len(raw.trim())>0 and raw.trim()[len(raw.trim())-1]=="}", "E_TRUNCATED"
+    return decoder_record(json_decode_exact(raw))
+
+fn decoder_record(saved):
+    assert saved["format"] == "ahsare.decoder.v1", "E_VERSION"
+    let vocab = saved["vocab"]
+    assert len(vocab) >= 2 and len(vocab)<=128 and vocab[0]=="", "E_VOCAB"
+    var seen = []
+    for c in vocab:
+        assert type(c) == "String" and len(c) <= 1, "E_TOKEN"
+        assert not seen.contains(c), "E_DUPLICATE"
+        seen.push(c)
+    let shapes = decoder(len(vocab),8,123)
+    let params = saved["weights"]
+    assert len(params) == len(shapes), "E_DEPTH"
+    for i in 0..len(params):
+        assert dims(params[i]) == dims(shapes[i]), "E_SHAPE"
+        for row in params[i]:
+            for v in row:
+                assert type(v) == "Float" or type(v) == "Int", "E_NUMBER"
+                assert abs(v) <= 10000.0, "E_WEIGHT_RANGE"
+    return saved

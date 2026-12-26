@@ -1,0 +1,16 @@
+import "model_io"
+fn main():
+    let args = sys.argv
+    let broken = args[1]
+    if broken=="metadata":
+        print(provenance({},["abc"]))
+    elif broken=="number":
+        var params = decoder(2,8,7)
+        params[0][0][0]="1e9999"
+        print(decoder_record({"format":"ahsare.decoder.v1","vocab":["","a"],"weights":params}))
+    elif broken=="duplicate":
+        print(decoder_record({"format":"ahsare.decoder.v1","vocab":["","a","a"],"weights":[]}))
+    elif broken=="oversize":
+        print(load_decoder(" "*262145))
+    elif broken=="short":
+        print(load_decoder("["))

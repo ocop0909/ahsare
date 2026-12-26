@@ -1,0 +1,109 @@
+import "autodiff"
+
+# A view consists only of a buffer ID and an interval. Keep the underlying
+# row arrays in the pool, never in the descriptor.
+fn numeric_bytes(pool: List) -> Int:
+    var n = 0
+    for m in pool:
+        for row in m:
+            n += len(row)*8
+    return n
+
+fn borrow_rows(pool: List, handle: Int, lo: Int, hi: Int, write: Bool, live: List) -> List:
+    assert handle>=0 and handle<len(pool) and lo>=0 and hi<=len(pool[handle]) and lo<hi, "E_VIEW"
+    for other in live:
+        if handle==other[0] and (write or other[3]) and lo<other[2] and other[1]<hi:
+            return []
+    return [handle,lo,hi,write]
+
+fn view_dot(pool: List, view: List, v: List) -> List:
+    var values = []
+    for i in view[1]..view[2]:
+        values.push(sum(pool[view[0]][i]*v))
+    return values
+
+# Round to IEEE single precision, ties to even. This is a software reference
+# for a scalar F32 path, using the interpreter's wider numbers as storage.
+fn single(v: Float) -> Float:
+    if v == 0.0: return v
+    let size = abs(v)
+    let e = max(-126,int(floor(log2(size))))
+    let quantum = pow(2.0,float(e-23))
+    let units = size/quantum
+    var n = int(floor(units))
+    if units-n>0.5 or (units-n==0.5 and n%2==1): n += 1
+    let rounded = float(n)*quantum
+    assert rounded <= 3.4028234663852886e38, "E_F32_OVERFLOW"
+    return -rounded if v<0.0 else rounded
+
+fn single_mm(a: List, b: List) -> List:
+    var out = []
+    for row in a:
+        var values = []
+        for j in 0..len(b[0]):
+            var total = 0.0
+            for k in 0..len(row):
+                total = single(total+single(single(row[k])*single(b[k][j])))
+            values.push(total)
+        out.push(values)
+    return out
+
+fn device_mm(a: List, b: List, requested: String) -> List:
+    if requested=="cpu": return ["cpu",matmul(a,b)]
+    if requested=="reference": return ["reference",slow_mm(a,b)]
+    raise "E_DEVICE_UNAVAILABLE {requested}"
+
+# Directly accumulate the bias in each output cell. Only the final
+# activation matrix is retained. The backward pass uses that value.
+fn fused(x: List, w: List, bias: List) -> List:
+    let shape = product_shape(dims(x),dims(w))
+    assert dims(bias)==[1,shape[1]], "bias width"
+    var out = []
+    for row in x:
+        var values = []
+        for j in 0..shape[1]:
+            var z = bias[0][j]
+            for k in 0..len(row):
+                z += row[k]*w[k][j]
+            let t = exp(-2.0*abs(z))
+            let value = (1.0-t)/(1.0+t)
+            values.push(-value if z<0.0 else value)
+        out.push(values)
+    return out
+
+fn fused_grad(x: List, w: List, y: List, upstream: List) -> List:
+    let d = times(upstream,plus(fill_like(y,1.0),scale_matrix(times(y,y),-1.0)))
+    return [slow_mm(d,trans(w)),slow_mm(trans(x),d),[[sum(col) for col in trans(d)]]]
+
+# Row-wise ternary weight packing. Four signed coefficients per byte, plus
+# one scale per row. Encoding: zero=0, positive=1, negative=2.
+fn pack_row(row: List) -> List:
+    let threshold = 0.7*sum([abs(x) for x in row])/float(len(row))
+    var count = 0
+    var scale = 0.0
+    var bytes = []
+    var mask = 1
+    var byte = 0
+    for x in row:
+        if abs(x)>threshold:
+            count += 1
+            scale += abs(x)
+            byte += mask*(1 if x>0.0 else 2)
+        mask *= 4
+        if mask == 256:
+            bytes.push(byte)
+            byte = 0
+            mask = 1
+    if mask!=1: bytes.push(byte)
+    return [bytes,scale/float(max(count,1)),len(row)]
+
+fn unpack_row(packed: List) -> List:
+    var values = []
+    let codes = [0.0,packed[1],-packed[1]]
+    for byte in packed[0]:
+        var v = byte
+        for j in 0..4:
+            if len(values)<packed[2]:
+                values.push(codes[v%4])
+                v = v/4
+    return values

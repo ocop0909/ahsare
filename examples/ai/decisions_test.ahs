@@ -1,0 +1,45 @@
+import "decisions"
+
+fn main() uses FS:
+    let args = sys.argv
+    let net = network(2,4,2,37)
+    if len(args)==2:
+        let plans = json_decode_exact(file_read(args[1]))
+        var ready = 0
+        var ask = 0
+        var calls = 0
+        for plan in plans:
+            let result = route(plan,net,"v1")
+            assert result["payload"]==plan, "changed local response"
+            if result["status"]=="ready": ready += 1
+            if result["status"]=="ask": ask += 1
+            calls += result["calls"]
+        assert ready==120 and ask==30 and calls==0, "unexpected inference"
+        print("routed with network attached",ready,ask,calls)
+    let request = {"status":"classify","input":[0.7,-0.5]}
+    let audit = route(request,net,"v1")
+    assert audit["calls"]==1, "control"
+    let record = json_decode_exact(json_encode(audit))
+    assert route({"status":"classify","input":record["input"]},net,record["version"])==audit, "replay"
+    var candidate = pending_case(500,300,0,1000)
+    assert approved_samples([candidate])==[] and candidate["input"]==301, "unapproved"
+    candidate["status"]="approved"
+    assert approved_samples([candidate])==[[301,true]], "approved"
+    let pending = decide_threshold(500,300,[])
+    assert pending=={"ask":301}, "clarify"
+    let choice = decide_threshold(500,300,[301,false])
+    assert choice["choice"]==300, "answer"
+    assert decide_threshold(500,300,[choice["question"],choice["reply"]])==choice, "user replay"
+    let examples = [[0.0,0.0],[0.2,0.9],[1.0,1.0]]
+    var changed = net
+    changed[1][1][4] += 5.0
+    assert compatible(net,net,examples)["allowed"], "same version"
+    let result = compatible(net,changed,examples)
+    assert not result["allowed"] and result["input"]==examples[0], "version gate"
+    assert permitted("show","@id:CAP",2,["@id:CAP"]), "allow"
+    for i in 0..100:
+        let action = "write" if i%4==0 else "show"
+        let target = "@id:OTHER" if i%4==1 else "@id:CAP"
+        let value = "10" if i%4==2 else (1001 if i%4==3 else 10)
+        assert not permitted(action,target,value,["@id:CAP"]), "unauthorized"
+    print("review pending, version blocked, proposals refused 100")

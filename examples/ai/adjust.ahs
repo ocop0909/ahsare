@@ -1,0 +1,31 @@
+# Single exact nonnegative configuration edit. Returns a proposed value
+# only. Graph-specific validity still belongs to the consuming model.
+fn adjusted(value: Int, op: String) -> Int:
+    requires value >= 0 and value <= 1000000
+    if op=="keep": return value
+    if op=="double": return value*2
+    if op=="quadruple": return value*4
+    if op=="halve":
+        assert value%2==0, "E_FRACTION"
+        return value/2
+    if op=="increment": return value+1
+    let words = op.split(" ")
+    assert len(words)==3, "E_OPERATION"
+    let small = {"one":1,"two":2,"six":6}
+    let amount = small[words[1]] else int(words[1])
+    assert amount>=0 and amount<=1000000, "E_AMOUNT"
+    if words[0]=="add" and words[2]=="to": return value+amount
+    assert words[0]=="subtract" and words[2]=="from" and value>=amount, "E_OPERATION"
+    return value-amount
+
+fn main() uses FS:
+    let args = sys.argv
+    if len(args)==3:
+        print(adjusted(int(args[1]),args[2]))
+        return
+    assert len(args)==2, "input JSON or value and operation"
+    let tasks = json_decode_exact(file_read(args[1]))
+    var results = []
+    for row in tasks:
+        results.push(adjusted(row[0],row[1]))
+    print(json_encode(results))

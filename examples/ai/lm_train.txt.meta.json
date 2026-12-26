@@ -1,0 +1,7 @@
+{
+  "source": "Ahsare synthetic Turkish sentences, examples/ai/lm_train.txt",
+  "version": "1",
+  "permission": "Apache-2.0, original repository example",
+  "split": "8 training lines, 4 separate evaluation lines in lm_test.txt",
+  "checksum": "1744710861"
+}

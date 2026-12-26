@@ -1,29 +1,8 @@
-import "transformer"
-
-fn decoder_record(saved):
-    assert saved["format"] == "ahsare.decoder.v1", "E_VERSION"
-    let vocab = saved["vocab"]
-    assert len(vocab) >= 2 and len(vocab)<=128 and vocab[0]=="", "E_VOCAB"
-    var seen = []
-    for c in vocab:
-        assert type(c) == "String" and len(c) <= 1, "E_TOKEN"
-        assert not seen.contains(c), "E_DUPLICATE"
-        seen.push(c)
-    let shapes = decoder(len(vocab),8,123)
-    let params = saved["weights"]
-    assert len(params) == len(shapes), "E_DEPTH"
-    for i in 0..len(params):
-        assert dims(params[i]) == dims(shapes[i]), "E_SHAPE"
-        for row in params[i]:
-            for v in row:
-                assert type(v) == "Float" or type(v) == "Int", "E_NUMBER"
-                assert abs(v) <= 10000.0, "E_WEIGHT_RANGE"
-    return saved
+import "model_io"
 
 fn main() uses FS:
     let args = sys.argv
     assert len(args) == 4, "checkpoint prompt limit"
     let raw = file_read(args[1])
-    assert len(raw) <= 262144, "E_SIZE"
-    let model = decoder_record(json_decode_exact(raw))
+    let model = load_decoder(raw)
     print(complete_text(model["weights"],model["vocab"],args[2],int(args[3])))

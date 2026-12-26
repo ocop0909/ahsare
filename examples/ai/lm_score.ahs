@@ -1,0 +1,15 @@
+import "model_io"
+
+fn main() uses FS:
+    let args = sys.argv
+    assert len(args)==4, "checkpoint training test"
+    let model = load_decoder(file_read(args[1]))
+    let train = read_docs(args[2])
+    let test = read_docs(args[3])
+    let meta = provenance(model["training"],train)
+    let vocab = model["vocab"]
+    assert vocab==alphabet(train), "E_ALPHABET"
+    for a in train:
+        for b in test:
+            assert not similar(a,b), "overlapping documents"
+    print("checkpoint nats/byte",language_score(model["weights"],test,vocab),"unigram",unigram(train,test,vocab))

@@ -1,0 +1,40 @@
+import "words"
+import "codec"
+
+fn accuracy(pairs: List, test: List, seed: Int) -> Float:
+    let net = fit(network(7,6,3,seed),pairs,24,0.12)
+    var correct = 0
+    for sample in test:
+        if label_of(forward(net,sample[0])[1])==sample[1]: correct += 1
+    return float(correct)/float(len(test))
+
+fn stats(scores: List) -> List:
+    let n = float(len(scores))
+    let mean = sum(scores)/n
+    let dev = [x-mean for x in scores]
+    return [mean,sqrt(sum(dev*dev)/n)]
+
+fn main() uses FS:
+    let train = read_rows("turkish.txt")
+    let terms = lexicon(train)
+    let pairs = examples_for(terms,train)
+    let test = examples_for(terms,read_rows("test.txt"))
+    var true_scores = []
+    var random_scores = []
+    var frequencies = [0]*3
+    for item in pairs:
+        frequencies[item[1]] += 1
+    let majority = label_of(frequencies)
+    var hits = 0
+    for item in test:
+        if item[1]==majority: hits += 1
+    for seed in [123,456,789,831,991]:
+        let order = permute(len(pairs),seed)
+        var shuffled = []
+        for i in 0..len(pairs):
+            shuffled.push([pairs[i][0],pairs[order[i]][1]])
+        true_scores.push(accuracy(pairs,test,seed))
+        random_scores.push(accuracy(shuffled,test,seed))
+    print("five seeds",true_scores,random_scores)
+    print("mean and population SD",stats(true_scores),stats(random_scores),"majority",float(hits)/float(len(test)))
+    assert sum(true_scores)>sum(random_scores), "control"

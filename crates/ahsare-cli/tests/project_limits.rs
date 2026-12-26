@@ -15,6 +15,7 @@ fn shared_project_limits_on_github_linux() {
         "bench/edit/request_replay.py",
         "bench/edit/local_matrix.py",
         "bench/edit/local_edits.py",
+        "bench/edit/ai_config_trial.py",
         "bench/edit/local_replay.py",
     ] {
         let status = std::process::Command::new("python3")

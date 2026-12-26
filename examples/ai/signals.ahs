@@ -1,0 +1,73 @@
+import "network"
+
+# A binary patch in a 32 x 32 frame. The feature extractor receives pixels
+# alone and normalizes by the observed bounding box.
+fn picture(kind: Int, radius: Int, cx: Int, cy: Int) -> List:
+    var image = [[0]*32]*32
+    for i in 0..(2*radius+1):
+        for j in 0..(2*radius+1):
+            let x = j-radius
+            let y = i-radius
+            if kind==0 or (kind==1 and x*x+y*y<=radius*radius) or (kind==2 and abs(x)+abs(y)<=radius):
+                image[cy+y][cx+x] = 1
+    return image
+
+fn geometry(image: List) -> List:
+    var area = 0
+    var x0 = len(image[0])
+    var x1 = -1
+    var y0 = len(image)
+    var y1 = -1
+    for y in 0..len(image):
+        for x in 0..len(image[y]):
+            if image[y][x]==1:
+                area += 1
+                x0 = min(x0,x)
+                x1 = max(x1,x)
+                y0 = min(y0,y)
+                y1 = max(y1,y)
+    assert area>0, "empty image"
+    let fill = float(area)/float((y1-y0+1)*(x1-x0+1))
+    return [(fill-0.7)*6.0,float(image[y0][x0])]
+
+fn waveform(kind: Int, cycles: Int, noise: Float, seed: Int) -> List:
+    var samples = []
+    var state = seed
+    for i in 0..128:
+        let phase = float((i*cycles)%128)/128.0
+        var v = sin(6.283185307179586*phase)
+        if kind == 1: v = 1.0 if phase<0.5 else -1.0
+        if kind == 2: v = 2.0*phase-1.0
+        state = (state*48271)%2147483647
+        samples.push(v+noise*(float(state)/1073741823.5-1.0))
+    return samples
+
+fn audio_features(x: List) -> List:
+    let power = sum(x*x)/float(len(x))
+    let mean_abs = sum([abs(v) for v in x])/float(len(x))
+    return [(power-0.55)*5.0,(mean_abs-0.65)*5.0]
+
+# Online exponential baseline, updated only after each decision.
+fn detect(stream: List, limit: Float) -> List:
+    var events = []
+    var avg = stream[0]
+    for i in 1..len(stream):
+        if abs(stream[i]-avg)>limit:
+            events.push(i)
+        else:
+            avg = 0.9*avg+0.1*stream[i]
+    return events
+
+fn figure_net() -> List:
+    var samples = []
+    for r in [3,5,7]:
+        for k in 0..3:
+            samples.push([geometry(picture(k,r,15,15)),k])
+    return fit(network(2,5,3,179),samples,48,0.12)
+
+fn sound_net() -> List:
+    var samples = []
+    for i in [2,4,6,8]:
+        for k in 0..3:
+            samples.push([audio_features(waveform(k,i,0.01,190+i)),k])
+    return fit(network(2,5,3,112),samples,48,0.12)

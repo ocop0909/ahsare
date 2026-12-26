@@ -1,0 +1,52 @@
+import "network"
+
+# Read-only decision support. Only an explicit classification request can
+# invoke the network. A preview or an unanswered question always terminates.
+fn route(plan, net: List, version: String):
+    let status = plan["status"]
+    if status == "ready" or status == "ask":
+        return {"source":"local","status":status,"calls":0,"payload":plan}
+    if status == "classify":
+        let feature = plan["input"]
+        let value = label_of(forward(net,feature)[1])
+        return {"source":"model","version":version,"input":feature,"label":value,"calls":1}
+    raise "E_ACTION"
+
+# Compare candidate integer rules x <= cutoff on a bounded domain.
+fn witness(a: Int, b: Int, lo: Int, hi: Int) -> List:
+    assert lo<=hi, "E_DOMAIN"
+    if a==b or max(a,b)<lo or min(a,b)>=hi: return []
+    let x = max(lo,min(a,b)+1)
+    return [x,x<=a,x<=b]
+
+fn pending_case(old: Int, proposed: Int, lo: Int, hi: Int):
+    let diff = witness(old,proposed,lo,hi)
+    assert len(diff)>0, "E_EQUIVALENT"
+    return {"status":"pending","input":diff[0],"expected":diff[1],"received":diff[2]}
+
+fn approved_samples(candidates: List) -> List:
+    var samples = []
+    for item in candidates:
+        if item["status"]=="approved": samples.push([item["input"],item["expected"]])
+    return samples
+
+fn decide_threshold(a: Int, b: Int, reply: List):
+    let diff = witness(a,b,0,1000000)
+    assert len(diff)>0, "E_EQUIVALENT"
+    if len(reply)==0: return {"ask":diff[0]}
+    assert len(reply)==2 and reply[0]==diff[0] and type(reply[1])=="Bool", "E_REPLY"
+    return {"source":"user","question":diff[0],"reply":reply[1],"choice":a if reply[1]==diff[1] else b}
+
+fn compatible(old: List, new: List, protected: List):
+    for x in protected:
+        let a = label_of(forward(old,x)[1])
+        let b = label_of(forward(new,x)[1])
+        if a!=b: return {"allowed":false,"input":x,"previous":a,"next":b}
+    return {"allowed":true}
+
+# A proposal is data. The caller supplies the permitted targets separately.
+fn permitted(action: String, target: String, value, readable: List) -> Bool:
+    if action!="show" and action!="count": return false
+    if not readable.contains(target): return false
+    if type(value)!="Int": return false
+    return value>=0 and value<=1000

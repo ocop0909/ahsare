@@ -1,0 +1,47 @@
+import "execution"
+import "optim"
+
+fn main():
+    let x = uniform_matrix(12,5,21,1.0)
+    let w = uniform_matrix(5,3,33,1.0)
+    let bias = uniform_matrix(1,3,41,1.0)
+    if len(sys.argv)>1:
+        if sys.argv[1]=="gpu":
+            print(device_mm(x,w,"gpu"))
+        else:
+            print(single(1.0e39))
+        return
+    let pool = [x]
+    let before = numeric_bytes(pool)
+    let view = borrow_rows(pool,0,0,6,false,[])
+    assert numeric_bytes(pool)==before and len(view)==4, "view copied"
+    let v = trans(w)[0]
+    assert view_dot(pool,view,v)==trans(matmul(x,w))[0][0:6], "view mismatch"
+    assert borrow_rows(pool,0,5,8,true,[view])==[], "overlap"
+    assert len(borrow_rows(pool,0,6,9,true,[view]))==4, "disjoint"
+    let cpu = device_mm(x,w,"cpu")
+    let bare = device_mm(x,w,"reference")
+    assert big_error(cpu[1],bare[1])<0.000001, "backend"
+    let y32 = single_mm(x,w)
+    let z32 = single_mm(y32,trans(w))
+    let z64 = matmul(cpu[1],trans(w))
+    let delta = big_error(z32,z64)
+    assert delta<0.000001, "single precision"
+    print("backend",cpu[0],"f32 emulation max delta",delta)
+    let ops = [["mm",0,1],["bias",3,2],["tanh",4]]
+    let saved = tape([x,w,bias],ops)
+    let moments = zero_state([w,bias])
+    let actual = [numeric_bytes([w,bias]),numeric_bytes(saved[3:6]),numeric_bytes(moments[1]+moments[2])]
+    let predicted = [8*(5+1)*3,8*12*3*3,2*8*(5+1)*3]
+    assert actual==predicted, "payload estimate"
+    let y = fused(x,w,bias)
+    let g = uniform_matrix(12,3,78,1.0)
+    let gradients = fused_grad(x,w,y,g)
+    let ref = reverse_tape(saved,ops,g)
+    var worst = 0.0
+    for i in 0..3:
+        worst=max(worst,big_error(gradients[i],ref[i]))
+    assert worst<0.000001 and big_error(saved[5],y)<0.000001, "fusion"
+    print("weights, activations, moments bytes",actual,"fused activation bytes",numeric_bytes([y]))
+    print("fused forward/backward error",big_error(saved[5],y),worst)
+    assert unpack_row(pack_row([0.0,1.0,-1.0,0.0,1.0]))==[0.0,1.0,-1.0,0.0,1.0], "packing"
