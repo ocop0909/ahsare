@@ -71,6 +71,7 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     ("csv", &[1]),
     ("matmul", &[2]),
     ("type", &[1]),
+    (crate::par::PAR_INTS, &[2]),
     ("file_read", &[1]),
     ("file_write", &[2]),
     (stdlib::UNPACK_FN, &[2]),
@@ -3188,6 +3189,18 @@ impl<'p> Emitter<'p> {
                 Rep::Int,
                 &format!("({a} >= {b} ? {a} : {b})", a = args[0].c, b = args[1].c),
             )),
+            // Whether both counts of a `while` are whole numbers (docs/DESIGN_V179.md).
+            (crate::par::PAR_INTS, [_, _]) => {
+                let tests: Vec<String> = args
+                    .iter()
+                    .map(|a| match a.rep {
+                        Rep::Int => "1".to_string(),
+                        Rep::Dyn => format!("({}.tag == AT_INT)", a.av()),
+                        _ => "0".to_string(),
+                    })
+                    .collect();
+                Some(self.scalar(Rep::Bool, &format!("({})", tests.join(" && "))))
+            }
             ("even", [Rep::Int]) => {
                 Some(self.scalar(Rep::Bool, &format!("({} % 2 == 0)", args[0].c)))
             }
