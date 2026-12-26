@@ -727,6 +727,7 @@ mod on {
             FK_TRUTH => ahs_fast::<FK_TRUTH>,
             FK_PUSHAT => ahs_fast::<FK_PUSHAT>,
             FK_FIELD => ahs_fast::<FK_FIELD>,
+            FK_BIN => ahs_fast::<FK_BIN>,
             _ => ahs_fast::<FK_SETG>,
         }) as usize
     }
