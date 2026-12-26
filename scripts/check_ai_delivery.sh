@@ -9,11 +9,11 @@ esac
 trace=$(command -v strace)
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-cd "$(dirname "$0")/../examples/ai"
-cp network.ahs tensor.ahs attention.ahs autodiff.ahs codec.ahs optim.ahs \
-   transformer.ahs model_io.ahs lm_{train,eval,generate,score}.ahs lm_{train,test}.txt \
-   lm_train.txt.meta.json "$dir"
-cd "$dir"
+cd "$(dirname "$0")/.."
+mkdir -p "$dir/lib" "$dir/examples/ai"
+cp -R lib/ai "$dir/lib/"
+cp examples/ai/{ahsare.toml,lm_{train,eval,generate,score}.ahs,lm_{train,test}.txt,lm_train.txt.meta.json} "$dir/examples/ai"
+cd "$dir/examples/ai"
 run() {
     env -i AHSARE_PYTHON=0 PATH=/nonexistent "$trace" -f -qq -e signal=none \
         -e trace=%network,execve -o "$1.trace" "$cli" run --interp --no-return-value "$@"

@@ -1,5 +1,5 @@
 import "execution"
-import "optim"
+import "@ai/optim"
 
 fn main():
     let predicted = dense_capacity(12,5,3,8)

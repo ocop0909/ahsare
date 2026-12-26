@@ -1,4 +1,4 @@
-import "autodiff"
+import "@ai/autodiff"
 
 # A view consists only of a buffer ID and an interval. Keep the underlying
 # row arrays in the pool, never in the descriptor.

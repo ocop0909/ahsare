@@ -1,5 +1,5 @@
 import "words"
-import "codec"
+import "@ai/codec"
 
 fn accuracy(pairs: List, test: List, seed: Int) -> Float:
     let net = fit(network(7,6,3,seed),pairs,24,0.12)

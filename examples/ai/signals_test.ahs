@@ -1,5 +1,5 @@
 import "signals"
-import "autodiff"
+import "@ai/autodiff"
 
 # Use independently computed shape and horizontal position coordinates.
 fn retrieve(net: List, image: List, captions: List) -> Int:

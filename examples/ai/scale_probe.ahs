@@ -1,0 +1,30 @@
+import "@ai"
+
+# The same program is run on the reference and the selected GPU. Check
+# non-tile-aligned rectangular products before measuring a real update.
+fn main():
+    let args = sys.argv
+    assert len(args)==2, "expected width"
+    let width = int(args[1])
+    assert width>=4 and width<=384 and width%4==0, "head width"
+    let x = uniform_matrix(13,17,26,1.0)
+    let w = uniform_matrix(17,11,71,1.0)
+    let error = big_error(matmul(x,w),slow_mm(x,w))
+    assert error < 0.00001, "tile mismatch"
+    let net = decoder(21,width,789)
+    var count = 0
+    for m in net:
+        count += len(m)*len(m[0])
+    assert count==16*width*width+42*width, "capacity"
+    let ids = [0,1,2,3,4]
+    let targets = [1,2,3,4,0]
+    let pair = language_grad(net,ids,targets,5)
+    let norm = grad_norm(pair[1])
+    let result = adamw(net,clipped(pair[1],1.0),zero_state(net),0.0001,0.01)
+    let after = cross_entropy(logits_for(result[0],ids),targets,5)
+    assert after[0]<pair[0] and norm>0.0, "update failed"
+    var probes = []
+    for grad in pair[1]:
+        probes.push(grad[0][0])
+        probes.push(grad[len(grad)-1][len(grad[0])-1])
+    print(json_encode({"parameters":count,"width":width,"before":pair[0],"after":after[0],"norm":norm,"grad":probes,"tile_error":error}))

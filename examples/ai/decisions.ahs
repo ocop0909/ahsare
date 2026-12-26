@@ -1,4 +1,4 @@
-import "network"
+import "@ai/network"
 
 # Read-only decision support. Only an explicit classification request can
 # invoke the network. A preview or an unanswered question always terminates.

@@ -1,4 +1,4 @@
-import "transformer"
+import "@ai"
 
 fn decoder_check():
     let params = decoder(5,4,91)

@@ -1,4 +1,4 @@
-import "autodiff"
+import "@ai/autodiff"
 
 fn xor_check():
     let net = network(2,4,2,73)

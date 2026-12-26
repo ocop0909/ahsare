@@ -18,6 +18,12 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p ahsare-cli
+      - name: Compare forward, reverse and AdamW step with Ahsare
+        shell: bash
+        run: |
+          cli=target/release/ahsare
+          if [[ -f "$cli.exe" ]]; then cli="$cli.exe"; fi
+          node scripts/check_dense.mjs "$cli"
       - name: Check CPU and WebGPU results and hardware requirements
         shell: bash
         run: bash scripts/check_gpu_device.sh target/release/ahsare

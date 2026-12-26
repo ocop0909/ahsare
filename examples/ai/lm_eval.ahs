@@ -1,4 +1,4 @@
-import "transformer"
+import "@ai"
 
 fn main() uses FS:
     let args = sys.argv

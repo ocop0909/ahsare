@@ -1,4 +1,4 @@
-import "network"
+import "@ai/network"
 
 # Three-word observations. The first and second positions have separate
 # vocabularies, learned from the training portion only.

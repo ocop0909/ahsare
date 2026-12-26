@@ -1,4 +1,4 @@
-import "network"
+import "@ai/network"
 
 # Check every weight and bias of a 2 -> 4 -> 2 network against a central difference.
 fn gradient_error(net: List, x: List, target: Int) -> Float:

@@ -1,4 +1,4 @@
-import "network"
+import "@ai/network"
 
 # A binary patch in a 32 x 32 frame. The feature extractor receives pixels
 # alone and normalizes by the observed bounding box.

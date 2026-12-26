@@ -1,4 +1,4 @@
-import "model_io"
+import "@ai/model_io"
 
 fn main() uses FS:
     let args = sys.argv

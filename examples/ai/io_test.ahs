@@ -1,4 +1,4 @@
-import "model_io"
+import "@ai/model_io"
 fn main():
     let args = sys.argv
     let broken = args[1]

@@ -31,8 +31,8 @@ const run = (...args) => execFileSync(cli, ['run', '--interp', '--no-return-valu
 });
 try {
   const record = JSON.parse(run('train.ahs','turkish.txt'));
-  const source = read(join(samples,'network.ahs')) + '\n' +
-    read(join(samples,'words.ahs')).split('fn load_model(')[0].replace('import "network"', '') +
+  const source = read('lib/ai/network.ahs') + '\n' +
+    read(join(samples,'words.ahs')).split('fn load_model(')[0].replace('import "@ai/network"', '') +
     '\nfn main():\n    let weights = '+JSON.stringify(record.weights)+'\n' +
     '    let terms = '+JSON.stringify(record.terms)+'\n' +
     '    var classes = []\n    for i in 0..100:\n' +

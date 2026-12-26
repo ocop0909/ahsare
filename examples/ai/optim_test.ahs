@@ -1,5 +1,5 @@
-import "optim"
-import "codec"
+import "@ai/optim"
+import "@ai/codec"
 
 # Checkpointable one-feature regression. Save the epoch permutation, its
 # cursor and seed, as well as both moments and the optimizer step.

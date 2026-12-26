@@ -1,4 +1,4 @@
-import "model_io"
+import "@ai/model_io"
 import "execution"
 
 fn compressed(params: List) -> List:
