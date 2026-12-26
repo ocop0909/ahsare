@@ -30,7 +30,10 @@ const PROGRAMS: &[&str] = &[
 #[test]
 fn counted_whiles_are_built_as_loops_worked_out_ahead() {
     let c = dynamic_c(&python(&format!("{WORK}{}", PROGRAMS[0])));
-    assert_eq!(c.matches("ahs_par_window((size_t)").count(), 3, "three loops");
+    // Each in two forms: from 0 over the places of its list, from another count over the
+    // range (docs/DESIGN_V197.md).
+    let forms = c.matches("ahs_par_window((size_t)").count() + c.matches("ahs_par_upto((size_t)").count();
+    assert_eq!(forms, 6, "three loops");
 }
 
 #[test]
