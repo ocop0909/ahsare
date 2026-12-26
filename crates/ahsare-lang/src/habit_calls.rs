@@ -1555,7 +1555,6 @@ impl Rewriter<'_> {
             Some(call(name, all, line))
         };
         let unit = Expr::UnitLit(line);
-        let space = Expr::StrLit(" ".into(), line);
         match (method, args) {
             ("read", []) if self.bytes => helper("__py_b_fread", &[]),
             ("readline", []) if self.bytes => helper("__py_b_freadline", &[]),
@@ -1739,7 +1738,7 @@ impl Rewriter<'_> {
                 helper(&format!("__py_{method}"), &[])
             }
             ("zfill", [n]) => helper("__py_zfill", &[n]),
-            ("rjust" | "ljust" | "center", [n]) => helper(&format!("__py_{method}"), &[n, &space]),
+            ("rjust" | "ljust" | "center", [n]) => helper(&format!("__py_{method}"), &[n, &unit]),
             ("rjust" | "ljust" | "center", [n, c]) => helper(&format!("__py_{method}"), &[n, c]),
             ("lstrip" | "rstrip", []) => helper(&format!("__py_{method}"), &[&unit]),
             ("lstrip" | "rstrip" | "strip", [chars]) => helper(&format!("__py_{method}"), &[chars]),

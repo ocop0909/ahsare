@@ -212,40 +212,6 @@ fn __py_isupper(s):
 fn __py_islower(s):
     return s.lower() == s and s.upper() != s
 
-fn __py_rjust(s, n, c):
-    k = n - len(s)
-    if k <= 0:
-        return s
-    return c.repeat(k) + s
-
-fn __py_ljust(s, n, c):
-    k = n - len(s)
-    if k <= 0:
-        return s
-    return s + c.repeat(k)
-
-fn __py_center(s, n, c):
-    k = n - len(s)
-    if k <= 0:
-        return s
-    left = k / 2
-    if k % 2 == 1 and n % 2 == 1:
-        left += 1
-    return c.repeat(left) + s + c.repeat(k - left)
-
-fn __py_zfill(s, n):
-    k = n - len(s)
-    if k <= 0:
-        return s
-    if s.starts_with("-") or s.starts_with("+"):
-        return s.slice(0, 1) + "0".repeat(k) + s.slice(1, len(s))
-    return "0".repeat(k) + s
-
-fn __py_capitalize(s):
-    if len(s) == 0:
-        return s
-    return s.slice(0, 1).upper() + s.slice(1, len(s)).lower()
-
 fn __py_divmod(a, b):
     q = __py_floordiv(a, b)
     return [q, __py_mod(a, b)]
@@ -346,47 +312,6 @@ fn __py_next_or(it, d):
     if len(it) == 0:
         return d
     return it.pop(0)
-
-fn __py_title(s):
-    out = []
-    inside = false
-    cs = s.chars
-    k = 0
-    for c in cs:
-        if c.lower() == c.upper():
-            out.push(c)
-            inside = false
-        else:
-            if inside:
-                out.push(__py_lower_at(cs, k))
-            else:
-                out.push(c.upper())
-            inside = true
-        k += 1
-    return "".join(out)
-
-fn __py_swapcase(s):
-    cs = s.chars
-    out = []
-    k = 0
-    for c in cs:
-        if c == c.upper():
-            out.push(__py_lower_at(cs, k))
-        else:
-            out.push(c.upper())
-        k += 1
-    return "".join(out)
-
-fn __py_lower_at(cs, k):
-    c = cs[k]
-    if c != "Σ":
-        return c.lower()
-    # The final sigma: after a cased letter, with none after it.
-    before = k > 0 and cs[k - 1].lower() != cs[k - 1].upper()
-    after = k + 1 < len(cs) and cs[k + 1].lower() != cs[k + 1].upper()
-    if before and not after:
-        return "ς"
-    return "σ"
 
 fn __py_partition(s, sep):
     if sep == "":
