@@ -141,26 +141,6 @@ fn __py_isdisjoint(a, b):
             return false
     return true
 
-fn __py_divmod(a, b):
-    q = __py_floordiv(a, b)
-    return __py_tuple([q, __py_mod(a, b)])
-
-fn __py_partition(s, sep):
-    if sep == "":
-        raise "ValueError: empty separator"
-    i = s.find(sep)
-    if i < 0:
-        return __py_tuple([s, "", ""])
-    return __py_tuple([s.slice(0, i), sep, s.slice(i + len(sep), len(s))])
-
-fn __py_rpartition(s, sep):
-    if sep == "":
-        raise "ValueError: empty separator"
-    i = __py_rfind(s, sep)
-    if i < 0:
-        return __py_tuple(["", "", s])
-    return __py_tuple([s.slice(0, i), sep, s.slice(i + len(sep), len(s))])
-
 fn __py_typename(x):
     return __py_what(x)
 
@@ -259,37 +239,6 @@ fn __py_raised_many(kind, all):
     __py_lib("keep", [text, {"args": all}])
     return text
 
-fn __py_split(s, sep, n):
-    if sep == "":
-        raise "ValueError: empty separator"
-    if n < 0:
-        if sep == ():
-            return s.split()
-        return s.split(sep)
-    out = []
-    rest = s
-    if sep == ():
-        rest = __py_lstrip(rest, ())
-        while len(out) < n and rest != "":
-            i = 0
-            while i < len(rest) and not " \t\n\r".contains(rest[i]):
-                i += 1
-            if i == len(rest):
-                break
-            out.push(rest.slice(0, i))
-            rest = __py_lstrip(rest.slice(i, len(rest)), ())
-        if rest != "":
-            out.push(__py_rstrip(rest, ()) if len(out) < n else rest)
-        return out
-    while len(out) < n:
-        i = rest.find(sep)
-        if i < 0:
-            break
-        out.push(rest.slice(0, i))
-        rest = rest.slice(i + len(sep), len(rest))
-    out.push(rest)
-    return out
-
 fn __py_splitlines_kept(s):
     out = []
     line = ""
@@ -373,22 +322,6 @@ fn __py_del_step(xs, a, b, s):
         gone[i] = true
     __py_fill(xs, [xs[i] for i in 0..n if not (i in gone)])
 
-fn __py_replace_n(s, a, b, n):
-    if a == "":
-        out = ""
-        k = 0
-        for c in s.chars:
-            if n < 0 or k < n:
-                out += b
-                k += 1
-            out += c
-        if n < 0 or k < n:
-            out += b
-        return out
-    if n < 0:
-        return s.replace(a, b)
-    return b.join(__py_split(s, a, n))
-
 fn __py_maketrans(a, b):
     m = {}
     i = 0
@@ -440,47 +373,6 @@ fn __py_raised(kind, message):
     if __py_what(message) == "tuple":
         return __py_raised_many(kind, message)
     return kind + ": " + __py_str(message)
-
-fn __py_count_from(s, part, start, end):
-    n = len(s)
-    a = start
-    if a < 0:
-        a = a + n
-        if a < 0:
-            a = 0
-    b = n
-    if type(end) != "Unit":
-        b = end
-        if b < 0:
-            b = b + n
-            if b < 0:
-                b = 0
-        if b > n:
-            b = n
-    if a > n or a > b:
-        return 0
-    return s.slice(a, b).count(part)
-
-fn __py_find_from(s, part, start, end):
-    n = len(s)
-    a = start
-    if a < 0:
-        a = a + n
-        if a < 0:
-            a = 0
-    b = n
-    if type(end) != "Unit":
-        b = end
-        if b < 0:
-            b = b + n
-        if b > n:
-            b = n
-    if a > b:
-        return -1
-    i = s.slice(a, b).find(part)
-    if i < 0:
-        return -1
-    return i + a
 
 fn __py_open_x(path, mode) uses FS:
     if not (mode in ["x", "xt", "xb", "bx"]):

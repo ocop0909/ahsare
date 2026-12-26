@@ -129,6 +129,24 @@ pub(crate) const KEY3_FN: &str = "__py_key3";
 pub(crate) const STRIP_FN: &str = "__py_strip";
 pub(crate) const LSTRIP_FN: &str = "__py_lstrip";
 pub(crate) const RSTRIP_FN: &str = "__py_rstrip";
+/// `bisect_left(xs, v)`, `bisect_right(xs, v)` of a sorted list, by Python's `<`
+/// (docs/DESIGN_V185.md).
+pub(crate) const BISECTL_FN: &str = "__py_bisect_left";
+pub(crate) const BISECTR_FN: &str = "__py_bisect_right";
+/// `divmod(a, b)`: a tuple under Python's rules, a list otherwise.
+pub(crate) const DIVMOD_FN: &str = "__py_divmod";
+/// `s.partition(sep)`, `s.rpartition(sep)`: a tuple under Python's rules, a list otherwise.
+pub(crate) const PARTITION_FN: &str = "__py_partition";
+pub(crate) const RPARTITION_FN: &str = "__py_rpartition";
+/// `s.replace(a, b, n)`.
+pub(crate) const REPLACEN_FN: &str = "__py_replace_n";
+/// `s.split(sep, n)`, `s.rsplit(sep, n)`: `sep` a text or `()` for whitespace.
+pub(crate) const SPLITN_FN: &str = "__py_split";
+pub(crate) const RSPLITN_FN: &str = "__py_rsplit";
+/// `s.find(part, start, end)`, `s.count(part, start, end)`: `end` `()` when left out.
+pub(crate) const FINDFROM_FN: &str = "__py_find_from";
+pub(crate) const COUNTFROM_FN: &str = "__py_count_from";
+
 /// `s.title()`, `s.swapcase()`, `s.capitalize()` of a text or of bytes (docs/DESIGN_V181.md).
 pub(crate) const TITLE_FN: &str = "__py_title";
 pub(crate) const SWAPCASE_FN: &str = "__py_swapcase";
@@ -242,6 +260,9 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         DDICT_FN | DDNEW_FN | APPEND_FN | FILL_FN | IS_FN | BOR_FN | BAND_FN | BXOR_FN
         | IXOR_FN | IAND_FN | SHL_FN | SHR_FN | MARK_FN | WHY_FN | MOD_FN | FDIV_FN | KEY2_FN => 2,
         STRIP_FN | LSTRIP_FN | RSTRIP_FN => 2,
+        BISECTL_FN | BISECTR_FN | DIVMOD_FN | PARTITION_FN | RPARTITION_FN => 2,
+        SPLITN_FN | RSPLITN_FN => 3,
+        REPLACEN_FN | FINDFROM_FN | COUNTFROM_FN => 4,
         TITLE_FN | SWAPCASE_FN | CAPITALIZE_FN | ISTITLE_FN => 1,
         ZFILL_FN => 2,
         CENTER_FN | LJUST_FN | RJUST_FN => 3,
@@ -532,10 +553,12 @@ fn pad(name: &str, args: &[Value]) -> Result<Value, LangError> {
                     Some(Value::Int(n)) => n as u8,
                     _ => b' ',
                 },
-                Some(other) => return Err(err(format!(
+                Some(other) => {
+                    return Err(err(format!(
                     "TypeError: {method}() argument 2 must be a byte string of length 1, not {}",
                     kind_name(other)
-                ))),
+                )))
+                }
             };
             let items: Vec<i64> = l
                 .iter()
@@ -607,6 +630,353 @@ fn pad(name: &str, args: &[Value]) -> Result<Value, LangError> {
     out.push_str(&t[usize::from(signed)..]);
     out.extend(std::iter::repeat_n(fill, right));
     Ok(Value::Str(crate::Text::from(out)))
+}
+
+/// A list of values, or a tuple of them under Python's rules.
+fn tuple_or_list(items: Vec<Value>) -> Value {
+    Value::List(crate::value::List::new(items).into_tuple(crate::dict::python_rules_running()))
+}
+
+/// A whole number argument `what` of `method`, as Python reads it: a `Bool` is 0 or 1.
+fn whole_arg(v: &Value) -> Result<i64, LangError> {
+    match v {
+        Value::Int(n) => Ok(*n),
+        Value::Bool(b) => Ok(i64::from(*b)),
+        other => Err(err(format!(
+            "TypeError: '{}' object cannot be interpreted as an integer",
+            kind_name(other)
+        ))),
+    }
+}
+
+/// The text a text method is called on.
+fn text_of<'a>(v: &'a Value, method: &str) -> Result<&'a str, LangError> {
+    match v {
+        Value::Str(t) => Ok(t.as_str()),
+        other => Err(err(format!(
+            "AttributeError: '{}' object has no attribute '{method}'",
+            kind_name(other)
+        ))),
+    }
+}
+
+/// [`BISECTL_FN`], [`BISECTR_FN`]: where `v` goes in the sorted list `xs`, before (`right`
+/// false) or after the items equal to it.
+fn bisect(right: bool, xs: &Value, v: &Value) -> Result<Value, LangError> {
+    let Value::List(l) = xs else {
+        return Err(err(format!(
+            "TypeError: object of type '{}' has no len()",
+            kind_name(xs)
+        )));
+    };
+    match (l.items(), v) {
+        (crate::list::Items::Int(ns), Value::Int(x)) => {
+            return Ok(Value::Int(if right {
+                ns.partition_point(|n| n <= x)
+            } else {
+                ns.partition_point(|n| n < x)
+            } as i64));
+        }
+        (crate::list::Items::Float(fs), Value::Float(x)) if !x.is_nan() => {
+            return Ok(Value::Int(if right {
+                fs.partition_point(|f| x.partial_cmp(f) != Some(std::cmp::Ordering::Less))
+            } else {
+                fs.partition_point(|f| f < x)
+            } as i64));
+        }
+        _ => {}
+    }
+    let less = |a: Value, b: Value| -> Result<bool, LangError> {
+        Ok(matches!(
+            crate::value::eval_cmp("<", a, b)?,
+            Value::Bool(true)
+        ))
+    };
+    let (mut lo, mut hi) = (0usize, l.len());
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let item = l.get(mid).unwrap_or(Value::Unit);
+        let before = if right {
+            !less(v.clone(), item)?
+        } else {
+            less(item, v.clone())?
+        };
+        if before {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok(Value::Int(lo as i64))
+}
+
+/// [`DIVMOD_FN`]: Python's `(a // b, a % b)`.
+fn divmod(a: &Value, b: &Value) -> Result<Value, LangError> {
+    let number = |v: &Value| {
+        matches!(
+            v,
+            Value::Int(_) | Value::Big(_) | Value::Float(_) | Value::Bool(_)
+        )
+    };
+    if !number(a) || !number(b) {
+        return Err(err(format!(
+            "TypeError: unsupported operand type(s) for divmod(): '{}' and '{}'",
+            kind_name(a),
+            kind_name(b)
+        )));
+    }
+    let whole = |v: &Value| match v {
+        Value::Int(n) => Some(*n),
+        Value::Bool(b) => Some(i64::from(*b)),
+        _ => None,
+    };
+    if let (Some(x), Some(y)) = (whole(a), whole(b)) {
+        if y == 0 {
+            return Err(err(
+                "ZeroDivisionError: integer division or modulo by zero".to_string()
+            ));
+        }
+        if let (Some(q), Some(r)) = (x.checked_div(y), x.checked_rem(y)) {
+            let (q, r) = if r != 0 && (r < 0) != (y < 0) {
+                (q - 1, r + y)
+            } else {
+                (q, r)
+            };
+            return Ok(tuple_or_list(vec![Value::Int(q), Value::Int(r)]));
+        }
+    }
+    let zero = |v: &Value| match v {
+        Value::Float(f) => *f == 0.0,
+        Value::Int(0) | Value::Bool(false) => true,
+        _ => false,
+    };
+    let float = matches!(a, Value::Float(_)) || matches!(b, Value::Float(_));
+    if zero(b) {
+        return Err(err(if float {
+            "ZeroDivisionError: float divmod()".to_string()
+        } else {
+            "ZeroDivisionError: integer division or modulo by zero".to_string()
+        }));
+    }
+    // A whole number past 64 bits beside a Float is a Float, as Python makes it.
+    let as_float = |v: &Value| match v {
+        Value::Big(n) if float => crate::value::big_to_float(n).map(Value::Float),
+        other => Ok(other.clone()),
+    };
+    let (a, b) = (&as_float(a)?, &as_float(b)?);
+    let q = match (a, b) {
+        (Value::Float(_), _) | (_, Value::Float(_)) => python_fdiv(a, b)?,
+        _ => {
+            let m = python_mod(a, b)?;
+            crate::value::eval_arith("/", crate::value::eval_arith("-", a.clone(), m)?, b.clone())?
+        }
+    };
+    Ok(tuple_or_list(vec![q, python_mod(a, b)?]))
+}
+
+/// The separator a text method takes: a text that is not empty.
+fn separator(sep: &Value) -> Result<&str, LangError> {
+    match sep {
+        Value::Str(t) if t.as_str().is_empty() => {
+            Err(err("ValueError: empty separator".to_string()))
+        }
+        Value::Str(t) => Ok(t.as_str()),
+        other => Err(err(format!(
+            "TypeError: must be str or None, not {}",
+            kind_name(other)
+        ))),
+    }
+}
+
+/// [`PARTITION_FN`], [`RPARTITION_FN`]: the text before the first (last, `last`) `sep`, `sep`,
+/// and the text after it.
+fn partition(last: bool, s: &Value, sep: &Value) -> Result<Value, LangError> {
+    let t = text_of(s, if last { "rpartition" } else { "partition" })?;
+    let sep_text = match sep {
+        Value::Str(_) => separator(sep)?,
+        other => {
+            return Err(err(format!(
+                "TypeError: must be str, not {}",
+                kind_name(other)
+            )))
+        }
+    };
+    let text = |x: &str| Value::Str(crate::Text::from(x));
+    let at = if last {
+        t.rfind(sep_text)
+    } else {
+        t.find(sep_text)
+    };
+    Ok(tuple_or_list(match at {
+        Some(i) => vec![text(&t[..i]), sep.clone(), text(&t[i + sep_text.len()..])],
+        None if last => vec![text(""), text(""), s.clone()],
+        None => vec![s.clone(), text(""), text("")],
+    }))
+}
+
+/// [`REPLACEN_FN`]: `args` are the text, the old part, the new part and the most changes
+/// (all of them if below 0).
+fn replace_n(args: &[Value]) -> Result<Value, LangError> {
+    let t = text_of(&args[0], "replace")?;
+    let part = |i: usize| match &args[i] {
+        Value::Str(p) => Ok(p.as_str()),
+        other => Err(err(format!(
+            "TypeError: replace() argument {i} must be str, not {}",
+            kind_name(other)
+        ))),
+    };
+    let (old, new) = (part(1)?, part(2)?);
+    let n = whole_arg(&args[3])?;
+    let most = if n < 0 { usize::MAX } else { n as usize };
+    if old.is_empty() {
+        let mut out = String::new();
+        let mut done = 0usize;
+        for c in t.chars() {
+            if done < most {
+                out.push_str(new);
+                done += 1;
+            }
+            out.push(c);
+        }
+        if done < most {
+            out.push_str(new);
+        }
+        crate::stdlib::check_len(out.len(), "replace")?;
+        return Ok(Value::Str(crate::Text::from(out)));
+    }
+    if most == 0 || !t.contains(old) {
+        return Ok(args[0].clone());
+    }
+    let out = t.replacen(old, new, most);
+    crate::stdlib::check_len(out.len(), "replace")?;
+    Ok(Value::Str(crate::Text::from(out)))
+}
+
+/// [`SPLITN_FN`], [`RSPLITN_FN`]: `args` are the text, the separator (`()` for whitespace)
+/// and the most splits (all of them if below 0), counted from the end when `from_end`.
+fn split_n(from_end: bool, args: &[Value]) -> Result<Value, LangError> {
+    let t = text_of(&args[0], if from_end { "rsplit" } else { "split" })?;
+    let n = whole_arg(&args[2])?;
+    let most = if n < 0 { usize::MAX } else { n as usize };
+    let text = |x: &str| Value::Str(crate::Text::from(x));
+    let mut parts: Vec<Value> = Vec::new();
+    match &args[1] {
+        Value::Unit => {
+            if from_end {
+                let mut rest = t.trim_end_matches(python_space);
+                while !rest.is_empty() {
+                    if parts.len() == most {
+                        parts.push(text(rest));
+                        break;
+                    }
+                    match rest.rfind(python_space) {
+                        Some(i) => {
+                            let space = rest[i..].chars().next().map_or(1, char::len_utf8);
+                            parts.push(text(&rest[i + space..]));
+                            rest = rest[..i].trim_end_matches(python_space);
+                        }
+                        None => {
+                            parts.push(text(rest));
+                            break;
+                        }
+                    }
+                }
+                parts.reverse();
+            } else {
+                let mut rest = t.trim_start_matches(python_space);
+                while !rest.is_empty() {
+                    if parts.len() == most {
+                        parts.push(text(rest));
+                        break;
+                    }
+                    match rest.find(python_space) {
+                        Some(i) => {
+                            parts.push(text(&rest[..i]));
+                            rest = rest[i..].trim_start_matches(python_space);
+                        }
+                        None => {
+                            parts.push(text(rest));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        sep => {
+            let sep = separator(sep)?;
+            if from_end {
+                let mut pieces: Vec<&str> = t.rsplitn(most.saturating_add(1), sep).collect();
+                pieces.reverse();
+                parts = pieces.into_iter().map(text).collect();
+            } else {
+                parts = t.splitn(most.saturating_add(1), sep).map(text).collect();
+            }
+        }
+    }
+    Ok(Value::List(crate::value::List::new(parts)))
+}
+
+/// [`FINDFROM_FN`], [`COUNTFROM_FN`]: `args` are the text, the part, the start and the end
+/// (`()` for the end of the text), places counted in characters as Python counts them.
+fn find_from(count: bool, args: &[Value]) -> Result<Value, LangError> {
+    let method = if count { "count" } else { "find" };
+    if let (true, Value::List(_)) = (count, &args[0]) {
+        return Err(err(format!(
+            "TypeError: {}.count() takes exactly one argument ({} given)",
+            kind_name(&args[0]),
+            if matches!(args[3], Value::Unit) { 2 } else { 3 }
+        )));
+    }
+    let t = text_of(&args[0], method)?;
+    let Value::Str(part) = &args[1] else {
+        return Err(err(format!(
+            "TypeError: must be str, not {}",
+            kind_name(&args[1])
+        )));
+    };
+    let part = part.as_str();
+    let ascii = t.is_ascii();
+    let n = if ascii { t.len() } else { t.chars().count() } as i64;
+    let place = |v: &Value, default: i64| -> Result<i64, LangError> {
+        let p = match v {
+            Value::Unit => return Ok(default),
+            other => whole_arg(other)?,
+        };
+        Ok(if p < 0 {
+            (p + n).max(0)
+        } else {
+            p.min(n.max(p))
+        })
+    };
+    let a = place(&args[2], 0)?;
+    let b = place(&args[3], n)?.min(n);
+    if a > n || (count && !part.is_empty() && a > b) {
+        return Ok(Value::Int(if count { 0 } else { -1 }));
+    }
+    if b < a {
+        return Ok(Value::Int(if count { 0 } else { -1 }));
+    }
+    // The byte where character `k` starts.
+    let byte = |k: i64| -> usize {
+        if ascii {
+            k as usize
+        } else {
+            t.char_indices().nth(k as usize).map_or(t.len(), |(i, _)| i)
+        }
+    };
+    let (from, to) = (byte(a), byte(b));
+    let within = &t[from..to];
+    if count {
+        if part.is_empty() {
+            return Ok(Value::Int(b - a + 1));
+        }
+        return Ok(Value::Int(within.matches(part).count() as i64));
+    }
+    Ok(Value::Int(match within.find(part) {
+        Some(i) if ascii => a + i as i64,
+        Some(i) => a + within[..i].chars().count() as i64,
+        None => -1,
+    }))
 }
 
 /// [`KEY2_FN`], [`KEY3_FN`]: one number for small whole numbers, the list of the
@@ -1077,6 +1447,12 @@ pub(crate) fn call_with_arity(
         MOD_FN => python_mod(&args[0], &args[1]),
         KEY2_FN | KEY3_FN => Ok(cache_key(args)),
         STRIP_FN | LSTRIP_FN | RSTRIP_FN => strip(name, &args[0], &args[1]),
+        BISECTL_FN | BISECTR_FN => bisect(name == BISECTR_FN, &args[0], &args[1]),
+        DIVMOD_FN => divmod(&args[0], &args[1]),
+        PARTITION_FN | RPARTITION_FN => partition(name == RPARTITION_FN, &args[0], &args[1]),
+        REPLACEN_FN => replace_n(args),
+        SPLITN_FN | RSPLITN_FN => split_n(name == RSPLITN_FN, args),
+        FINDFROM_FN | COUNTFROM_FN => find_from(name == COUNTFROM_FN, args),
         TITLE_FN | SWAPCASE_FN | CAPITALIZE_FN => recase(name, &args[0]),
         ISTITLE_FN => istitle(&args[0]),
         ZFILL_FN | CENTER_FN | LJUST_FN | RJUST_FN => pad(name, args),

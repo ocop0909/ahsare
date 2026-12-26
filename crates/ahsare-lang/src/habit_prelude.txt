@@ -212,10 +212,6 @@ fn __py_isupper(s):
 fn __py_islower(s):
     return s.lower() == s and s.upper() != s
 
-fn __py_divmod(a, b):
-    q = __py_floordiv(a, b)
-    return [q, __py_mod(a, b)]
-
 fn __py_max_or(xs, d):
     items = __py_list(xs)
     if len(items) == 0:
@@ -241,28 +237,6 @@ fn __py_hex(n):
     if n < 0:
         return "-" + out
     return out
-
-fn __py_bisect_left(xs, v):
-    lo = 0
-    hi = len(xs)
-    while lo < hi:
-        mid = (lo + hi) / 2
-        if __py_lt(xs[mid], v):
-            lo = mid + 1
-        else:
-            hi = mid
-    return lo
-
-fn __py_bisect_right(xs, v):
-    lo = 0
-    hi = len(xs)
-    while lo < hi:
-        mid = (lo + hi) / 2
-        if __py_lt(v, xs[mid]):
-            hi = mid
-        else:
-            lo = mid + 1
-    return lo
 
 fn __py_insort(xs, v):
     xs.insert(__py_bisect_right(xs, v), v)
@@ -312,48 +286,6 @@ fn __py_next_or(it, d):
     if len(it) == 0:
         return d
     return it.pop(0)
-
-fn __py_partition(s, sep):
-    if sep == "":
-        raise "ValueError: empty separator"
-    i = s.find(sep)
-    if i < 0:
-        return [s, "", ""]
-    return [s.slice(0, i), sep, s.slice(i + len(sep), len(s))]
-
-fn __py_rpartition(s, sep):
-    if sep == "":
-        raise "ValueError: empty separator"
-    i = __py_rfind(s, sep)
-    if i < 0:
-        return ["", "", s]
-    return [s.slice(0, i), sep, s.slice(i + len(sep), len(s))]
-
-fn __py_rsplit(s, sep, n):
-    if sep == "":
-        raise "ValueError: empty separator"
-    if sep == ():
-        if n < 0:
-            return s.split()
-        back = []
-        rest = __py_rstrip(s, ())
-        while len(back) < n and rest != "":
-            i = len(rest)
-            while i > 0 and not " \t\n\r".contains(rest[i - 1]):
-                i -= 1
-            if i == 0:
-                break
-            back.push(rest.slice(i, len(rest)))
-            rest = __py_rstrip(rest.slice(0, i), ())
-        if rest != "":
-            back.push(__py_lstrip(rest, ()) if len(back) < n else rest)
-        return reversed(back)
-    parts = s.split(sep)
-    k = len(parts) - n
-    if n < 0 or k <= 1:
-        return parts
-    head = sep.join(parts.slice(0, k))
-    return [head] + parts.slice(k, len(parts))
 
 fn __py_removeprefix(s, p):
     if p != "" and s.starts_with(p):
