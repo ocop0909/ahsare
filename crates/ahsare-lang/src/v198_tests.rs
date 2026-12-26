@@ -130,3 +130,31 @@ print(m)
     ];
     assert_eq!(out, want);
 }
+
+#[test]
+fn counting_by_an_amount_a_name_holds() {
+    let out = py(r#"totals = {}
+names = ["a", "b", "c"]
+for i in range(900):
+    k = names[i % 3]
+    v = i % 13
+    totals[k] = totals.get(k, 0) + v
+    w = 0.5 if i == 7 else 2
+    totals[k] += w
+grid = {}
+for i in range(300):
+    x = i % 4
+    y = i % 3
+    s = "s" if i == 299 else i
+    try:
+        grid[(x, y)] = grid.get((x, y), 0) + s
+    except TypeError:
+        print("TypeError", i)
+print(sorted(totals.items()), sorted(grid.items())[:3], len(grid))
+"#);
+    let want = [
+        r#"TypeError 299"#,
+        r#"[('a', 2394), ('b', 2393.5), ('c', 2396)] [((0, 0), 3600), ((0, 1), 3700), ((0, 2), 3800)] 12"#,
+    ];
+    assert_eq!(out, want);
+}
