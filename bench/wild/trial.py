@@ -9,7 +9,7 @@ from env import HERE, check, grade, passed, run, suite
 from search import solve
 
 
-def trial(c, root, strategy=solve):
+def repair(c, root, strategy, preserve=None):
     start = time.monotonic()
     test = c["test"]
     trace = check(root, c, "trace", test)
@@ -42,6 +42,12 @@ def trial(c, root, strategy=solve):
             entry["focus"] = check_module["code"]
             if not passed(check_module):
                 return False
+            if preserve:
+                stats = preserve(root, c, path, original[path], data)
+                entry["preserve"] = stats
+                if stats["changed"] or stats["error"]:
+                    entry["veto"] = entry.pop("focus")
+                    return False
             attempt["selected"] = {"answer": answer, "focus": check_module}
             chosen[entry["candidate"]] = data
             return True
@@ -59,19 +65,24 @@ def trial(c, root, strategy=solve):
         "hits": len(trace["hits"]),
         "files": len({h[0] for h in trace["hits"]}),
     }
-    target, gold = grade(c)
-    result.update(target=target, reference=digest(gold))
     for arm in ("wide", "lean"):
         item = result[arm]
         if "selected" not in item:
             continue
-        path = result["top"][0]
+        path = item.get("path", result["top"][0])
         data = chosen[item["trials"][-1]["candidate"]]
         try:
             (root / path).write_bytes(data)
             item["suite"] = check(root, c, "suite", suite(c))
         finally:
             (root / path).write_bytes(original[path])
+    return result, chosen
+
+
+def trial(c, root, strategy=solve, preserve=None):
+    result, _ = repair(c, root, strategy, preserve)
+    target, gold = grade(c)
+    result.update(target=target, reference=digest(gold))
     print(
         "summary",
         c["fix"][:8],

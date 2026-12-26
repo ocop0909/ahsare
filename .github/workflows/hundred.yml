@@ -1,7 +1,7 @@
 name: Transfer 100
 on:
   push:
-    branches: [hundred/control, hundred/trial]
+    branches: [hundred/control, hundred/trial, hundred/assist]
 permissions:
   contents: read
 jobs:
@@ -42,14 +42,15 @@ jobs:
           export AHSARE_CLI="$PWD/target/release/ahsare"
           python3 scripts/test_guarded_edit.py
           PYTHONPATH="$PWD/scripts:$PWD/bench/live:$PWD/bench/blind" python3 bench/wild/test_search.py
+          PYTHONPATH="$PWD/scripts:$PWD/bench/live:$PWD/bench/blind:$PWD/bench/wild" python3 bench/hundred/test_assist.py
       - uses: actions/upload-artifact@v4
         with:
           name: wild-cli
           path: target/release/ahsare
 
-  frozen:
+  measure:
     needs: guard
-    if: github.ref_name == 'hundred/trial'
+    if: github.ref_name != 'hundred/control'
     runs-on: ubuntu-latest
     timeout-minutes: 75
     strategy:
@@ -59,6 +60,7 @@ jobs:
     env:
       SHARD: ${{ matrix.shard }}
       WIDTH: 20
+      ARM: ${{ github.ref_name == 'hundred/trial' && 'frozen' || 'assist' }}
       PYTHONPATH: ${{ github.workspace }}/bench/wild:${{ github.workspace }}/scripts:${{ github.workspace }}/bench/live:${{ github.workspace }}/bench/blind
     steps:
       - uses: actions/checkout@v4
@@ -91,9 +93,9 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           export AHSARE_CLI="$RUNNER_TEMP/cli/ahsare"
           chmod +x "$AHSARE_CLI"
-          python3 bench/hundred/frozen.py
+          python3 "bench/hundred/$ARM.py"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: frozen-${{ matrix.shard }}
+          name: ${{ env.ARM }}-${{ matrix.shard }}
           path: records.jsonl

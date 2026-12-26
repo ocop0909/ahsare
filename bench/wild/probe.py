@@ -36,6 +36,11 @@ if mode == "witness":
 
     print(json.dumps({"values": evaluate(package)}))
     raise SystemExit(0)
+monitor = None
+if mode == "observe":
+    from observe import Monitor
+
+    monitor = Monitor(prefix + sys.argv.pop(3))
 stack = []
 error = ""
 
@@ -82,6 +87,9 @@ class Probe:
         hits.clear()
         if mode == "trace":
             sys.settrace(trace)
+        elif monitor:
+            monitor.start()
+            sys.settrace(monitor.trace)
         try:
             yield
         finally:
@@ -89,6 +97,8 @@ class Probe:
 
     def pytest_runtest_logreport(self, report):
         if report.when == "call" or report.outcome != "passed":
+            if monitor and report.when == "call" and report.passed:
+                monitor.commit(report.nodeid)
             outcomes[report.outcome] += 1
             if report.failed:
                 failed.append(report.nodeid)
@@ -136,4 +146,6 @@ result = {"code": int(code), "counts": dict(outcomes), "failed": failed}
 if mode == "trace":
     result.update(stack=stack[-12:], error=error)
     result["hits"] = [[p, n, *info] for (p, n), info in frames.items() if info[0]]
+if monitor:
+    result["observed"] = monitor.stable
 print(json.dumps(result))

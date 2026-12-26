@@ -1,0 +1,27 @@
+# A change can use names and spans from production code only.
+fn rescue(r: List) -> String:
+    let kind = r[0]
+    let line = r[1]
+    let old = r[2]
+    let name = r[3]
+    if kind=="materialize": return name+" = list("+name+")\n"+line
+    if kind=="copy": return name+" = "+name+".copy()\n"+line
+    if kind=="none": return "if "+name+" is None:\n    return None\n"+line
+    var replacement = ""
+    if kind=="clamp": replacement = "max(0, "+old+")"
+    elif kind=="nonbool": replacement = "("+old+" and not isinstance("+name+", bool))"
+    elif kind=="text": replacement = "str("+old+")"
+    elif kind=="slice": replacement = "("+old+" or [])"
+    elif kind=="literal": replacement = "re.escape("+old+")"
+    elif kind=="strict": replacement = "("+old+" and type("+name+") is type("+r[4]+"))"
+    elif kind=="rstrip": replacement = name+".rstrip()"
+    elif kind=="lstrip": replacement = name+".lstrip()"
+    else: raise "E_ACTION"
+    return line.replace(old,replacement)
+
+fn main():
+    for i in 0..512:
+        let row = sys.stdin.readline()
+        if row=="": return
+        print(json_encode(rescue(json_decode_exact(row))))
+    assert sys.stdin.readline()=="", "E_LIMIT"

@@ -8,3 +8,4 @@ USER 65534:65534
 ENTRYPOINT ["python","-B","/probe.py"]
 # PyDash keeps reveal_type samples in a separate mypy-only suite.
 ENV PYTEST_ADDOPTS=--ignore=tests/pytest_mypy_testing
+COPY hundred/observe.py /

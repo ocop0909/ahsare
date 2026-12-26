@@ -114,6 +114,7 @@ def check(root, c, mode, *nodes):
                 "focus": 55,
                 "fast": 15,
                 "witness": 30,
+                "observe": 100,
             }[mode],
         )
         if p.returncode in (125, 126, 127):
