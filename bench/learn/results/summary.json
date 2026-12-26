@@ -1,0 +1,1700 @@
+{
+  "details": [
+    {
+      "index": 0,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 2,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 3,
+      "memory": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 4,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 2,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 6,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 7,
+      "memory": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 2,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 8,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 9,
+      "memory": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 11,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 13,
+      "memory": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 1,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 15,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 1,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 17,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 18,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 19,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 20,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 1,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 22,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 24,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 25,
+      "memory": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 1,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 26,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 28,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 29,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 30,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 31,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 3,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 33,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 35,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 36,
+      "memory": {
+        "exact": 1,
+        "first": 1,
+        "learnedAttempts": 1,
+        "learnedPass": 1,
+        "passed": 1
+      },
+      "prior": {
+        "exact": 1,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 1
+      }
+    },
+    {
+      "index": 37,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 3,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 39,
+      "memory": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 2,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 40,
+      "memory": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 41,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 42,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 3,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 44,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 1,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 45,
+      "memory": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 2,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 46,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 47,
+      "memory": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 1,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 48,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 2,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 50,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 1,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 51,
+      "memory": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 52,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 53,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 55,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 56,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 3,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 57,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 1,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 59,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 3,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 60,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 61,
+      "memory": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 62,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 63,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 2,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 65,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 1,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 66,
+      "memory": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 67,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 69,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 2,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 70,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 71,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 72,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 73,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 75,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 76,
+      "memory": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 78,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 2,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 81,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 82,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 3,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 84,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 85,
+      "memory": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 87,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 2,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 89,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 90,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 92,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 1,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 93,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 94,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 3,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 95,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 96,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 100,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 101,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 105,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 106,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 1,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 107,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 111,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 112,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 1,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 113,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 4,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 117,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 1,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 118,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 3,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 122,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 1,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 132,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 135,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 138,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 141,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 144,
+      "memory": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 1,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 146,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 148,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 150,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 152,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 153,
+      "memory": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 1,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    },
+    {
+      "index": 154,
+      "memory": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      },
+      "prior": {
+        "exact": 0,
+        "first": 0,
+        "learnedAttempts": 0,
+        "learnedPass": 0,
+        "passed": 0
+      }
+    }
+  ],
+  "n": 93,
+  "paired": {
+    "gain": 0,
+    "loss": 0,
+    "sameFirst": 93
+  },
+  "projects": {
+    "arrow-py/arrow": {
+      "memory": 0,
+      "n": 7,
+      "prior": 0
+    },
+    "jazzband/tablib": {
+      "memory": 0,
+      "n": 10,
+      "prior": 0
+    },
+    "jd/tenacity": {
+      "memory": 0,
+      "n": 7,
+      "prior": 0
+    },
+    "martinblech/xmltodict": {
+      "memory": 0,
+      "n": 13,
+      "prior": 0
+    },
+    "matthewwithanm/python-markdownify": {
+      "memory": 0,
+      "n": 14,
+      "prior": 0
+    },
+    "pallets/click": {
+      "memory": 0,
+      "n": 10,
+      "prior": 0
+    },
+    "pallets/jinja": {
+      "memory": 1,
+      "n": 4,
+      "prior": 1
+    },
+    "platformdirs/platformdirs": {
+      "memory": 0,
+      "n": 11,
+      "prior": 0
+    },
+    "python-attrs/attrs": {
+      "memory": 0,
+      "n": 7,
+      "prior": 0
+    },
+    "python-humanize/humanize": {
+      "memory": 0,
+      "n": 10,
+      "prior": 0
+    }
+  },
+  "qualification": [
+    58,
+    66,
+    93
+  ],
+  "totals": {
+    "memory": {
+      "attempted": 90,
+      "attempts": 1251,
+      "exact": 1,
+      "first": 77,
+      "five": 90,
+      "learnedAttempts": 174,
+      "learnedCases": 62,
+      "learnedExact": 1,
+      "learnedFailed": 173,
+      "learnedPass": 1,
+      "modelCalls": 0,
+      "passed": 1,
+      "reproduced": 1,
+      "sameAST": 1,
+      "seconds": 1144.29,
+      "selected": 1,
+      "veto": 0
+    },
+    "prior": {
+      "attempted": 90,
+      "attempts": 1242,
+      "exact": 1,
+      "first": 77,
+      "five": 90,
+      "learnedAttempts": 0,
+      "learnedCases": 0,
+      "learnedExact": 0,
+      "learnedFailed": 0,
+      "learnedPass": 0,
+      "modelCalls": 0,
+      "passed": 1,
+      "reproduced": 1,
+      "sameAST": 1,
+      "seconds": 1141.21,
+      "selected": 1,
+      "veto": 0
+    }
+  },
+  "training": {
+    "examples": 20,
+    "qualified": 143,
+    "rules": 19,
+    "skips": {
+      "diff size": 105,
+      "line count": 4,
+      "not transferable": 7,
+      "one changed line required": 2,
+      "unsupported tokens": 5
+    }
+  }
+}

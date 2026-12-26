@@ -1,5 +1,15 @@
 # Ahsare Roadmap (`0.4.0-alpha.14` → `1.0`)
 
+[Teach Rescue / Rescue'a öğret](docs/RESCUE.md) · [93 new bugs / 93 yeni hata](bench/learn/README.md) · [Cases / Görevler](bench/learn/CASES.md)
+
+Rescue can learn from a verified edit, a checked agent reply or a trusted Git history. Try `python3 scripts/learn_demo.py` after setup. It learned 19 rules from 20 prior fixes. One transferred from SemVer to Jinja and reproduced the upstream file exactly. Both offline policies solved **1/93**. The success rate did not increase.
+
+Rescue doğrulanmış bir düzenlemeden, sınanmış ajan yanıtından veya güvenilen Git geçmişinden öğrenebiliyor. Kurulumdan sonra `python3 scripts/learn_demo.py --lang tr` ile deneyin. Önceki 20 düzeltmeden 19 kural çıkardı. SemVer'den Jinja'ya aktardığı bir kural özgün dosyayı birebir üretti. İki yerel yöntemin de sonucu **1/93**. Başarı oranı artmadı.
+
+Next, test whether multi-line edits can solve new cases while keeping the same search budget. Track false positives on fresh projects.
+
+Sırada aynı deneme sınırıyla çok satırlı düzenlemeleri yeni hatalarda sınamak ve yeni projelerde yanlış önerileri ölçmek var.
+
 [Rescue](docs/RESCUE.md) · [100 historical bugs](bench/hundred/README.md#english) · [100 gerçek hata](bench/hundred/README.md#türkçe) · [Cases / Görevler](bench/hundred/CASES.md)
 
 On 100 historical Python regressions from seven projects, Field Preview 4 passed **4/100** with 49,796 model tokens. Rescue with a single optional model call passed **5/100** with 37,353 tokens (25.0% fewer). The extra review supported 2 and 4 respectively. Try the local tool with `python3 scripts/rescue.py --demo` after setup.

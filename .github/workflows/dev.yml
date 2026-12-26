@@ -61,6 +61,13 @@ jobs:
           python3 bench/hundred/measure.py > "$RUNNER_TEMP/paired-cases.md"
           diff -u bench/hundred/CASES.md "$RUNNER_TEMP/paired-cases.md"
           git diff --exit-code -- bench/hundred/results/summary.json
+      - name: Verify the rule bank and cross-project transfer
+        run: |
+          python3 bench/learn/test_score.py
+          python3 bench/learn/score.py > "$RUNNER_TEMP/learn-cases.md"
+          diff -u bench/learn/CASES.md "$RUNNER_TEMP/learn-cases.md"
+          git diff --exit-code -- bench/learn/results/summary.json
+          python3 bench/learn/check_filter.py
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
