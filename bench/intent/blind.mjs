@@ -152,7 +152,7 @@ export function isolated(work) {
     rmSync(temp,{recursive:true,force:true});
   }
 }
-if(resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
+if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
   const [stage,binary,folder]=process.argv.slice(2);
   const dir=realpathSync(folder);
   const rel=relative(repo,dir);
