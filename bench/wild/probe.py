@@ -1,0 +1,124 @@
+"""Network-free test oracle. Only return counters, node IDs and fault-localization data."""
+
+import contextlib
+import json
+import os
+import resource
+import shutil
+import sys
+from collections import Counter
+from pathlib import Path
+
+import pytest
+
+root = "/tmp/tree"
+shutil.copytree("/src", root, symlinks=True)
+os.chdir(root)
+sys.path[:0] = [root + "/src", root]
+os.environ["PYTHONPATH"] = os.pathsep.join(sys.path[:2])
+prefix = root + "/"
+resource.setrlimit(resource.RLIMIT_AS, (1100 * 1024**2, 1100 * 1024**2))
+mode = sys.argv[1]
+package = sys.argv[2]
+assert Path(__import__(package).__file__).resolve().is_relative_to(root)
+stack = []
+error = ""
+
+
+def production(name):
+    return (
+        name.startswith(prefix)
+        and name.endswith(".py")
+        and not name.endswith("/conftest.py")
+        and not set(name[len(prefix) :].split("/"))
+        & {"tests", "test", "examples", "docs"}
+    )
+
+
+outcomes = Counter()
+failed = []
+hits = {}
+frames = {}
+
+
+def trace(frame, event, arg):
+    if event == "call":
+        if not production(frame.f_code.co_filename):
+            return None
+    if event == "line":
+        row = (frame.f_code.co_filename[len(prefix) :], frame.f_lineno)
+        hits[row] = len(hits) if row not in hits else hits[row]
+    return trace
+
+
+class Probe:
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_runtest_makereport(self, item, call):
+        global error
+        yield
+        if mode == "trace" and call.when == "call" and call.excinfo:
+            for frame in call.excinfo.traceback:
+                if production(str(frame.path)):
+                    stack.append((str(frame.path)[len(prefix) :], frame.lineno + 1))
+            if not error:
+                error = call.excinfo.typename + ": " + str(call.excinfo.value)[:230]
+
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_runtest_call(self, item):
+        hits.clear()
+        if mode == "trace":
+            sys.settrace(trace)
+        try:
+            yield
+        finally:
+            sys.settrace(None)
+
+    def pytest_runtest_logreport(self, report):
+        if report.when == "call" or report.outcome != "passed":
+            outcomes[report.outcome] += 1
+            if report.failed:
+                failed.append(report.nodeid)
+            if (
+                mode == "trace"
+                and report.when == "call"
+                and (report.passed or report.failed)
+            ):
+                for key, order in hits.items():
+                    entry = frames.setdefault(key, [0, 0, 0])
+                    entry[int(report.passed)] += 1
+                    if report.failed:
+                        entry[2] = max(entry[2], order)
+
+    def pytest_collectreport(self, report):
+        if report.failed:
+            outcomes["collection"] += 1
+            failed.append(report.nodeid)
+
+
+with (
+    open(os.devnull, "w") as stream,
+    contextlib.redirect_stdout(stream),
+    contextlib.redirect_stderr(stream),
+):
+    code = pytest.main(
+        [
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "--disable-warnings",
+            "--tb=no",
+            "-o",
+            "addopts=",
+            "-p",
+            "pytest_lazy_fixtures.plugin",
+            "-p",
+            "pytest_mock.plugin",
+            *sys.argv[3:],
+        ],
+        plugins=[Probe()],
+    )
+result = {"code": int(code), "counts": dict(outcomes), "failed": failed}
+if mode == "trace":
+    result.update(stack=stack[-12:], error=error)
+    result["hits"] = [[p, n, *info] for (p, n), info in frames.items() if info[0]]
+print(json.dumps(result))

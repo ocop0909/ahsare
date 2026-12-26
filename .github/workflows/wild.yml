@@ -23,3 +23,25 @@ jobs:
         with:
           name: wild-cli
           path: target/release/ahsare
+
+  controls:
+    if: github.ref_name == 'wild/controls'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0,1,2,3,4,5,6,7,8,9,10,11]
+    env:
+      SHARD: ${{ matrix.shard }}
+      DEBUG_CONTROL: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build -t wild bench/wild
+      - run: python3 bench/wild/env.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: control-${{ matrix.shard }}
+          path: records.jsonl
