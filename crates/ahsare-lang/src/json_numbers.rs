@@ -18,13 +18,31 @@ use crate::error::LangError;
 use crate::value::Value;
 use std::io;
 
+/// Extract only the significant digits from serde_json's shortest representation.
+/// Its choice of decimal point, exponent notation and padding is ignored. The
+/// spelling returned to programs stays under the control of `float_text`.
+fn shortest_digits(x: f64) -> (String, i32) {
+    let text = serde_json::to_string(&x.abs()).expect("finite JSON float");
+    let (mantissa, exponent) = match text.split_once('e') {
+        Some((m, e)) => (m, e.parse::<i32>().expect("decimal exponent")),
+        None => (text.as_str(), 0),
+    };
+    let point = mantissa.find('.').unwrap_or(mantissa.len());
+    let digits = mantissa.replace('.', "");
+    let significant = digits.trim_start_matches('0');
+    let leading = digits.len() - significant.len();
+    let kk = exponent + point as i32 - leading as i32;
+    (significant.trim_end_matches('0').to_owned(), kk)
+}
+
 /// The shortest decimal digits of a finite, non-zero `x` and their exponent:
 /// `x ≈ 0.d1d2…dn × 10^kk`. The rule, spelt out so that `aot_runtime.c` can follow it step by
 /// step: take the fewest digits `p` for which some `p`-digit decimal reads back as `x`; that
 /// decimal is the one closest to `x`, ties to an even last digit. The correctly rounded
 /// `p`-digit decimal is tried first, then its neighbour on the other side of `x` (where the
 /// rounding interval of a power of two is lopsided).
-fn shortest_digits(x: f64) -> (String, i32) {
+#[cfg(test)]
+fn reference_digits(x: f64) -> (String, i32) {
     let a = x.abs();
     for p in 1..=17usize {
         // `{:.Ne}` rounds exactly, ties to even (as C's printf does).
@@ -63,6 +81,7 @@ fn shortest_digits(x: f64) -> (String, i32) {
 }
 
 /// Drops trailing zeros; returns the digits and `kk` (`x = 0.digits × 10^kk`).
+#[cfg(test)]
 fn trimmed(mut digits: String, exp10: i32) -> (String, i32) {
     while digits.len() > 1 && digits.ends_with('0') {
         digits.pop();
@@ -511,6 +530,28 @@ mod tests {
         ];
         for (x, want) in cases {
             assert_eq!(float_text(x), want, "{x:e}");
+        }
+    }
+
+    #[test]
+    fn fast_digits_match_original_including_rounding_boundaries() {
+        let compare = |x: f64| {
+            if x.is_finite() && x != 0.0 {
+                assert_eq!(super::shortest_digits(x), super::reference_digits(x), "{x:e}");
+            }
+        };
+        for exponent in 1..=2046_u64 {
+            let center = exponent << 52;
+            for bits in [center - 1, center, center + 1] {
+                compare(f64::from_bits(bits));
+            }
+        }
+        let mut bits = 0x9e37_79b9_7f4a_7c15_u64;
+        for _ in 0..20_000 {
+            bits ^= bits << 13;
+            bits ^= bits >> 7;
+            bits ^= bits << 17;
+            compare(f64::from_bits(bits));
         }
     }
 
