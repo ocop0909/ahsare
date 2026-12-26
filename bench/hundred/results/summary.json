@@ -1,0 +1,1608 @@
+{
+  "candidates": 182,
+  "changes": {
+    "passedGain": 2,
+    "passedLoss": 1,
+    "reviewedGain": 2,
+    "reviewedLoss": 0
+  },
+  "details": [
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 316
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 515
+      },
+      "index": 0
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 369
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 779
+      },
+      "index": 1
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 451
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 653
+      },
+      "index": 2
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 380
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 500
+      },
+      "index": 3
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 358
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 570
+      },
+      "index": 4
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 457
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 825
+      },
+      "index": 5
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 398
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 699
+      },
+      "index": 6
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 370
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 350
+      },
+      "index": 7
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 393
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 423
+      },
+      "index": 8
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 394
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 579
+      },
+      "index": 10
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 422
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 599
+      },
+      "index": 11
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 0
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 0
+      },
+      "index": 12
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 353
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 546
+      },
+      "index": 13
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 486
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 500
+      },
+      "index": 14
+    },
+    {
+      "assist": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 395
+      },
+      "frozen": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 612
+      },
+      "index": 15
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 493
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 586
+      },
+      "index": 16
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 396
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 656
+      },
+      "index": 17
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 353
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 383
+      },
+      "index": 18
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 1,
+        "reviewed": 1,
+        "tokens": 0
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 1,
+        "reviewed": 1,
+        "tokens": 0
+      },
+      "index": 19
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 354
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 463
+      },
+      "index": 20
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 437
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 421
+      },
+      "index": 21
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 343
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 549
+      },
+      "index": 23
+    },
+    {
+      "assist": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 398
+      },
+      "frozen": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 557
+      },
+      "index": 24
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 329
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 455
+      },
+      "index": 26
+    },
+    {
+      "assist": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 360
+      },
+      "frozen": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 522
+      },
+      "index": 27
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 329
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 407
+      },
+      "index": 28
+    },
+    {
+      "assist": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 359
+      },
+      "frozen": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 505
+      },
+      "index": 29
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 353
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 596
+      },
+      "index": 30
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 462
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 640
+      },
+      "index": 31
+    },
+    {
+      "assist": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 507
+      },
+      "frozen": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 805
+      },
+      "index": 32
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 365
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 406
+      },
+      "index": 33
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 299
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 374
+      },
+      "index": 34
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 374
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 1,
+        "reviewed": 0,
+        "tokens": 647
+      },
+      "index": 35
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 376
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 614
+      },
+      "index": 36
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 343
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 514
+      },
+      "index": 37
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 430
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 425
+      },
+      "index": 38
+    },
+    {
+      "assist": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 452
+      },
+      "frozen": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 575
+      },
+      "index": 39
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 376
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 573
+      },
+      "index": 40
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 299
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 347
+      },
+      "index": 41
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 416
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 526
+      },
+      "index": 42
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 451
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 613
+      },
+      "index": 44
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 1,
+        "reviewed": 1,
+        "tokens": 397
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 613
+      },
+      "index": 45
+    },
+    {
+      "assist": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 491
+      },
+      "frozen": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 703
+      },
+      "index": 46
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 437
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 704
+      },
+      "index": 47
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 339
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 439
+      },
+      "index": 48
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 316
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 366
+      },
+      "index": 49
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 315
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 502
+      },
+      "index": 51
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 333
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 354
+      },
+      "index": 52
+    },
+    {
+      "assist": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 356
+      },
+      "frozen": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 449
+      },
+      "index": 53
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 392
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 661
+      },
+      "index": 54
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 339
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 487
+      },
+      "index": 55
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 316
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 320
+      },
+      "index": 56
+    },
+    {
+      "assist": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 413
+      },
+      "frozen": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 433
+      },
+      "index": 58
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 303
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 326
+      },
+      "index": 59
+    },
+    {
+      "assist": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 458
+      },
+      "frozen": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 508
+      },
+      "index": 60
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 413
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 498
+      },
+      "index": 61
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 370
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 479
+      },
+      "index": 62
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 399
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 463
+      },
+      "index": 63
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 380
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 642
+      },
+      "index": 65
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 328
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 498
+      },
+      "index": 66
+    },
+    {
+      "assist": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 471
+      },
+      "frozen": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 548
+      },
+      "index": 67
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 393
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 619
+      },
+      "index": 68
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 475
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 859
+      },
+      "index": 69
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 245
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 249
+      },
+      "index": 70
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 432
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 504
+      },
+      "index": 72
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 416
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 541
+      },
+      "index": 74
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 453
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 628
+      },
+      "index": 75
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 1,
+        "reviewed": 1,
+        "tokens": 334
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 424
+      },
+      "index": 76
+    },
+    {
+      "assist": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 306
+      },
+      "frozen": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 456
+      },
+      "index": 77
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 325
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 380
+      },
+      "index": 79
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 366
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 514
+      },
+      "index": 81
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 1,
+        "reviewed": 0,
+        "tokens": 0
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 1,
+        "reviewed": 0,
+        "tokens": 0
+      },
+      "index": 82
+    },
+    {
+      "assist": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 394
+      },
+      "frozen": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 489
+      },
+      "index": 84
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 422
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 440
+      },
+      "index": 85
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 291
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 295
+      },
+      "index": 86
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 410
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 575
+      },
+      "index": 87
+    },
+    {
+      "assist": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 409
+      },
+      "frozen": {
+        "first": 0,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 612
+      },
+      "index": 89
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 393
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 423
+      },
+      "index": 91
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 1,
+        "reviewed": 1,
+        "tokens": 276
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 1,
+        "reviewed": 1,
+        "tokens": 290
+      },
+      "index": 94
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 299
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 303
+      },
+      "index": 95
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 348
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 356
+      },
+      "index": 98
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 455
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 533
+      },
+      "index": 100
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 474
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 674
+      },
+      "index": 102
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 471
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 681
+      },
+      "index": 104
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 424
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 649
+      },
+      "index": 106
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 339
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 361
+      },
+      "index": 108
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 365
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 409
+      },
+      "index": 110
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 407
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 443
+      },
+      "index": 112
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 425
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 752
+      },
+      "index": 114
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 334
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 338
+      },
+      "index": 116
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 376
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 503
+      },
+      "index": 118
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 229
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 227
+      },
+      "index": 120
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 367
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 426
+      },
+      "index": 122
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 415
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 449
+      },
+      "index": 124
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 347
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 421
+      },
+      "index": 125
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 399
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 496
+      },
+      "index": 126
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 387
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 479
+      },
+      "index": 127
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 556
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 708
+      },
+      "index": 129
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 407
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 443
+      },
+      "index": 130
+    },
+    {
+      "assist": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 427
+      },
+      "frozen": {
+        "first": 1,
+        "passed": 0,
+        "reviewed": 0,
+        "tokens": 545
+      },
+      "index": 131
+    }
+  ],
+  "eligible": 143,
+  "projects": {
+    "Suor/funcy": {
+      "assist": 2,
+      "frozen": 1,
+      "n": 14
+    },
+    "Textualize/rich": {
+      "assist": 0,
+      "frozen": 0,
+      "n": 5
+    },
+    "dgilland/pydash": {
+      "assist": 1,
+      "frozen": 2,
+      "n": 36
+    },
+    "lepture/mistune": {
+      "assist": 0,
+      "frozen": 0,
+      "n": 12
+    },
+    "msiemens/tinydb": {
+      "assist": 1,
+      "frozen": 0,
+      "n": 12
+    },
+    "python-semver/python-semver": {
+      "assist": 1,
+      "frozen": 1,
+      "n": 11
+    },
+    "tkem/cachetools": {
+      "assist": 0,
+      "frozen": 0,
+      "n": 10
+    }
+  },
+  "tested": 100,
+  "totals": {
+    "assist": {
+      "blocked": 6,
+      "changed": 0,
+      "disagreements": 0,
+      "exact": 4,
+      "first": 86,
+      "five": 98,
+      "inputs": 30799,
+      "local": 1223,
+      "localPass": 2,
+      "module": 6,
+      "neighbors": 53,
+      "outputs": 6554,
+      "passed": 5,
+      "replayed": 5,
+      "requests": 97,
+      "reviewed": 4,
+      "sameAST": 4,
+      "sameFirst": 100,
+      "secondPassed": 0,
+      "secondTried": 55,
+      "seconds": 4024.06,
+      "shared": 1514,
+      "tokens": 37353,
+      "two": 92,
+      "unranked": 0,
+      "vetoes": 0
+    },
+    "frozen": {
+      "blocked": 0,
+      "changed": 0,
+      "disagreements": 0,
+      "exact": 2,
+      "first": 86,
+      "five": 98,
+      "inputs": 42684,
+      "local": 947,
+      "localPass": 2,
+      "module": 5,
+      "neighbors": 53,
+      "outputs": 7112,
+      "passed": 4,
+      "replayed": 4,
+      "requests": 97,
+      "reviewed": 2,
+      "sameAST": 2,
+      "sameFirst": 100,
+      "secondPassed": 0,
+      "secondTried": 0,
+      "seconds": 4779.2,
+      "shared": 1810,
+      "tokens": 49796,
+      "two": 92,
+      "unranked": 0,
+      "vetoes": 0
+    }
+  }
+}

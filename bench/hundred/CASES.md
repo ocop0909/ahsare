@@ -1,0 +1,110 @@
+# Cases · Görevler
+
+A = Field Preview 4 · B = Rescue + Qwen
+
+For each policy, 1 means yes and 0 means no. Tokens include failed calls. [Criteria](README.md)
+
+Her yöntem için 1 evet, 0 hayır anlamına gelir. Başarısız çağrılar tokenlara dahildir. [Ölçütler](README.md)
+
+| ID | Upstream / Kaynak | A/B first / ilk | A/B pass / geçti | A/B reviewed / ek denetim | A/B tokens |
+|---:|---|---:|---:|---:|---:|
+| 0 | [dgilland/pydash 719f709](https://github.com/dgilland/pydash/commit/719f709ddaf65a3ad0cb7b3268c1c6cd335902b7) | 1 / 1 | 0 / 0 | 0 / 0 | 515 / 316 |
+| 1 | [Textualize/rich 7ef2d05](https://github.com/Textualize/rich/commit/7ef2d05ca8aa3cb405dab2fdf3282e69cf8089e3) | 1 / 1 | 0 / 0 | 0 / 0 | 779 / 369 |
+| 2 | [tkem/cachetools 163d67d](https://github.com/tkem/cachetools/commit/163d67d7b16287fb30a2986fd35898092a4d475c) | 1 / 1 | 0 / 0 | 0 / 0 | 653 / 451 |
+| 3 | [msiemens/tinydb 8acf76c](https://github.com/msiemens/tinydb/commit/8acf76cc753a0a2d9d7e607de0a921f905800453) | 1 / 1 | 0 / 0 | 0 / 0 | 500 / 380 |
+| 4 | [lepture/mistune b3aa5b9](https://github.com/lepture/mistune/commit/b3aa5b95ca5fdee9b3d2f8f72a4c0d9b29f68af6) | 1 / 1 | 0 / 0 | 0 / 0 | 570 / 358 |
+| 5 | [python-semver/python-semver dc6f76c](https://github.com/python-semver/python-semver/commit/dc6f76c20018ba1232b793fe6598b8031f4ee82f) | 1 / 1 | 0 / 0 | 0 / 0 | 825 / 457 |
+| 6 | [Suor/funcy a876c7e](https://github.com/Suor/funcy/commit/a876c7e1cf11e7c746e91fce4632ebfa93865428) | 1 / 1 | 0 / 0 | 0 / 0 | 699 / 398 |
+| 7 | [dgilland/pydash 6ec5b83](https://github.com/dgilland/pydash/commit/6ec5b83e04b2a3e927d2d94ba4660070fb860abb) | 1 / 1 | 0 / 0 | 0 / 0 | 350 / 370 |
+| 8 | [Textualize/rich 73ee823](https://github.com/Textualize/rich/commit/73ee8232e7ea72a90130ccf67d8ffefd4122e9f4) | 1 / 1 | 0 / 0 | 0 / 0 | 423 / 393 |
+| 10 | [msiemens/tinydb f296847](https://github.com/msiemens/tinydb/commit/f296847b2440f24b595e0b2c9751875179363ef6) | 1 / 1 | 0 / 0 | 0 / 0 | 579 / 394 |
+| 11 | [lepture/mistune 18af19b](https://github.com/lepture/mistune/commit/18af19b4a318c7166175938ebc6e69dbde2d678d) | 1 / 1 | 0 / 0 | 0 / 0 | 599 / 422 |
+| 12 | [python-semver/python-semver 16c420d](https://github.com/python-semver/python-semver/commit/16c420da874501465030eb61d11012751910d4fc) | 1 / 1 | 0 / 0 | 0 / 0 | 0 / 0 |
+| 13 | [Suor/funcy f48a441](https://github.com/Suor/funcy/commit/f48a4414a320d911e3a0bf9bcfd833e10fbb3c02) | 1 / 1 | 0 / 0 | 0 / 0 | 546 / 353 |
+| 14 | [dgilland/pydash 3d14e67](https://github.com/dgilland/pydash/commit/3d14e676a7ce40724f525b4c772392f743861147) | 1 / 1 | 0 / 0 | 0 / 0 | 500 / 486 |
+| 15 | [Textualize/rich 39ee57d](https://github.com/Textualize/rich/commit/39ee57dfe70614381c3ebce34cb35cab557af2f5) | 0 / 0 | 0 / 0 | 0 / 0 | 612 / 395 |
+| 16 | [tkem/cachetools e963102](https://github.com/tkem/cachetools/commit/e96310286ed0f5a8bcb5a2f52adc1bab7ebe8634) | 1 / 1 | 0 / 0 | 0 / 0 | 586 / 493 |
+| 17 | [msiemens/tinydb 6d7c4fc](https://github.com/msiemens/tinydb/commit/6d7c4fc3e04d398b1282876514660a33a7897b41) | 1 / 1 | 0 / 0 | 0 / 0 | 656 / 396 |
+| 18 | [lepture/mistune 618ebfb](https://github.com/lepture/mistune/commit/618ebfb1e0e99ee3e18770518b5eca9530eb8633) | 1 / 1 | 0 / 0 | 0 / 0 | 383 / 353 |
+| 19 | [python-semver/python-semver 2555adf](https://github.com/python-semver/python-semver/commit/2555adfa259d560a3ef76b8ed3829f2eb45182a4) | 1 / 1 | 1 / 1 | 1 / 1 | 0 / 0 |
+| 20 | [Suor/funcy 0655e51](https://github.com/Suor/funcy/commit/0655e51da0e3702ae56363b585c1d9559fcb536b) | 1 / 1 | 0 / 0 | 0 / 0 | 463 / 354 |
+| 21 | [dgilland/pydash dd0a72a](https://github.com/dgilland/pydash/commit/dd0a72acd7364ae77cd397d2b7beb89450539f4d) | 1 / 1 | 0 / 0 | 0 / 0 | 421 / 437 |
+| 23 | [tkem/cachetools ec0b97b](https://github.com/tkem/cachetools/commit/ec0b97b8a43dbd61fa83d702dadd2ff21131bd26) | 1 / 1 | 0 / 0 | 0 / 0 | 549 / 343 |
+| 24 | [msiemens/tinydb 717616b](https://github.com/msiemens/tinydb/commit/717616bc3a74baa4da4dd75092b6039d427f4f16) | 0 / 0 | 0 / 0 | 0 / 0 | 557 / 398 |
+| 26 | [python-semver/python-semver 011d37a](https://github.com/python-semver/python-semver/commit/011d37aced80bd24b6744717132b0126aa537967) | 1 / 1 | 0 / 0 | 0 / 0 | 455 / 329 |
+| 27 | [Suor/funcy 6cfcd4e](https://github.com/Suor/funcy/commit/6cfcd4eec2381e4f231d6956c13c6dd870521ac9) | 0 / 0 | 0 / 0 | 0 / 0 | 522 / 360 |
+| 28 | [dgilland/pydash 96a6652](https://github.com/dgilland/pydash/commit/96a6652630f92431cfbe024771b1b9a635b0c4c3) | 1 / 1 | 0 / 0 | 0 / 0 | 407 / 329 |
+| 29 | [Textualize/rich 0c271d5](https://github.com/Textualize/rich/commit/0c271d5bb67292806b8fea1c2e08f9c5a7e7f928) | 0 / 0 | 0 / 0 | 0 / 0 | 505 / 359 |
+| 30 | [tkem/cachetools aa73a19](https://github.com/tkem/cachetools/commit/aa73a19299432530eb9b1c0f9acecde6ad96c9e0) | 1 / 1 | 0 / 0 | 0 / 0 | 596 / 353 |
+| 31 | [msiemens/tinydb e83efcd](https://github.com/msiemens/tinydb/commit/e83efcdf7df0a57db52c650f4bdf4fd9ae084f87) | 1 / 1 | 0 / 0 | 0 / 0 | 640 / 462 |
+| 32 | [lepture/mistune 1eccac3](https://github.com/lepture/mistune/commit/1eccac395567e8677865cfdf4a7e65f530357ab2) | 0 / 0 | 0 / 0 | 0 / 0 | 805 / 507 |
+| 33 | [python-semver/python-semver 0bd62d4](https://github.com/python-semver/python-semver/commit/0bd62d4547c808233f6e033059a98218c9b637c1) | 1 / 1 | 0 / 0 | 0 / 0 | 406 / 365 |
+| 34 | [Suor/funcy 2da8b5e](https://github.com/Suor/funcy/commit/2da8b5e048002a6bef7f608aafdaf5e6c35e8170) | 1 / 1 | 0 / 0 | 0 / 0 | 374 / 299 |
+| 35 | [dgilland/pydash a1b9b28](https://github.com/dgilland/pydash/commit/a1b9b287a3004ccd0291575cf17aab5291cb6c84) | 1 / 1 | 1 / 0 | 0 / 0 | 647 / 374 |
+| 36 | [Textualize/rich 95fe8ff](https://github.com/Textualize/rich/commit/95fe8ff59249d9ac0534a82af7c746826a5999f4) | 1 / 1 | 0 / 0 | 0 / 0 | 614 / 376 |
+| 37 | [tkem/cachetools bcf9e81](https://github.com/tkem/cachetools/commit/bcf9e8176ebe16da58751fce971c98ffe045ede1) | 1 / 1 | 0 / 0 | 0 / 0 | 514 / 343 |
+| 38 | [msiemens/tinydb 18d73a1](https://github.com/msiemens/tinydb/commit/18d73a15066a04c77f19ae9a8c03d582bd344c0d) | 1 / 1 | 0 / 0 | 0 / 0 | 425 / 430 |
+| 39 | [lepture/mistune 373f8da](https://github.com/lepture/mistune/commit/373f8da51dc581613a45ff4a65e51dec37cff32d) | 0 / 0 | 0 / 0 | 0 / 0 | 575 / 452 |
+| 40 | [python-semver/python-semver 37ae009](https://github.com/python-semver/python-semver/commit/37ae009c7cacab8f1a87157ca2b484b8e18a0a78) | 1 / 1 | 0 / 0 | 0 / 0 | 573 / 376 |
+| 41 | [Suor/funcy 7cfb946](https://github.com/Suor/funcy/commit/7cfb9465fe7535fac3617475b84987f500d235c0) | 1 / 1 | 0 / 0 | 0 / 0 | 347 / 299 |
+| 42 | [dgilland/pydash 99a99ec](https://github.com/dgilland/pydash/commit/99a99ec0aa4d0dc7fe20c51d34b6bfb7277d9b1e) | 1 / 1 | 0 / 0 | 0 / 0 | 526 / 416 |
+| 44 | [tkem/cachetools c0fdf6a](https://github.com/tkem/cachetools/commit/c0fdf6abab38040947d6fe2e38c507401d5e2350) | 1 / 1 | 0 / 0 | 0 / 0 | 613 / 451 |
+| 45 | [msiemens/tinydb dcf0a01](https://github.com/msiemens/tinydb/commit/dcf0a0137b62d5a2d7bfea842d60cc529ebfba2e) | 1 / 1 | 0 / 1 | 0 / 1 | 613 / 397 |
+| 46 | [lepture/mistune aa5f0ac](https://github.com/lepture/mistune/commit/aa5f0acb31ed2e796a52b4b55fe0529b21eada39) | 0 / 0 | 0 / 0 | 0 / 0 | 703 / 491 |
+| 47 | [python-semver/python-semver 8c0a3f7](https://github.com/python-semver/python-semver/commit/8c0a3f7d80b98962b9db2861a02a035af831b2ac) | 1 / 1 | 0 / 0 | 0 / 0 | 704 / 437 |
+| 48 | [Suor/funcy 980f027](https://github.com/Suor/funcy/commit/980f0279a094e1a12e28313dbee3117a068ac65a) | 1 / 1 | 0 / 0 | 0 / 0 | 439 / 339 |
+| 49 | [dgilland/pydash 071add9](https://github.com/dgilland/pydash/commit/071add9567c73db6bd23c076a2af386a2ed64e23) | 1 / 1 | 0 / 0 | 0 / 0 | 366 / 316 |
+| 51 | [tkem/cachetools 57d2e48](https://github.com/tkem/cachetools/commit/57d2e4813d9801f97034559e22428bac6f7c6c9b) | 1 / 1 | 0 / 0 | 0 / 0 | 502 / 315 |
+| 52 | [msiemens/tinydb 781fb6c](https://github.com/msiemens/tinydb/commit/781fb6ca72ee9e26389d3c162854bbf1c570b15d) | 1 / 1 | 0 / 0 | 0 / 0 | 354 / 333 |
+| 53 | [lepture/mistune 03eacc5](https://github.com/lepture/mistune/commit/03eacc5cf64df4f6f40864b852a62bc98c8e4c10) | 0 / 0 | 0 / 0 | 0 / 0 | 449 / 356 |
+| 54 | [python-semver/python-semver ea2524a](https://github.com/python-semver/python-semver/commit/ea2524a51767cefab58a9b3bb6bcf38e5cdc7d54) | 1 / 1 | 0 / 0 | 0 / 0 | 661 / 392 |
+| 55 | [Suor/funcy 91098f4](https://github.com/Suor/funcy/commit/91098f4ea6eb54ffabfdac886baefa5260866091) | 1 / 1 | 0 / 0 | 0 / 0 | 487 / 339 |
+| 56 | [dgilland/pydash 9b58224](https://github.com/dgilland/pydash/commit/9b582249a23aa2adcdbd0c66d11d46741f374737) | 1 / 1 | 0 / 0 | 0 / 0 | 320 / 316 |
+| 58 | [tkem/cachetools 9dda91f](https://github.com/tkem/cachetools/commit/9dda91f99b2adc5aec772bae24908dbb31fdb130) | 0 / 0 | 0 / 0 | 0 / 0 | 433 / 413 |
+| 59 | [msiemens/tinydb 5bb3a9e](https://github.com/msiemens/tinydb/commit/5bb3a9e5594d9c2a870d72f88be301f8544ca5d1) | 1 / 1 | 0 / 0 | 0 / 0 | 326 / 303 |
+| 60 | [lepture/mistune e3e51de](https://github.com/lepture/mistune/commit/e3e51de9cf0a72dc30191248dccf22087c57f046) | 0 / 0 | 0 / 0 | 0 / 0 | 508 / 458 |
+| 61 | [python-semver/python-semver 4e09ef0](https://github.com/python-semver/python-semver/commit/4e09ef0e4c94314731f960d4ce763a2da2e096f1) | 1 / 1 | 0 / 0 | 0 / 0 | 498 / 413 |
+| 62 | [Suor/funcy 068fb87](https://github.com/Suor/funcy/commit/068fb8754098a7479ced42ddf0b26e48c93ea0ad) | 1 / 1 | 0 / 0 | 0 / 0 | 479 / 370 |
+| 63 | [dgilland/pydash 1f6cfb3](https://github.com/dgilland/pydash/commit/1f6cfb31d7743f54f69a458c2085a93879261926) | 1 / 1 | 0 / 0 | 0 / 0 | 463 / 399 |
+| 65 | [tkem/cachetools 91aa4c6](https://github.com/tkem/cachetools/commit/91aa4c63f5716d8717ee2f898a01f40ce26986ae) | 1 / 1 | 0 / 0 | 0 / 0 | 642 / 380 |
+| 66 | [msiemens/tinydb f3b18d2](https://github.com/msiemens/tinydb/commit/f3b18d2a36c088ebe306df5c18791bf9fa49cd3a) | 1 / 1 | 0 / 0 | 0 / 0 | 498 / 328 |
+| 67 | [lepture/mistune f6827e8](https://github.com/lepture/mistune/commit/f6827e82fb0bd032fd3cc917140282885bcf6184) | 0 / 0 | 0 / 0 | 0 / 0 | 548 / 471 |
+| 68 | [python-semver/python-semver bc41390](https://github.com/python-semver/python-semver/commit/bc41390f388d88114e8529b17fe145c5af390cbb) | 1 / 1 | 0 / 0 | 0 / 0 | 619 / 393 |
+| 69 | [Suor/funcy 848dd6d](https://github.com/Suor/funcy/commit/848dd6dd2b13f86a6c414d8834c781185f398450) | 1 / 1 | 0 / 0 | 0 / 0 | 859 / 475 |
+| 70 | [dgilland/pydash 3c7cfd8](https://github.com/dgilland/pydash/commit/3c7cfd84abed66fb95b5803bed1a91776310bfbd) | 1 / 1 | 0 / 0 | 0 / 0 | 249 / 245 |
+| 72 | [tkem/cachetools 462e867](https://github.com/tkem/cachetools/commit/462e867950883c8ffbcfff715efd767b20c6c749) | 1 / 1 | 0 / 0 | 0 / 0 | 504 / 432 |
+| 74 | [lepture/mistune 0d6f3d8](https://github.com/lepture/mistune/commit/0d6f3d850283d51e9c60e5a1b3c9343a18df3722) | 1 / 1 | 0 / 0 | 0 / 0 | 541 / 416 |
+| 75 | [python-semver/python-semver 4b03f86](https://github.com/python-semver/python-semver/commit/4b03f867a3deaecb07240f471fed9bf9c9072629) | 1 / 1 | 0 / 0 | 0 / 0 | 628 / 453 |
+| 76 | [Suor/funcy e148cc9](https://github.com/Suor/funcy/commit/e148cc9ab0217ee11a4bfedb584854290356b28b) | 1 / 1 | 0 / 1 | 0 / 1 | 424 / 334 |
+| 77 | [dgilland/pydash 7e23b4a](https://github.com/dgilland/pydash/commit/7e23b4aa7704a569f30270c093ebd11090f17f71) | 0 / 0 | 0 / 0 | 0 / 0 | 456 / 306 |
+| 79 | [msiemens/tinydb 983b936](https://github.com/msiemens/tinydb/commit/983b936e8990c41564c19984f8be2f9a08a0cc62) | 1 / 1 | 0 / 0 | 0 / 0 | 380 / 325 |
+| 81 | [Suor/funcy c72bfae](https://github.com/Suor/funcy/commit/c72bfae84581458ac17fa3da3d9b92a8962ba682) | 1 / 1 | 0 / 0 | 0 / 0 | 514 / 366 |
+| 82 | [dgilland/pydash f8fbb41](https://github.com/dgilland/pydash/commit/f8fbb41e4134f460d2d5ac67088596bdfacf7cc8) | 1 / 1 | 1 / 1 | 0 / 0 | 0 / 0 |
+| 84 | [msiemens/tinydb 06d64f4](https://github.com/msiemens/tinydb/commit/06d64f46a90fc715129f7c54d2d70ab91e59a1c8) | 0 / 0 | 0 / 0 | 0 / 0 | 489 / 394 |
+| 85 | [lepture/mistune ac53009](https://github.com/lepture/mistune/commit/ac53009ecee7c8bd463c6bc18da885bf20a0167b) | 1 / 1 | 0 / 0 | 0 / 0 | 440 / 422 |
+| 86 | [Suor/funcy 60910f8](https://github.com/Suor/funcy/commit/60910f8e601c9112312a02037a9c7d9c465e2daf) | 1 / 1 | 0 / 0 | 0 / 0 | 295 / 291 |
+| 87 | [dgilland/pydash bb266b6](https://github.com/dgilland/pydash/commit/bb266b64f65174cc944c81ccc68657b9ea8aa7c5) | 1 / 1 | 0 / 0 | 0 / 0 | 575 / 410 |
+| 89 | [lepture/mistune bb3374d](https://github.com/lepture/mistune/commit/bb3374d0fa6925d6d828e093de783f51d4de3376) | 0 / 0 | 0 / 0 | 0 / 0 | 612 / 409 |
+| 91 | [dgilland/pydash 6c044b3](https://github.com/dgilland/pydash/commit/6c044b34101e104ac62193b29d8fede0b233454a) | 1 / 1 | 0 / 0 | 0 / 0 | 423 / 393 |
+| 94 | [Suor/funcy 6c11198](https://github.com/Suor/funcy/commit/6c111987f25eb8371e33b71f8b76e2975c30617d) | 1 / 1 | 1 / 1 | 1 / 1 | 290 / 276 |
+| 95 | [dgilland/pydash 6ef5317](https://github.com/dgilland/pydash/commit/6ef53178e62583564697fa65ced050bdaa973fbd) | 1 / 1 | 0 / 0 | 0 / 0 | 303 / 299 |
+| 98 | [dgilland/pydash c4e6e42](https://github.com/dgilland/pydash/commit/c4e6e42ab94604ebc74e71801992662d1ebba936) | 1 / 1 | 0 / 0 | 0 / 0 | 356 / 348 |
+| 100 | [dgilland/pydash c2ef52a](https://github.com/dgilland/pydash/commit/c2ef52a1b903a969bba61ed6ee00bfda553f6055) | 1 / 1 | 0 / 0 | 0 / 0 | 533 / 455 |
+| 102 | [dgilland/pydash 43de3b7](https://github.com/dgilland/pydash/commit/43de3b788b631803a387cd04897e9e80b01b7cad) | 1 / 1 | 0 / 0 | 0 / 0 | 674 / 474 |
+| 104 | [dgilland/pydash 210f656](https://github.com/dgilland/pydash/commit/210f656c9aad5d8b50ecbe6d561fca602c61d846) | 1 / 1 | 0 / 0 | 0 / 0 | 681 / 471 |
+| 106 | [dgilland/pydash eb545d0](https://github.com/dgilland/pydash/commit/eb545d06a402cadb036076e92a1a177e4834233d) | 1 / 1 | 0 / 0 | 0 / 0 | 649 / 424 |
+| 108 | [dgilland/pydash f427737](https://github.com/dgilland/pydash/commit/f427737c2edbf513df6cada6079ff3f8a721f0c9) | 1 / 1 | 0 / 0 | 0 / 0 | 361 / 339 |
+| 110 | [dgilland/pydash 8ee6cb7](https://github.com/dgilland/pydash/commit/8ee6cb7652b4a0c0d85d0ff9340b63be53cbbd01) | 1 / 1 | 0 / 0 | 0 / 0 | 409 / 365 |
+| 112 | [dgilland/pydash 77da266](https://github.com/dgilland/pydash/commit/77da266730b6891c02550f7eae694e13bd62b991) | 1 / 1 | 0 / 0 | 0 / 0 | 443 / 407 |
+| 114 | [dgilland/pydash e8ea6b6](https://github.com/dgilland/pydash/commit/e8ea6b6bfb99ee99f77f7f7de6406c18b09e973f) | 1 / 1 | 0 / 0 | 0 / 0 | 752 / 425 |
+| 116 | [dgilland/pydash 05548fb](https://github.com/dgilland/pydash/commit/05548fb5f5d1bf09e6aa9c07db6c947b477a923b) | 1 / 1 | 0 / 0 | 0 / 0 | 338 / 334 |
+| 118 | [dgilland/pydash 1cf4661](https://github.com/dgilland/pydash/commit/1cf4661768b671a3f08a2c18b0307961cdb17c66) | 1 / 1 | 0 / 0 | 0 / 0 | 503 / 376 |
+| 120 | [dgilland/pydash 56e69c4](https://github.com/dgilland/pydash/commit/56e69c434099db391d3b43f378da23cee866617d) | 1 / 1 | 0 / 0 | 0 / 0 | 227 / 229 |
+| 122 | [dgilland/pydash d692501](https://github.com/dgilland/pydash/commit/d69250179842b8246c411ad9f0a4aaf89080b23f) | 1 / 1 | 0 / 0 | 0 / 0 | 426 / 367 |
+| 124 | [dgilland/pydash 1b76ec5](https://github.com/dgilland/pydash/commit/1b76ec59428c3a86dd0991190d0beb3c349d8bc2) | 1 / 1 | 0 / 0 | 0 / 0 | 449 / 415 |
+| 125 | [dgilland/pydash 5ae4792](https://github.com/dgilland/pydash/commit/5ae4792c84b018d6879aa7bc8313bfa40fb481da) | 1 / 1 | 0 / 0 | 0 / 0 | 421 / 347 |
+| 126 | [dgilland/pydash 785e82b](https://github.com/dgilland/pydash/commit/785e82b13709dd1bcd0cf32a8adb09d7704c825c) | 1 / 1 | 0 / 0 | 0 / 0 | 496 / 399 |
+| 127 | [dgilland/pydash 2c54cb2](https://github.com/dgilland/pydash/commit/2c54cb26e6f93fd64b53fb5a358eac864b8ddcb2) | 1 / 1 | 0 / 0 | 0 / 0 | 479 / 387 |
+| 129 | [dgilland/pydash f1fec38](https://github.com/dgilland/pydash/commit/f1fec38dc07880069b804006a58a4b4d4d4ba67a) | 1 / 1 | 0 / 0 | 0 / 0 | 708 / 556 |
+| 130 | [dgilland/pydash 40b17bb](https://github.com/dgilland/pydash/commit/40b17bb631a36ca6832b17640a2d6346353a9c8c) | 1 / 1 | 0 / 0 | 0 / 0 | 443 / 407 |
+| 131 | [dgilland/pydash bf45d0e](https://github.com/dgilland/pydash/commit/bf45d0e78d4b9250de6327caed7cb2f4730315b2) | 1 / 1 | 0 / 0 | 0 / 0 | 545 / 427 |

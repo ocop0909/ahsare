@@ -52,6 +52,15 @@ jobs:
           diff -u bench/wild/results/summary.json "$RUNNER_TEMP/wild.json"
           python3 bench/wild/table.py > "$RUNNER_TEMP/cases.md"
           diff -u bench/wild/CASES.md "$RUNNER_TEMP/cases.md"
+      - name: Recompute 100 paired repair outcomes
+        env:
+          PYTHONPATH: ${{ github.workspace }}/bench/wild
+        run: |
+          python3 bench/hundred/test_measure.py
+          python3 bench/hundred/check_recipes.py
+          python3 bench/hundred/measure.py > "$RUNNER_TEMP/paired-cases.md"
+          diff -u bench/hundred/CASES.md "$RUNNER_TEMP/paired-cases.md"
+          git diff --exit-code -- bench/hundred/results/summary.json
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
