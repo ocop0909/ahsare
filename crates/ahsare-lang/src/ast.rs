@@ -519,3 +519,9 @@ pub(crate) fn tuple_line(line: usize) -> usize {
 pub(crate) fn is_tuple_line(line: usize) -> bool {
     line & TUPLE_LINE != 0
 }
+
+/// Set by the parser in the line of a call of `any` or `all` whose one argument is a
+/// generator written without square brackets (`any(f(x) for x in xs)`), in a program read
+/// by Python's rules: Python stops taking its elements at the first one that settles the
+/// answer. `habit_anyall` takes the mark out of every line (docs/DESIGN_V193.md).
+pub(crate) const LAZY_CALL_LINE: usize = 1 << (usize::BITS - 3);
