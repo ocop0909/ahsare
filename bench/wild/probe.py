@@ -22,6 +22,11 @@ resource.setrlimit(resource.RLIMIT_AS, (1100 * 1024**2, 1100 * 1024**2))
 mode = sys.argv[1]
 package = sys.argv[2]
 # git archives lack wheel-generated version modules. Keep this inside the container.
+if os.environ.get("LEARN_VERSIONS") and package in ("humanize", "platformdirs"):
+    filename = "_version.py" if package == "humanize" else "version.py"
+    version = Path("src", package, filename)
+    if version.parent.exists() and not version.exists():
+        version.write_text('__version__ = version = "0.0.0"\n__version_tuple__ = (0, 0, 0)\n')
 if package == "prettytable":
     version = Path("src/prettytable/_version.py")
     if version.parent.exists() and not version.exists():
