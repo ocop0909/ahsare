@@ -1,0 +1,20 @@
+# Input per function: report words, name, first line, docstring span, raw rows.
+# Keep original line addresses. No issue-specific terms or patch templates.
+fn select_rows(words: List, name: String, start: Int, lo: Int, hi: Int, lines: List) -> List:
+    var out = []
+    if not words.contains(name): return out
+    var n = start
+    for line in lines:
+        let body = line.trim()
+        if (n<lo or n>hi) and len(body)>0:
+            if body[0:1]!="#": out.push([n,line])
+        n += 1
+    return out
+
+fn main():
+    for i in 0..10000:
+        let line = sys.stdin.readline()
+        if line=="": return
+        let r = json_decode_exact(line)
+        print(json_encode(select_rows(r[0],r[1],r[2],r[3],r[4],r[5])))
+    assert sys.stdin.readline()=="", "E_LIMIT"

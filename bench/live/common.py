@@ -33,9 +33,9 @@ def check(root, mode, issue=0):
         str(issue),
     ]
     try:
-        p = subprocess.run(cmd, capture_output=True, timeout=100)
+        p = subprocess.run(cmd, capture_output=True, timeout=100, check=False)
     except subprocess.TimeoutExpired:
-        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
         return {"code": 124}
     out = p.stdout.decode(errors="replace").strip().splitlines()
     if os.getenv("SHOW_ORIGINAL"):
