@@ -45,7 +45,7 @@ Over every `.py` program in `bench/` that builds (82): the same output from old 
 
 ## Checked
 
-- `v178_tests.rs`: a Python program over Bigs (arithmetic, `//` `%` of negatives, shifts, bit operations, `pow` with a modulus, map keys, sorting, `int()` of text, `float`, `round`) built under ASan/UBSan with leak checks against the interpreter; a bounded sum keeps no `ahs_w_` operation; an Ahsare program still stops at 64 bits.
+- `v182_tests.rs`: a Python program over Bigs (arithmetic, `//` `%` of negatives, shifts, bit operations, `pow` with a modulus, map keys, sorting, `int()` of text, `float`, `round`) built under ASan/UBSan with leak checks against the interpreter; a bounded sum keeps no `ahs_w_` operation; an Ahsare program still stops at 64 bits.
 - 100 hard programs (`hard_gen.py`), built against the interpreter: 57 → 100 the same.
 - Crate tests of `ahsare-lang` (854), clippy with `-D warnings`.
 - `big_gen.py` (new, `ahsare-dream/whole-jit/stability/`): random expressions over numbers around and far past 64 bits, all operators, mixed with Floats, map keys, loops that grow and fold a number. 600 programs: built and Python the same in all; interpreter and built the same once `pow(b, e, m)` was fixed.
