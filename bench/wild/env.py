@@ -49,6 +49,15 @@ def checkout(c, root):
     assert test.resolve().is_relative_to(root) and not test.is_symlink()
     test.parent.mkdir(exist_ok=True, parents=True)
     test.write_bytes(git(c, "show", c["fix"] + ":" + c["test"]))
+    if c["repo"] == "python-semver/python-semver":
+        # Historical SemVer tests import examples via links into their docs.
+        for link in (root / "tests").glob("*.py"):
+            if link.is_symlink():
+                example = link.resolve(strict=True)
+                assert example.is_relative_to(root / "docs") and example.is_file()
+                data = example.read_bytes()
+                link.unlink()
+                link.write_bytes(data)
     assert not any(p.is_symlink() for p in root.rglob("*.py"))
 
 
