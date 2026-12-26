@@ -1,0 +1,26 @@
+# The bridge supplies only expression spans from the failing execution.
+# No project paths, task numbers, literal test values or patch references.
+fn edit(r: List) -> String:
+    let kind = r[0]
+    let text = r[1]
+    let old = r[2]
+    let a = r[3]
+    let b = r[4]
+    var new = ""
+    if kind=="catch": new = "("+a+", "+b+")"
+    elif kind=="missing": new = a+" is None"
+    elif kind=="present": new = a+" is not None"
+    elif kind=="default": new = "("+a+" if "+a+" is not None else "+b+")"
+    elif kind=="discard": new = a+".pop("+b+", None)"
+    elif kind=="lookup": new = a+".get("+b+")"
+    elif kind=="upper": new = a+".upper()"
+    elif kind=="lower": new = a+".lower()"
+    else: raise "E_ACTION"
+    return text.replace(old,new)
+
+fn main():
+    for i in 0..512:
+        let line = sys.stdin.readline()
+        if line=="": return
+        print(json_encode(edit(json_decode_exact(line))))
+    assert sys.stdin.readline()=="", "E_LIMIT"

@@ -3,6 +3,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from guarded_edit import Guard
+from recovery import proposals
 from search import solve, view
 
 
@@ -32,6 +34,15 @@ class Search(unittest.TestCase):
             self.assertEqual(r["top"], ["z.py", "a.py"])
             self.assertTrue(r["lean"]["selected"])
             self.assertIn("rejected", r["wide"])
+
+    def test_recovery(self):
+        g = Guard(
+            b"def f(x):\n    try:\n        if x:\n            return int(x)\n    except TypeError:\n        return 0\n",
+            range(1, 7),
+        )
+        items = {k: d for k, _, d in proposals(g, {3: 0, 4: 1}, "OverflowError: input")}
+        self.assertIn(b"if x is not None:", items["present"])
+        self.assertIn(b"except (TypeError, OverflowError):", items["catch"])
 
     def test_budget(self):
         code = b"x = 1\n" * 200

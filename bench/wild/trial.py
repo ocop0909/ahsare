@@ -9,7 +9,7 @@ from env import HERE, check, grade, passed, run, suite
 from search import solve
 
 
-def trial(c, root):
+def trial(c, root, strategy=solve):
     start = time.monotonic()
     test = c["test"]
     trace = check(root, c, "trace", test)
@@ -49,7 +49,7 @@ def trial(c, root):
             p.write_bytes(original[path])
 
     if trace["code"] == 1 and trace["failed"] and not trace["counts"].get("collection"):
-        result = solve(root, test, trace, assess)
+        result = strategy(root, test, trace, assess)
     else:
         result = {"top": [], "wide": {}, "lean": {}}
     result["seconds"] = round(time.monotonic() - start, 2)
