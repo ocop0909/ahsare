@@ -118,7 +118,11 @@ def propose(root, case, response=None):
     from preserve import preserve
     from trial import repair
 
-    strategy = assist if response is None else partial(review, response=response)
+    strategy = (
+        partial(assist, extra="first")
+        if response is None
+        else partial(review, response=response)
+    )
     result, chosen = repair(case, root, strategy, preserve)
     arm = result["lean"]
     attempts = arm.get("trials", [])

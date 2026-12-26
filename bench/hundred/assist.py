@@ -34,7 +34,13 @@ def compact(before, focus):
     return dict(sorted(kept.items()))
 
 
-def options(guard, ranked, focus, error, sample):
+def options(guard, ranked, focus, error, sample, extra):
+    if extra:
+        from recipes import recipes
+
+        yield from recipes(guard, focus)
+        if extra == "only":
+            return
     for node in ast.walk(guard.tree):
         if isinstance(node, ast.ExceptHandler) and node.type:
             guard.visible.add(node.type.lineno)
@@ -44,7 +50,7 @@ def options(guard, ranked, focus, error, sample):
     yield from proposals(guard, ranked)
 
 
-def assist(root, test, trace, assess, model=None):
+def assist(root, test, trace, assess, model=None, extra=None):
     sample = reproducer(root, test, trace["failed"])
     ranked = locate(root, test, trace, sample)
     top = list(
@@ -61,7 +67,12 @@ def assist(root, test, trace, assess, model=None):
         focus = {r[1]: i for i, (_, r) in enumerate(rows[:80])}
         guard = Guard((root / path).read_bytes(), focus)
         files.append(
-            (path, guard, focus, options(guard, rows, focus, trace["error"], sample))
+            (
+                path,
+                guard,
+                focus,
+                options(guard, rows, focus, trace["error"], sample, extra),
+            )
         )
     path, guard, focus, _ = files[0]
     out.update(source=digest(guard.before), lines=list(focus)[:10])
@@ -90,6 +101,8 @@ def assist(root, test, trace, assess, model=None):
                 break
             if submit(file, g, *option):
                 return out
+    if extra == "only":
+        return out
     rows = compact(guard.before, focus)
     guard.visible = set(rows)
     arm["visible"] = list(rows)

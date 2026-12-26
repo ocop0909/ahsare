@@ -1,0 +1,22 @@
+# Reusable edits derived after the paired run. No project names or test values.
+fn recipe(row: List) -> String:
+    let kind = row[0]
+    let line = row[1]
+    let old = row[2]
+    let a = row[3]
+    let b = row[4]
+    var new = ""
+    if kind=="exists": new = a+" in "+b
+    elif kind=="bound": new = a+"."+b+"()"
+    elif kind=="keyword": new = a+"("+b+"="+b+")"
+    elif kind=="distinct": new = a
+    elif kind=="direct": new = a
+    else: raise "E_RECIPE"
+    return line.replace(old,new)
+
+fn main():
+    for i in 0..64:
+        let row = sys.stdin.readline()
+        if row=="": return
+        print(json_encode(recipe(json_decode_exact(row))))
+    assert sys.stdin.readline()=="", "E_LIMIT"
