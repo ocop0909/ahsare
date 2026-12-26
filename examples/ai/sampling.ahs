@@ -1,0 +1,105 @@
+import "transformer"
+
+# Normalize the retained nucleus, keeping ties in token-ID order.
+fn distribution(scores: List, temperature: Float, k: Int, mass: Float) -> List:
+    assert temperature >= 0.0 and k > 0 and mass > 0.0 and mass <= 1.0, "sampling options"
+    var result = [0.0]*len(scores)
+    let top = label_of(scores)
+    if temperature == 0.0:
+        result[top] = 1.0
+        return result
+    var p = softmax([(v-scores[top])/temperature for v in scores])
+    var total = 0.0
+    for i in 0..min(k,len(scores)):
+        let idx = label_of(p)
+        result[idx] = p[idx]
+        total += p[idx]
+        p[idx] = -1.0
+        if total >= mass: break
+    return [v/total for v in result]
+
+fn draw_id(probs: List, seed: Int) -> List:
+    requires seed > 0 and seed < 2147483647
+    let next_seed = (seed*48271)%2147483647
+    var cutoff = float(next_seed)/2147483647.0
+    var last = -1
+    for i in 0..len(probs):
+        if probs[i]>0.0: last = i
+        cutoff -= probs[i]
+        if cutoff < 0.0: return [i,next_seed]
+    assert last >= 0, "empty distribution"
+    return [last,next_seed]
+
+fn constrained_choice(scores: List, allowed: List) -> Int:
+    assert len(allowed)>0, "E_NO_CONTINUATION"
+    let idx = label_of([scores[i] for i in allowed])
+    return allowed[idx]
+
+# Finite schema for a tool proposal. Emit a typed JSON record only when
+# an entire valid action and integer argument fit. No tool is invoked.
+fn propose(scores: List, actions: List, limit: Int, memory: Int, work: Int):
+    if work < len(scores)+len(actions): return {"stop":"work"}
+    if memory < 8*len(scores): return {"stop":"memory"}
+    let idx = constrained_choice(scores,actions)
+    let value = constrained_choice(scores,[0,1,2])
+    let record = {"action":["show","count"][idx],"limit":value}
+    let encoded = json_encode(record)
+    if len(utf8_bytes(encoded)) > limit: return {"stop":"output"}
+    return {"json":encoded}
+
+fn greedy_ids(params: List, prompt: List, steps: Int) -> List:
+    var ids = prompt
+    for i in 0..steps:
+        let scores = logits_for(params,ids)
+        ids.push(label_of(scores[len(ids)-1]))
+    return ids
+
+# Accept a prefix of each draft and use the verifier's token on the first
+# mismatch. Causal masking makes all prefix comparisons valid simultaneously.
+fn verify_draft(draft: List, target: List, prompt: List, steps: Int, width: Int) -> List:
+    requires width > 0 and len(prompt)>0
+    var ids = prompt
+    var accepted = 0
+    var proposed = 0
+    var calls = 0
+    while len(ids)<len(prompt)+steps:
+        let n = min(width,len(prompt)+steps-len(ids))
+        let candidate = greedy_ids(draft,ids,n)
+        let first = len(ids)
+        let scores = logits_for(target,candidate)
+        calls += 1
+        proposed += n
+        for j in 0..n:
+            let expected = label_of(scores[first+j-1])
+            ids.push(expected)
+            if candidate[first+j] != expected: break
+            accepted += 1
+    return [ids,accepted,proposed,calls]
+
+# Choose a confidence cutoff only on validation observations.
+fn calibration(rows: List, cutoff: Float) -> List:
+    var wrong = 0
+    var skip = 0
+    var bins = [[0,0,0.0]]*5
+    for row in rows:
+        let bucket = min(4,int(row[0]*5.0))
+        bins[bucket][0] += 1
+        bins[bucket][1] += row[1]
+        bins[bucket][2] += row[0]
+        if row[0]<cutoff:
+            skip += 1
+        elif row[1]==0:
+            wrong += 1
+    return [wrong,skip,bins]
+
+fn choose_cutoff(validation: List) -> Float:
+    var cost = 1000000
+    var answer = 0.0
+    for i in 0..11:
+        let t = float(i)/10.0
+        let stats = calibration(validation,t)
+        let c = 4*stats[0]+stats[1]
+        if c<cost:
+            cost = c
+            answer = t
+    return answer

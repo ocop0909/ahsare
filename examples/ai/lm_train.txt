@@ -1,0 +1,8 @@
+ışıl eve geldi
+deniz okula gitti
+selin eve gitti
+ömer okula geldi
+ışıl okula gitti
+deniz eve geldi
+selin okula geldi
+ömer eve gitti

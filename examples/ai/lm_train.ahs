@@ -1,0 +1,11 @@
+import "transformer"
+
+fn main() uses FS:
+    let args = sys.argv
+    assert len(args) == 3, "train.txt seed"
+    let train = read_docs(args[1])
+    let vocab = alphabet(train)
+    let seed = int(args[2])
+    assert seed > 0 and seed <= 1000000, "seed"
+    let params = train_lm(train,vocab,seed,24)
+    print(json_encode({"format":"ahsare.decoder.v1","vocab":vocab,"weights":params,"seed":seed,"epochs":24}))

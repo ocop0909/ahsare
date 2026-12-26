@@ -1,0 +1,41 @@
+import "sampling"
+
+fn main():
+    if len(sys.argv)>1:
+        print(constrained_choice([1.0],[]))
+        return
+    assert distribution([1.0,2.0],0.0,1,0.9) == [0.0,1.0], "greedy"
+    let p = distribution([3.0,2.0,1.0,0.0],1.0,3,0.8)
+    let q = distribution([3.0,2.0,1.0,0.0],1.0,2,1.0)
+    var seed = 41
+    var count = [0,0]
+    for i in 0..10000:
+        let result = draw_id(p,seed)
+        seed = result[1]
+        assert result[0] < 2 and draw_id(q,seed)[0] < 2, "forbidden token"
+        count[result[0]] += 1
+    assert min(count)>2000, "collapsed sampler"
+    for i in 0..1000:
+        let scores = [float(i%7),float(i%11),float(i%13)]
+        let obj = json_decode_exact(propose(scores,[0,1],90,24,5)["json"])
+        let action = obj["action"]
+        let legal = action == "show" or action == "count"
+        assert legal and type(obj["limit"])=="Int", "schema"
+        assert obj["limit"]>=0 and obj["limit"]<=2, "schema range"
+    let scores = [0.1,0.7,0.2]
+    assert propose(scores,[0,1],1,24,5)=={"stop":"output"}, "output limit"
+    assert propose(scores,[0,1],90,23,5)=={"stop":"memory"}, "memory limit"
+    assert propose(scores,[0,1],90,24,4)=={"stop":"work"}, "work limit"
+    let draft = decoder(5,4,91)
+    let target = decoder(5,8,73)
+    let started = time.time()
+    let result = verify_draft(draft,target,[0,1,2],16,3)
+    print("draft seconds",time.time()-started)
+    assert result[0] == greedy_ids(target,[0,1,2],16), "draft"
+    let same = verify_draft(target,target,[0],5,3)
+    assert same[1]==5 and same[3]==2, "accepted draft"
+    print("sampled",count,"schema 1000, accepted/proposed/calls",result[1],result[2],result[3])
+    let cutoff = choose_cutoff([[0.55,0],[0.65,0],[0.76,1],[0.87,1],[0.92,1]])
+    let stats = calibration([[0.51,0],[0.68,1],[0.75,1],[0.82,0],[0.98,1]],cutoff)
+    assert stats[0]==1 and stats[1]==2, "calibration"
+    print("cutoff, mistakes, abstentions, bins",cutoff,stats)

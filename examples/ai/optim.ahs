@@ -1,0 +1,75 @@
+import "tensor"
+
+fn zero_state(params: List) -> List:
+    let zeros = [fill_like(x,0.0) for x in params]
+    return [0,zeros,zeros]
+
+fn grad_norm(grads: List) -> Float:
+    var total = 0.0
+    for g in grads:
+        for row in g:
+            total += sum(row*row)
+    return sqrt(total)
+
+fn clipped(grads: List, limit: Float) -> List:
+    requires limit > 0.0
+    let norm = grad_norm(grads)
+    if norm <= limit: return grads
+    return [scale_matrix(g,limit/norm) for g in grads]
+
+fn learning_rate(step: Int, warm: Int, total: Int, peak: Float) -> Float:
+    requires warm > 0 and warm < total and step >= 0 and step <= total
+    if step <= warm: return peak*float(step)/float(warm)
+    return 0.5*peak*(1.0+cos(3.141592653589793*float(step-warm)/float(total-warm)))
+
+# State = step, first moments, second moments. Weight decay is decoupled.
+fn adamw(params: List, grads: List, state: List, rate: Float, decay: Float) -> List:
+    assert len(params) == len(grads), "parameter count"
+    let step = state[0]+1
+    let b1 = 1.0-pow(0.9,float(step))
+    let b2 = 1.0-pow(0.999,float(step))
+    var weights = []
+    var first = []
+    var second = []
+    for k in 0..len(params):
+        let p = params[k]
+        let g = grads[k]
+        var w = []
+        var m = []
+        var v = []
+        for i in 0..len(p):
+            let mi = state[1][k][i]
+            let vi = state[2][k][i]
+            let row = p[i]
+            let grad = g[i]
+            var wr = []
+            var mr = []
+            var vr = []
+            for j in 0..len(row):
+                let a = mi[j]*0.9+grad[j]*0.1
+                let b = vi[j]*0.999+grad[j]*grad[j]*0.001
+                mr.push(a)
+                vr.push(b)
+                wr.push(row[j]*(1.0-rate*decay)-rate*(a/b1)/(sqrt(b/b2)+0.00000001))
+            w.push(wr)
+            m.push(mr)
+            v.push(vr)
+        weights.push(w)
+        first.push(m)
+        second.push(v)
+    return [weights,[step,first,second]]
+
+fn monitor(best: List, loss_value: Float, params: List) -> List:
+    if len(best) == 0 or loss_value < best[0]:
+        return [loss_value,params,0]
+    return [best[0],best[1],best[2]+1]
+
+fn batches(samples: List, size: Int) -> List:
+    requires size > 0
+    var result = []
+    var i = 0
+    while i < len(samples):
+        let end = min(i+size,len(samples))
+        result.push(samples[i:end])
+        i = end
+    return result

@@ -44,3 +44,20 @@ printf '{"format":"old"}\n' >"$scratch/bad"
 reject 'unknown checkpoint version' predict.ahs "$scratch/bad" ben şimdi
 printf '{"format":"ahsare.next-word.v1","terms":[],"weights":[]}\n' >"$scratch/bad"
 reject 'bad model layout' predict.ahs "$scratch/bad" ben şimdi
+
+# Ahsare-only learning experiments. The longer training comparison also
+# runs in the optimized GitHub Linux test job.
+for suite in tensors_test optim_test codec_test lm_test sampling_test; do
+    run "$suite.ahs"
+done
+if [[ "${GITHUB_WORKFLOW:-}" == Dev || "${FULL_AI:-0}" == 1 ]]; then
+    run lm_eval.ahs lm_train.txt lm_test.txt 6
+    run lm_eval.ahs lm_train.txt lm_test.txt 24
+    run lm_train.ahs lm_train.txt 789 >"$scratch/lm"
+    run lm_generate.ahs "$scratch/lm" 'ışıl ' 20 | grep -qx 'ışıl eve gitti'
+    reject 'axis mismatch' tensors_test.ahs axis
+    reject 'axis mismatch' tensors_test.ahs shape
+    reject 'bias width mismatch' tensors_test.ahs bias
+    reject 'head width' lm_test.ahs invalid
+    reject 'E_NO_CONTINUATION' sampling_test.ahs invalid
+fi

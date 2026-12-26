@@ -1,0 +1,149 @@
+# A byte alphabet with IDs 0..255. Reject noncanonical Unicode on decoding.
+fn utf8_bytes(text: String) -> List:
+    var out = []
+    for c in text:
+        let u = ord(c)
+        if u < 128:
+            out.push(u)
+        else:
+            if u < 2048:
+                out.push(192+u/64)
+            else:
+                if u < 65536:
+                    out.push(224+u/4096)
+                else:
+                    out.push(240+u/262144)
+                    out.push(128+(u/4096)%64)
+                out.push(128+(u/64)%64)
+            out.push(128+u%64)
+    return out
+
+fn utf8_text(data: List) -> String:
+    var text = ""
+    var i = 0
+    while i < len(data):
+        let b = data[i]
+        i += 1
+        var n = 0
+        var u = b
+        if b >= 240:
+            assert b <= 244, "bad lead"
+            n = 3
+            u = b-240
+        elif b >= 224:
+            n = 2
+            u = b-224
+        elif b >= 194:
+            n = 1
+            u = b-192
+        else:
+            assert b >= 0 and b < 128, "bad lead"
+        for k in 0..n:
+            assert i < len(data) and data[i] >= 128 and data[i] < 192, "bad continuation"
+            u = u*64+data[i]-128
+            i += 1
+        assert u >= [0,128,2048,65536][n] and u <= 1114111, "invalid length"
+        assert u < 55296 or u >= 57344, "surrogate"
+        text += chr(u)
+    return text
+
+fn merge_once(seq: List, pair: List, new_id: Int) -> List:
+    var out = []
+    var i = 0
+    while i < len(seq):
+        if i+1 < len(seq) and seq[i] == pair[0] and seq[i+1] == pair[1]:
+            out.push(new_id)
+            i += 2
+        else:
+            out.push(seq[i])
+            i += 1
+    return out
+
+fn learn_merges(text: String, limit: Int) -> List:
+    assert limit >= 0 and limit <= 256, "merge limit"
+    var seq = utf8_bytes(text)
+    var pairs = []
+    for step in 0..limit:
+        var freq = {}
+        var best = -1
+        var count = 1
+        for i in 1..len(seq):
+            let code = seq[i-1]*512+seq[i]
+            let key = str(code)
+            let n = (freq[key] else 0)+1
+            freq[key] = n
+            if n > count or (n == count and code < best):
+                best = code
+                count = n
+        if best < 0: break
+        let pair = [best/512,best%512]
+        pairs.push(pair)
+        seq = merge_once(seq,pair,256+step)
+    return pairs
+
+fn pack_bytes(text: String, pairs: List) -> List:
+    var seq = utf8_bytes(text)
+    for i in 0..len(pairs):
+        seq = merge_once(seq,pairs[i],256+i)
+    return seq
+
+fn unpack_bytes(ids: List, pairs: List) -> String:
+    var seq = ids
+    for j in 0..len(pairs):
+        let i = len(pairs)-1-j
+        var out = []
+        for value in seq:
+            if value == i+256:
+                out.push(pairs[i][0])
+                out.push(pairs[i][1])
+            else:
+                out.push(value)
+        seq = out
+    return utf8_text(seq)
+
+fn permute(n: Int, seed: Int) -> List:
+    requires seed > 0 and seed < 2147483647
+    var ids = [i for i in 0..n]
+    var state = seed
+    for j in 1..n:
+        let i = n-j
+        state = (state*48271)%2147483647
+        let k = state%(i+1)
+        let tmp = ids[i]
+        ids[i] = ids[k]
+        ids[k] = tmp
+    return ids
+
+fn normalize_doc(s: String) -> String:
+    var words = []
+    for word in s.split():
+        if word != "": words.push(word)
+    return " ".join(words)
+
+fn similar(a: String, b: String) -> Bool:
+    let x = normalize_doc(a)
+    let y = normalize_doc(b)
+    if abs(len(x)-len(y)) > 1: return false
+    var i = 0
+    var j = 0
+    var edits = 0
+    while i < len(x) and j < len(y):
+        if x[i] == y[j]:
+            i += 1
+            j += 1
+        else:
+            edits += 1
+            if edits > 1: return false
+            if len(x) >= len(y): i += 1
+            if len(y) >= len(x): j += 1
+    return edits+len(x)-i+len(y)-j <= 1
+
+fn read_docs(path: String) -> List uses FS:
+    var docs = []
+    for line in file_read(path).split("\n"):
+        let text = normalize_doc(line)
+        if len(text) > 0:
+            assert len(text) <= 128 and len(docs)<128, "corpus size"
+            docs.push(text)
+    assert len(docs)>0, "empty corpus"
+    return docs

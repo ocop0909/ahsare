@@ -1,0 +1,62 @@
+import "transformer"
+
+fn decoder_check():
+    let params = decoder(5,4,91)
+    let ids = [1,2,2,3]
+    let targets = [2,2,3,4]
+    let pair = language_grad(params,ids,targets,4)
+    let probs = logits_for(params,ids)
+    let tail = logits_for(params,[1,2,2,4])
+    assert big_error(probs[0:3],tail[0:3]) < 0.0000001, "future leaked"
+    let padded = language_grad(params,ids+[3,4],targets+[0,0],4)
+    let changed = language_grad(params,ids+[1,1],targets+[2,3],4)
+    var worst = 0.0
+    for i in 0..len(params):
+        assert big_error(pair[1][i],padded[1][i]) < 0.000001, "padded gradient"
+        assert big_error(pair[1][i],changed[1][i]) < 0.000001, "masked gradient"
+        var left = params
+        var right = params
+        left[i][0][0] -= 0.00001
+        right[i][0][0] += 0.00001
+        let a = cross_entropy(logits_for(left,ids),targets,4)[0]
+        let b = cross_entropy(logits_for(right,ids),targets,4)[0]
+        worst = max(worst,abs((b-a)/0.00002-pair[1][i][0][0]))
+    assert worst < 0.000001, "decoder gradient {worst}"
+    assert pair[0] == padded[0] and pair[0] == changed[0], "padded loss"
+    assert sum(pair[1][0][0]*pair[1][0][0]) == 0.0, "unused embedding"
+    let embedding = differentiate([one_hot([1,1,3],4),params[0][0:4]],[["mm",0,1]])
+    assert embedding[1][1] == [2.0]*4 and embedding[1][0] == [0.0]*4, "scatter"
+    print("decoder gradient probes",len(params),worst)
+
+fn cache_check():
+    let params = decoder(5,4,71)
+    var ids = []
+    var cache = fresh_cache()
+    var worst = 0.0
+    for i in 0..128:
+        ids.push((i*3)%5)
+        let step = cached_step(params,ids[i],cache)
+        cache = step[1]
+        let all_scores = logits_for(params,ids)
+        worst = max(worst,big_error([step[0]],[all_scores[i]]))
+    assert worst < 0.00001, "cache"
+    var bytes = 0
+    for head in cache:
+        for matrix in head:
+            bytes += len(matrix)*len(matrix[0])*8
+    print("cache 128 steps peak error",worst,"payload bytes",bytes)
+
+fn main():
+    if len(sys.argv)>1:
+        print(decoder(4,5,11))
+        return
+    let x = [[1.0,2.0],[3.0,4.0]]
+    let r = rotate_pairs(x,0,1.0)
+    assert r[1] == rotate_pairs([x[1]],1,1.0)[0], "position"
+    assert abs(sum(r[1]*r[1])-25.0)<0.000001, "rotary norm"
+    assert causal(x,x)[0][1] == 0.0, "mask"
+    let huge = normalize_rms([[0.0,0.0],[1.0e180,-1.0e180]])
+    assert huge[0] == [0.0,0.0] and abs(huge[1][0]-1.0)<0.000001, "rms"
+    assert plus(x,fill_like(x,0.0)) == x, "residual"
+    decoder_check()
+    cache_check()

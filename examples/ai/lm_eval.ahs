@@ -1,0 +1,22 @@
+import "transformer"
+
+fn main() uses FS:
+    let args = sys.argv
+    assert len(args) == 4, "train test epochs"
+    let epochs = int(args[3])
+    assert epochs >= 1 and epochs <= 48, "epochs"
+    let train = read_docs(args[1])
+    let test = read_docs(args[2])
+    for a in train:
+        for b in test:
+            assert not similar(a,b), "overlapping documents"
+    let vocab = alphabet(train)
+    let baseline = unigram(train,test,vocab)
+    var total = 0.0
+    for seed in [123,456,789]:
+        let params = train_lm(train,vocab,seed,epochs)
+        let score = language_score(params,test,vocab)
+        total += score
+        print("seed",seed,"nats/byte",score,complete_text(params,vocab,"ışıl ",20))
+    print("mean",total/3.0,"unigram",baseline)
+    assert total/3.0 < baseline, "unigram comparison"

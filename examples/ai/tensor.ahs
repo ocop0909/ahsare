@@ -1,0 +1,95 @@
+# Row-major matrices. Named shapes are checked before running a product.
+fn dims(x: List) -> List:
+    assert len(x) > 0 and len(x[0]) > 0, "empty matrix"
+    let width = len(x[0])
+    for row in x:
+        assert len(row) == width, "ragged matrix"
+    return [len(x), width]
+
+fn product_shape(lhs: List, rhs: List) -> List:
+    assert lhs[1] == rhs[0], "axis mismatch {lhs} x {rhs}"
+    return [lhs[0], rhs[1]]
+
+fn named_mm(a: List, names: List, b: List, axes: List) -> List:
+    let left = dims(a)
+    let right = dims(b)
+    let shape = product_shape([[names[0],left[0]], [names[1],left[1]]], [[axes[0],right[0]], [axes[1],right[1]]])
+    return matmul(a,b)
+
+fn trans(x: List) -> List:
+    var out = []
+    for j in 0..len(x[0]):
+        out.push([row[j] for row in x])
+    return out
+
+fn slow_mm(x: List, y: List) -> List:
+    let shape = product_shape(dims(x),dims(y))
+    var out = []
+    for i in 0..shape[0]:
+        var row = []
+        for j in 0..shape[1]:
+            var v = 0.0
+            for k in 0..len(y):
+                v += x[i][k] * y[k][j]
+            row.push(v)
+        out.push(row)
+    return out
+
+fn fill_like(x: List, v: Float) -> List:
+    return [[v] * len(x[0])] * len(x)
+
+fn plus(x: List, y: List) -> List:
+    assert len(x) == len(y) and len(x[0]) == len(y[0]), "add shape mismatch"
+    var out = []
+    for i in 0..len(x):
+        let a = x[i]
+        let b = y[i]
+        out.push([a[j]+b[j] for j in 0..len(a)])
+    return out
+
+fn times(x: List, y: List) -> List:
+    assert len(x) == len(y) and len(x[0]) == len(y[0]), "mul shape mismatch"
+    return [x[i] * y[i] for i in 0..len(x)]
+
+fn scale_matrix(x: List, s: Float) -> List:
+    var out = []
+    for row in x:
+        out.push([v*s for v in row])
+    return out
+
+fn broadcast(x: List, bias: List) -> List:
+    assert len(bias) == 1 and len(bias[0]) == len(x[0]), "bias width mismatch"
+    return plus(x,bias*len(x))
+
+fn big_error(x: List, y: List) -> Float:
+    assert dims(x) == dims(y), "error shape mismatch"
+    var worst = 0.0
+    for i in 0..len(x):
+        for j in 0..len(x[i]):
+            worst = max(worst,abs(x[i][j]-y[i][j]))
+    return worst
+
+fn one_hot(ids: List, width: Int) -> List:
+    var out = []
+    for idx in ids:
+        assert 0 <= idx and idx < width, "invalid token"
+        var row = [0.0]*width
+        row[idx] = 1.0
+        out.push(row)
+    return out
+
+fn matrix_sum(x: List) -> Float:
+    return sum([sum(row) for row in x])
+
+fn uniform_matrix(rows: Int, cols: Int, seed: Int, gain: Float) -> List:
+    # Uniform Xavier initialization.
+    var state = seed
+    var out = []
+    let width = gain * sqrt(6.0 / float(rows+cols))
+    for i in 0..rows:
+        var row = []
+        for j in 0..cols:
+            state = (state * 48271) % 2147483647
+            row.push(width * (float(state) / 1073741823.5 - 1.0))
+        out.push(row)
+    return out

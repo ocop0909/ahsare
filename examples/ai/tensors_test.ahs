@@ -1,0 +1,81 @@
+import "autodiff"
+
+fn xor_check():
+    let net = network(2,4,2,73)
+    let x = [0.7,-0.5]
+    let reference = gradient(net,x,1)
+    let hidden = trans(net[1])
+    # The bias coordinates are split out for the second layer.
+    let params = [trans(net[0]),hidden[0:4],[hidden[4]],[x+[1.0]],[[0.0,-1.0]]]
+    let ops = [["mm",3,0],["tanh",5],["mm",6,1],["bias",7,2],["softmax",8],["log",9],["mul",10,4],["sum",11]]
+    var grad = differentiate(params,ops)
+    let worst = max(big_error(trans(grad[0]),reference[0]),big_error(trans(grad[1]+grad[2]),reference[1]))
+    assert worst < 0.000001, "manual gradient"
+    grad[0][1][2] += 0.1
+    let bad = check_derivatives(params,ops,grad,0.00001)
+    assert bad[1] == 0 and bad[2] == 1 and bad[3] == 2, "wrong parameter"
+    print("xor gradients 22",worst,"fault",bad)
+
+fn ad_test(inputs: List, ops: List):
+    let worst = check_derivatives(inputs,ops,differentiate(inputs,ops),0.00001)
+    assert worst[0] < 0.000001, "derivative mismatch {worst}"
+
+# Recompute the middle of a chain in segments. Count live forward values,
+# excluding the input and the carried gradient in both strategies.
+fn checkpoint_chain(x: List, blocks: Int, length: Int) -> List:
+    var saved = []
+    var current = x
+    var ops = []
+    for j in 0..length:
+        ops.push(["tanh",j])
+    for i in 0..blocks:
+        saved.push(current)
+        current = output_of([current],ops)
+    var g = fill_like(current,1.0)
+    var peak = 0
+    for i in 0..blocks:
+        let start = saved[blocks-1-i]
+        let rebuilt = tape([start],ops)
+        peak = max(peak,len(saved)-1+len(rebuilt)-1)
+        g = reverse_tape(rebuilt,ops,g)[0]
+    return [g,peak]
+
+fn main():
+    let args = sys.argv
+    let base = [[1.0,2.0],[3.0,4.0]]
+    if len(args) > 1:
+        if args[1] == "axis":
+            print(named_mm(base,["sample","feature"],base,["sample","feature"]))
+        if args[1] == "shape":
+            print(named_mm(base,["sample","feature"],[base[0]],["feature","out"]))
+        if args[1] == "bias":
+            print(broadcast(base,[[1.0]]))
+        return
+    for i in 0..100:
+        let x = uniform_matrix(i%5+1,i%7+1,i+5,1.0)
+        let y = uniform_matrix(i%7+1,i%4+1,i+42,1.0)
+        let fast = named_mm(x,["sample","feature"],y,["feature","out"])
+        assert big_error(fast,slow_mm(x,y)) < 0.0000001, "matmul"
+    assert broadcast(base,[[1.0,2.0]]) == [[2.0,4.0],[4.0,6.0]], "bias"
+    assert base[0][0] == 1.0, "input changed"
+    for i in 0..11:
+        let v = float(i-5)
+        let g = differentiate([[[v]]],[["mul",0,0],["add",1,1]])
+        assert g[0][0][0] == 4.0*v, "shared parameter"
+    ad_test([[[0.2,0.9]]],[["exp",0],["log",1],["add",2,0],["mul",3,0],["tanh",4]])
+    for n in 1..4:
+        ad_test([uniform_matrix(n,2,n,1.0),base,[[1.0,2.0]]],[["mm",0,1],["bias",3,2],["sum",4]])
+    var trainable = [base,base]
+    for i in 0..100:
+        let g = differentiate(trainable,[["stop",0],["mul",2,1]])
+        for j in 0..2:
+            trainable[j] = plus(trainable[j],scale_matrix(g[j],-0.01))
+    assert trainable[0] == base and trainable[1] != base, "frozen"
+    let nocache = checkpoint_chain(base,8,8)
+    var chain = []
+    for i in 0..64:
+        chain.push(["tanh",i])
+    assert big_error(nocache[0],differentiate([base],chain)[0]) < 0.000001, "recomputation"
+    assert nocache[1] <= 48, "live values"
+    print("matmul 100, chain peak",nocache[1],64)
+    xor_check()

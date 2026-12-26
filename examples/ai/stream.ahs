@@ -1,0 +1,12 @@
+# Read numbered lines from stdin in order. Never retain the previous line.
+fn main():
+    let args = sys.argv
+    assert len(args) == 3, "line count and ASCII width"
+    let count = int(args[1])
+    let width = int(args[2])
+    var bytes = 0
+    for i in 0..count:
+        let row = input()
+        assert len(row)+1 == width and int(row[0:8]) == i, "line mismatch {i}"
+        bytes += len(row)+1
+    print("ordered rows",count,"ASCII bytes",bytes)

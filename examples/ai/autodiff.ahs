@@ -1,0 +1,107 @@
+import "attention"
+
+# A program is a topologically ordered list of operations. The first
+# len(inputs) slots are inputs. Instructions append one matrix each.
+fn unary_map(op: String, x: List) -> List:
+    var out = []
+    for row in x:
+        if op == "exp":
+            out.push([exp(v) for v in row])
+        elif op == "log":
+            out.push([log(v) for v in row])
+        elif op == "softmax":
+            out.push(softmax(row))
+        else:
+            var h = []
+            for v in row:
+                let t = exp(-2.0 * abs(v))
+                let a = (1.0-t)/(1.0+t)
+                h.push(-a if v < 0.0 else a)
+            out.push(h)
+    return out
+
+fn operate(op: String, x: List, y: List) -> List:
+    if op == "mm": return matmul(x,y)
+    if op == "add": return plus(x,y)
+    if op == "bias": return broadcast(x,y)
+    if op == "mul": return times(x,y)
+    if op == "stop": return x
+    if op == "sum": return [[matrix_sum(x)]]
+    if op == "rms": return normalize_rms(x)
+    if op == "rope": return rotate_pairs(x,0,1.0)
+    if op == "causal": return causal(x,y)
+    if op == "tanh" or op == "exp" or op == "log" or op == "softmax":
+        return unary_map(op,x)
+    raise "unknown operation {op}"
+
+fn tape(inputs: List, program: List) -> List:
+    var slots = inputs
+    for ins in program:
+        let rhs = slots[ins[2]] if len(ins) == 3 else []
+        slots.push(operate(ins[0],slots[ins[1]],rhs))
+    return slots
+
+fn pullback(op: String, x: List, y: List, z: List, g: List) -> List:
+    if op == "mm": return [matmul(g,trans(y)),matmul(trans(x),g)]
+    if op == "add": return [g,g]
+    if op == "bias": return [g,[[sum(col) for col in trans(g)]]]
+    if op == "mul": return [times(g,y),times(g,x)]
+    if op == "stop": return [fill_like(x,0.0)]
+    if op == "sum": return [fill_like(x,g[0][0])]
+    if op == "rms": return [rms_grad(x,z,g)]
+    if op == "rope": return [rotate_pairs(g,0,-1.0)]
+    if op == "causal":
+        let d = scale_matrix(probability_grad(z,g),1.0/sqrt(float(len(x[0]))))
+        return [matmul(d,y),matmul(trans(d),x)]
+    if op == "softmax": return [probability_grad(z,g)]
+    if op == "exp": return [times(g,z)]
+    if op == "log":
+        var out = []
+        for i in 0..len(x):
+            out.push([g[i][j]/x[i][j] for j in 0..len(x[i])])
+        return [out]
+    if op == "tanh":
+        return [times(g,plus(fill_like(z,1.0),scale_matrix(times(z,z),-1.0)))]
+    raise "missing derivative {op}"
+
+fn reverse_tape(slots: List, program: List, upstream: List) -> List:
+    let n = len(slots)-len(program)
+    var grads = [[]]*len(slots)
+    grads[len(slots)-1] = upstream
+    for i in 0..len(program):
+        let idx = len(slots)-1-i
+        if len(grads[idx]) > 0:
+            let ins = program[idx-n]
+            let rhs = slots[ins[2]] if len(ins) == 3 else []
+            let parts = pullback(ins[0],slots[ins[1]],rhs,slots[idx],grads[idx])
+            for j in 0..len(parts):
+                let target = ins[1+j]
+                let old = grads[target]
+                grads[target] = plus(old,parts[j]) if len(old)>0 else parts[j]
+    var answer = []
+    for i in 0..n:
+        answer.push(grads[i] if len(grads[i])>0 else fill_like(slots[i],0.0))
+    return answer
+
+fn output_of(inputs: List, program: List) -> List:
+    let slots = tape(inputs,program)
+    return slots[len(slots)-1]
+
+fn differentiate(inputs: List, program: List) -> List:
+    let slots = tape(inputs,program)
+    return reverse_tape(slots,program,fill_like(slots[len(slots)-1],1.0))
+
+fn check_derivatives(inputs: List, program: List, grads: List, eps: Float) -> List:
+    var worst = [0.0,-1,-1,-1]
+    for k in 0..len(inputs):
+        for i in 0..len(inputs[k]):
+            for j in 0..len(inputs[k][i]):
+                var left = inputs
+                var right = inputs
+                left[k][i][j] -= eps
+                right[k][i][j] += eps
+                let finite = (matrix_sum(output_of(right,program))-matrix_sum(output_of(left,program)))/(2.0*eps)
+                let delta = abs(finite-grads[k][i][j])
+                if delta > worst[0]:
+                    worst = [delta,k,i,j]
+    return worst

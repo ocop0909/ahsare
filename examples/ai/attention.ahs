@@ -1,0 +1,57 @@
+import "tensor"
+import "network"
+
+fn normalize_rms(x: List) -> List:
+    var out = []
+    for row in x:
+        let peak = max(1.0,max([abs(v) for v in row]))
+        let scaled = [v/peak for v in row]
+        let denom = sqrt(sum(scaled*scaled)/float(len(row)) + 0.00001/peak/peak)
+        out.push([v/denom for v in scaled])
+    return out
+
+fn rms_grad(x: List, y: List, g: List) -> List:
+    var out = []
+    for i in 0..len(x):
+        let n = float(len(x[i]))
+        let k = sum(y[i]*g[i])/n
+        let denom = sqrt(sum(x[i]*x[i])/n + 0.00001)
+        out.push([(g[i][j]-k*y[i][j])/denom for j in 0..len(x[i])])
+    return out
+
+fn rotate_pairs(x: List, start: Int, direction: Float) -> List:
+    let width = len(x[0])
+    assert width % 2 == 0, "rotary width must be even"
+    var out = []
+    for i in 0..len(x):
+        var row = []
+        for p in 0..(width/2):
+            let angle = direction * float(start+i) / pow(10000.0, float(2*p)/float(width))
+            let c = cos(angle)
+            let s = sin(angle)
+            let u = x[i][2*p]
+            let v = x[i][2*p+1]
+            row.push(u*c-v*s)
+            row.push(v*c+u*s)
+        out.push(row)
+    return out
+
+# Normalise each query over exactly the keys seen so far.
+fn causal(q: List, k: List) -> List:
+    let scores = matmul(q,trans(k))
+    let scale = 1.0/sqrt(float(len(q[0])))
+    let offset = len(k)-len(q)
+    assert offset >= 0, "missing keys"
+    var out = []
+    for i in 0..len(q):
+        let end = offset+i+1
+        let prefix = [scores[i][j]*scale for j in 0..end]
+        out.push(softmax(prefix)+[0.0]*(len(k)-end))
+    return out
+
+fn probability_grad(y: List, g: List) -> List:
+    var out = []
+    for i in 0..len(y):
+        let dot = sum(y[i]*g[i])
+        out.push([y[i][j]*(g[i][j]-dot) for j in 0..len(y[i])])
+    return out

@@ -1,0 +1,185 @@
+import "autodiff"
+import "optim"
+import "codec"
+
+# Two pre-norm blocks, each with two independent attention heads.
+# Each output projection is partitioned by head. Their sum is W_o [h1;h2].
+fn decoder(vocab: Int, width: Int, seed: Int) -> List:
+    assert width >= 4 and width%4 == 0, "head width"
+    let d = width/2
+    var shapes = [[vocab,width]]
+    for block in 0..2:
+        for h in 0..2:
+            shapes.push([width,d])
+            shapes.push([width,d])
+            shapes.push([width,d])
+            shapes.push([d,width])
+        shapes.push([width,2*width])
+        shapes.push([2*width,width])
+    shapes.push([width,vocab])
+    var params = []
+    var state = seed
+    for shape in shapes:
+        state = (state*48271)%2147483647
+        params.push(uniform_matrix(shape[0],shape[1],state,0.7))
+    return params
+
+fn decoder_graph() -> List:
+    # 22 trainable tensors and one matrix of input token indicators.
+    var ops = [["mm",22,0]]
+    var residual = 23
+    for block in 0..2:
+        let start = 1+10*block
+        let norm = 23+len(ops)
+        ops.push(["rms",residual])
+        var heads = []
+        for h in 0..2:
+            let p = start+4*h
+            let k = 23+len(ops)
+            ops.push(["mm",norm,p])
+            ops.push(["mm",norm,p+1])
+            ops.push(["mm",norm,p+2])
+            ops.push(["rope",k])
+            ops.push(["rope",k+1])
+            ops.push(["causal",k+3,k+4])
+            ops.push(["mm",k+5,k+2])
+            ops.push(["mm",k+6,p+3])
+            heads.push(k+7)
+        let idx = 23+len(ops)
+        ops.push(["add",heads[0],heads[1]])
+        ops.push(["add",residual,idx])
+        ops.push(["rms",idx+1])
+        ops.push(["mm",idx+2,start+8])
+        ops.push(["tanh",idx+3])
+        ops.push(["mm",idx+4,start+9])
+        ops.push(["add",idx+1,idx+5])
+        residual = idx+6
+    ops.push(["rms",residual])
+    ops.push(["mm",residual+1,21])
+    return ops
+
+fn logits_for(params: List, ids: List) -> List:
+    return output_of(params+[one_hot(ids,len(params[0]))],decoder_graph())
+
+fn cross_entropy(scores: List, labels: List, valid: Int) -> List:
+    assert valid > 0 and valid <= len(scores) and valid <= len(labels), "valid length"
+    var total = 0.0
+    var grad = []
+    for i in 0..len(scores):
+        if i < valid:
+            let row = scores[i]
+            let peak = max(row)
+            let sum_exp = sum([exp(v-peak) for v in row])
+            total += peak-row[labels[i]]+log(sum_exp)
+            var p = softmax(row)
+            p[labels[i]] -= 1.0
+            grad.push([v/float(valid) for v in p])
+        else:
+            grad.push([0.0]*len(scores[0]))
+    return [total/float(valid),grad]
+
+fn language_grad(params: List, ids: List, labels: List, valid: Int) -> List:
+    let graph = decoder_graph()
+    let slots = tape(params+[one_hot(ids,len(params[0]))],graph)
+    let pair = cross_entropy(slots[len(slots)-1],labels,valid)
+    let grads = reverse_tape(slots,graph,pair[1])
+    return [pair[0],grads[0:22]]
+
+fn fresh_cache() -> List:
+    return [[[],[]]]*4
+
+fn cached_step(params: List, id: Int, cache: List) -> List:
+    var residual = [params[0][id]]
+    var updated = []
+    for block in 0..2:
+        let start = 1+10*block
+        let norm = normalize_rms(residual)
+        var merged = fill_like(norm,0.0)
+        for h in 0..2:
+            let p = start+4*h
+            let old = cache[block*2+h]
+            let pos = len(old[0])
+            let query = rotate_pairs(matmul(norm,params[p]),pos,1.0)
+            let keys = old[0]+rotate_pairs(matmul(norm,params[p+1]),pos,1.0)
+            let values = old[1]+matmul(norm,params[p+2])
+            updated.push([keys,values])
+            let weights = causal(query,keys)
+            merged = plus(merged,matmul(matmul(weights,values),params[p+3]))
+        residual = plus(residual,merged)
+        let ff = unary_map("tanh",matmul(normalize_rms(residual),params[start+8]))
+        residual = plus(residual,matmul(ff,params[start+9]))
+    return [matmul(normalize_rms(residual),params[21])[0],updated]
+
+# Compact character vocabulary for tiny training sets. ID 0 marks a document.
+fn alphabet(docs: List) -> List:
+    var vocab = [""]
+    for doc in docs:
+        for c in doc:
+            if not vocab.contains(c): vocab.push(c)
+    assert len(vocab) <= 128, "alphabet too large"
+    return vocab
+
+fn tokenize_chars(doc: String, vocab: List) -> List:
+    var ids = []
+    for c in doc:
+        var idx = 1
+        while idx < len(vocab) and vocab[idx] != c:
+            idx += 1
+        assert idx < len(vocab), "unknown character {c}"
+        ids.push(idx)
+    return ids
+
+fn language_score(params: List, docs: List, vocab: List) -> Float:
+    var total = 0.0
+    var size = 0
+    for doc in docs:
+        let ids = tokenize_chars(doc,vocab)
+        let scores = logits_for(params,[0]+ids)
+        total += cross_entropy(scores,ids,len(ids))[0]*float(len(ids))
+        size += len(utf8_bytes(doc))
+    return total/float(size)
+
+fn unigram(train: List, test: List, vocab: List) -> Float:
+    var freq = [0]*len(vocab)
+    var count = 0
+    for doc in train:
+        for id in tokenize_chars(doc,vocab):
+            freq[id] += 1
+            count += 1
+    var size = 0
+    var total = 0.0
+    for doc in test:
+        for id in tokenize_chars(doc,vocab):
+            total -= log(float(freq[id])/float(count))
+        size += len(utf8_bytes(doc))
+    return total/float(size)
+
+fn train_lm(train: List, vocab: List, seed: Int, epochs: Int) -> List:
+    var params = decoder(len(vocab),8,seed)
+    var state = zero_state(params)
+    for epoch in 0..epochs:
+        for idx in permute(len(train),seed+epoch):
+            let ids = tokenize_chars(train[idx],vocab)
+            let pair = language_grad(params,[0]+ids,ids+[0],len(ids)+1)
+            let rate = learning_rate(state[0]+1,3,len(train)*epochs,0.025)
+            let step = adamw(params,clipped(pair[1],1.0),state,rate,0.01)
+            params = step[0]
+            state = step[1]
+    return params
+
+fn complete_text(params: List, vocab: List, prompt: String, limit: Int) -> String:
+    assert limit >= 0 and len(prompt)+limit <= 128, "context limit"
+    var cache = fresh_cache()
+    var choice = 0
+    for id in [0]+tokenize_chars(prompt,vocab):
+        let step = cached_step(params,id,cache)
+        cache = step[1]
+        choice = label_of(step[0])
+    var text = prompt
+    for i in 0..limit:
+        if choice == 0: break
+        text += vocab[choice]
+        let step = cached_step(params,choice,cache)
+        cache = step[1]
+        choice = label_of(step[0])
+    return text

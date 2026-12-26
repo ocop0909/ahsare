@@ -1,0 +1,21 @@
+import "codec"
+fn main():
+    let text = " \tAhsare, çığ İı öşü 🧠 é\n"
+    assert utf8_bytes("ç🧠") == [195,167,240,159,167,160], "utf8"
+    let merges = learn_merges(text+text+text,14)
+    assert len(merges) == 14 and merges == learn_merges(text+text+text,14), "bpe order"
+    for i in 0..1000:
+        let sample = text+str(i)+chr(2048+i)
+        assert utf8_text(utf8_bytes(sample)) == sample, "utf8 round trip"
+        if i < 10:
+            assert unpack_bytes(pack_bytes(sample,merges),merges) == sample, "bpe"
+    let p = permute(10003,91)
+    assert p == permute(10003,91) and sorted(p) == [i for i in 0..10003], "shuffle"
+    let a = "Çocuk eve geldi"
+    var fp = 0
+    for b in ["Çocuk eve geldi\r\n","Çocuk   eve geldi","Çocuk eve geldı","Çocuk eve geldi!"]:
+        assert similar(a,b), "leak"
+    for b in ["Gelmedi","Çocuk okula gitti","Gökyüzü mavi"]:
+        if similar(a,b): fp += 1
+    assert fp == 0, "false positive"
+    print("unicode 1000, shuffle 10003, leak 4/4, fp",fp,"BPE bytes/ids",len(utf8_bytes(text)),len(pack_bytes(text,merges)))
