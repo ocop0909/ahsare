@@ -599,7 +599,10 @@ fn globals_of(vc: &VmCode) -> Vec<u32> {
         | Op::IndexSet2 { x, .. }
         | Op::FieldSetAt { x, .. }
         | Op::FieldAt { x, .. }
-        | Op::PushAt { p: x, .. } = op
+        | Op::PushAt { p: x, .. }
+        | Op::PushField { p: x, .. }
+        | Op::IndexSetField { p: x, .. }
+        | Op::MutMField { p: x, .. } = op
         {
             for src in vc.pairs[*x as usize] {
                 if src.kind() == GLOBAL {
@@ -1540,6 +1543,25 @@ impl<'a> Cg<'a> {
                 place(hit, root);
                 read(hit, key);
                 read(hit, val);
+            }
+            Op::PushField { p, .. } => {
+                let [root, val, _] = self.vc.pairs[p as usize];
+                place(hit, root);
+                read(hit, val);
+            }
+            Op::IndexSetField { p, .. } => {
+                let [root, idx, val] = self.vc.pairs[p as usize];
+                place(hit, root);
+                read(hit, idx);
+                read(hit, val);
+            }
+            Op::MutMField { dst, x, p } => {
+                let [root, _, _] = self.vc.pairs[p as usize];
+                place(hit, root);
+                for t in self.vc.muts[x as usize].1.iter() {
+                    put(hit, *t as usize);
+                }
+                put(hit, dst as usize);
             }
             Op::AddTo { dst, src } | Op::ArithTo { dst, src, .. } | Op::AddToK { dst, src, .. } => {
                 put(hit, dst as usize);
@@ -3649,7 +3671,9 @@ impl<'a> Cg<'a> {
             | Op::ListNew { .. }
             | Op::MapNew { .. }
             | Op::MutM { .. }
-            | Op::PushAt { .. } => self.fast(st, None),
+            | Op::PushAt { .. }
+            | Op::PushField { .. }
+            | Op::IndexSetField { op: None, .. } => self.fast(st, None),
             Op::CompNext { base, var, exit } => self.comp_next(st, base, var, exit, false),
             Op::CompMore { base, var, body } => self.comp_next(st, base, var, body, true),
             Op::CompPrep { base, range, .. } => {
