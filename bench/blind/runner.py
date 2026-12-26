@@ -66,6 +66,8 @@ def check(root, mode, *nodes):
             timeout=420 if mode == "suite" else 60,
             check=False,
         )
+        if p.returncode == 137:
+            return {"code": 137, "counts": {}, "failed": []}
         if p.returncode:
             raise RuntimeError("container", p.returncode, p.stderr[-230:])
         return json.loads(p.stdout)
@@ -121,6 +123,8 @@ def control(case, root):
 def run(action):
     with open("result.jsonl", "x") as out:
         for i, case in enumerate(CASES):
+            if os.environ.get("ONLY_CASE") and case["fix"] != os.environ["ONLY_CASE"]:
+                continue
             if i % 5 != int(os.environ["SHARD"]):
                 continue
             if case["test"].endswith("/conftest.py"):

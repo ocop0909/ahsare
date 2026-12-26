@@ -1,7 +1,7 @@
 name: NetworkX repository trial
 on:
   push:
-    branches: [blind/controls, blind/repair, blind/extra-controls, blind/extra-repair]
+    branches: [blind/controls, blind/repair, blind/extra-controls, blind/extra-repair, blind/extra-retry]
 permissions:
   contents: read
 jobs:
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0,1,2,3,4]
+        shard: ${{ fromJSON(github.ref_name == 'blind/extra-retry' && '[0]' || '[0,1,2,3,4]') }}
     env:
       SHARD: ${{ matrix.shard }}
     steps:
@@ -39,11 +39,16 @@ jobs:
             git clone -q --bare --shallow-since=2023-01-01 https://github.com/networkx/networkx.git "$RUNNER_TEMP/nx.git"
           fi
       - run: docker build -t blind-nx bench/blind
+      - name: Limit the memory retry to the interrupted case
+        if: github.ref_name == 'blind/extra-retry'
+        run: echo "ONLY_CASE=76f51e4f11c9ff99ed080ca536fbd4735bbfae3f" >> "$GITHUB_ENV"
       - name: Run controls
-        if: endsWith(github.ref_name, 'controls')
-        run: python3 bench/blind/runner.py
+        if: endsWith(github.ref_name, 'controls') || github.ref_name == 'blind/extra-retry'
+        run: |
+          python3 bench/blind/runner.py
+          if [[ "$GITHUB_REF_NAME" == blind/extra-retry ]]; then mv result.jsonl control.jsonl; fi
       - name: Repair from a failing test without the answer or target path
-        if: endsWith(github.ref_name, 'repair')
+        if: endsWith(github.ref_name, 'repair') || github.ref_name == 'blind/extra-retry'
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
@@ -68,4 +73,6 @@ jobs:
         if: always()
         with:
           name: nx-${{ matrix.shard }}
-          path: result.jsonl
+          path: |
+            result.jsonl
+            control.jsonl

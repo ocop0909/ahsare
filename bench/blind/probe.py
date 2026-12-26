@@ -3,6 +3,7 @@
 import contextlib
 import json
 import os
+import resource
 import shutil
 import sys
 import tomllib
@@ -38,6 +39,9 @@ if Path("packaging").is_dir() or Path("src/packaging").is_dir():
     assert packaging.__file__.startswith(root + "/")
 
 prefix = root + "/"
+# Keep an eager consumer of an infinite iterator below the container ceiling.
+if Path("more_itertools").is_dir():
+    resource.setrlimit(resource.RLIMIT_AS, (768 * 1024**2, 768 * 1024**2))
 mode = sys.argv[1]
 outcomes = Counter()
 failed = []
