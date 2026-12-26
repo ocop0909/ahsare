@@ -2616,7 +2616,7 @@ impl<'c> Builder<'c> {
     /// The statement `s`, a store under `root`, when it is `m[k] = (m[k] else d) op n` with
     /// names for `m` and `k` and an Int literal `n`.
     fn bump(&mut self, s: &IndexSet, root: Src) -> Option<Bump> {
-        if s.op.is_some() || self.map.is_some() {
+        if self.map.is_some() {
             return None;
         }
         let src = |e: &Ex| match e {
@@ -2639,6 +2639,23 @@ impl<'c> Builder<'c> {
                 (tuple[0], tuple)
             }
         };
+        // `m[k] += n` (`-=`, `*=`) with an Int literal `n`: the key must be there, so a key
+        // the map has not takes the statement as written (a `defaultdict` makes it there)
+        // (docs/DESIGN_V198.md).
+        if let Some(cop) = s.op {
+            let op = cop.bin_op();
+            let Ex::Const(Value::Int(rhs)) = &s.value else {
+                return None;
+            };
+            return matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul).then_some(Bump {
+                root,
+                key,
+                tuple,
+                op,
+                rhs: *rhs,
+                miss: None,
+            });
+        }
         let Ex::Bin(op, pair) = &s.value else {
             return None;
         };
