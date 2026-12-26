@@ -1353,6 +1353,9 @@ pub(crate) struct Bump {
     tuple: Box<[Src]>,
     op: BinOp,
     rhs: i64,
+    /// A name `n` stands for, read when the statement runs: it must hold a whole number
+    /// (docs/DESIGN_V198.md).
+    rhs_name: Option<Src>,
     /// The whole number the `else` side gives for a key the map has not, when it is one.
     miss: Option<i64>,
 }
@@ -1373,7 +1376,12 @@ fn loop_item(list: &mut Value, at: usize) -> Value {
 /// `m[k] = (m[k] else miss) op rhs` on a map that may change in place and a text key: done
 /// (`true`) when the key holds a whole number, or is new and the `else` side is one.
 #[inline]
-fn bump_held(bump: &Bump, map: &mut std::sync::Arc<crate::dict::Dict>, key: &crate::Text) -> bool {
+fn bump_held(
+    bump: &Bump,
+    rhs: i64,
+    map: &mut std::sync::Arc<crate::dict::Dict>,
+    key: &crate::Text,
+) -> bool {
     if key.starts_with(crate::map_keys::MARK) {
         return false;
     }
@@ -1381,7 +1389,7 @@ fn bump_held(bump: &Bump, map: &mut std::sync::Arc<crate::dict::Dict>, key: &cra
         return false;
     };
     match map.get_mut(key.as_str()) {
-        Some(Value::Int(n)) => match int_op(bump.op, *n, bump.rhs) {
+        Some(Value::Int(n)) => match int_op(bump.op, *n, rhs) {
             Some(Value::Int(sum)) => {
                 *n = sum;
                 true
@@ -1389,7 +1397,7 @@ fn bump_held(bump: &Bump, map: &mut std::sync::Arc<crate::dict::Dict>, key: &cra
             _ => false,
         },
         Some(_) => false,
-        None => match bump.miss.and_then(|d| int_op(bump.op, d, bump.rhs)) {
+        None => match bump.miss.and_then(|d| int_op(bump.op, d, rhs)) {
             Some(sum @ Value::Int(_)) => {
                 map.insert(key.clone(), sum);
                 true
@@ -1409,9 +1417,16 @@ fn bump_any(
     slots: &[Value],
     consts: &[Value],
 ) -> bool {
+    let rhs = match bump.rhs_name {
+        None => bump.rhs,
+        Some(src) => match peek(script, slots, consts, src) {
+            Some(Value::Int(n)) => *n,
+            _ => return false,
+        },
+    };
     if bump.tuple.is_empty() {
         return match peek(script, slots, consts, bump.key) {
-            Some(Value::Str(key)) => bump_held(bump, map, key),
+            Some(Value::Str(key)) => bump_held(bump, rhs, map, key),
             // A whole-number key, searched for as its number.
             Some(Value::Int(key)) => {
                 let Some(map) = crate::value::may_change(map) else {
@@ -1419,7 +1434,7 @@ fn bump_any(
                 };
                 match map.find_int(*key) {
                     Some(at) => match map.value_at_mut(at) {
-                        Some(Value::Int(n)) => match int_op(bump.op, *n, bump.rhs) {
+                        Some(Value::Int(n)) => match int_op(bump.op, *n, rhs) {
                             Some(Value::Int(sum)) => {
                                 *n = sum;
                                 true
@@ -1428,7 +1443,7 @@ fn bump_any(
                         },
                         _ => false,
                     },
-                    None => match bump.miss.and_then(|d| int_op(bump.op, d, bump.rhs)) {
+                    None => match bump.miss.and_then(|d| int_op(bump.op, d, rhs)) {
                         Some(sum @ Value::Int(_)) => {
                             map.put_int(*key, sum);
                             true
@@ -1453,7 +1468,7 @@ fn bump_any(
     crate::map_keys::with_int_tuple_key(ns[..bump.tuple.len()].iter().copied(), |k| {
         match map.find_formless(k) {
             Some(at) => match map.value_at_mut(at) {
-                Some(Value::Int(n)) => match int_op(bump.op, *n, bump.rhs) {
+                Some(Value::Int(n)) => match int_op(bump.op, *n, rhs) {
                     Some(Value::Int(sum)) => {
                         *n = sum;
                         true
@@ -1462,7 +1477,7 @@ fn bump_any(
                 },
                 _ => false,
             },
-            None => match bump.miss.and_then(|d| int_op(bump.op, d, bump.rhs)) {
+            None => match bump.miss.and_then(|d| int_op(bump.op, d, rhs)) {
                 Some(sum @ Value::Int(_)) => {
                     let at = map.place_formless(k);
                     if let Some(slot) = map.value_at_mut(at) {
@@ -2633,7 +2648,7 @@ impl<'c> Builder<'c> {
     /// The statement `s`, a store under `root`, when it is `m[k] = (m[k] else d) op n` with
     /// names for `m` and `k` and an Int literal `n`.
     fn bump(&mut self, s: &IndexSet, root: Src) -> Option<Bump> {
-        if s.op.is_some() || self.map.is_some() {
+        if self.map.is_some() {
             return None;
         }
         let src = |e: &Ex| match e {
@@ -2656,12 +2671,31 @@ impl<'c> Builder<'c> {
                 (tuple[0], tuple)
             }
         };
+        // `m[k] += n` (`-=`, `*=`) with an Int literal `n`: the key must be there, so a key
+        // the map has not takes the statement as written (a `defaultdict` makes it there)
+        // (docs/DESIGN_V198.md).
+        // `n`: an Int literal, or a name read when the statement runs.
+        let amount = |e: &Ex| match e {
+            Ex::Const(Value::Int(n)) => Some((*n, None)),
+            e => src(e).map(|name| (0, Some(name))),
+        };
+        if let Some(cop) = s.op {
+            let op = cop.bin_op();
+            let (rhs, rhs_name) = amount(&s.value)?;
+            return matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul).then_some(Bump {
+                root,
+                key,
+                tuple,
+                op,
+                rhs,
+                rhs_name,
+                miss: None,
+            });
+        }
         let Ex::Bin(op, pair) = &s.value else {
             return None;
         };
-        let Ex::Const(Value::Int(rhs)) = &pair[1] else {
-            return None;
-        };
+        let (rhs, rhs_name) = amount(&pair[1])?;
         let c = match &pair[0] {
             Ex::CallFn(c) => c,
             // `m[k] = m.get(k, d) op n`, as Python programs write it: the method `get` gives
@@ -2680,7 +2714,8 @@ impl<'c> Builder<'c> {
                     key,
                     tuple,
                     op: *op,
-                    rhs: *rhs,
+                    rhs,
+                    rhs_name,
                     miss: Some(*d),
                 });
             }
@@ -2717,7 +2752,8 @@ impl<'c> Builder<'c> {
             key,
             tuple,
             op: *op,
-            rhs: *rhs,
+            rhs,
+            rhs_name,
             miss: match y {
                 Ex::Const(Value::Int(d)) => Some(*d),
                 _ => None,

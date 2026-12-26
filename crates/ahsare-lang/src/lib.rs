@@ -286,6 +286,8 @@ mod v192_tests;
 #[cfg(test)]
 mod v197_tests;
 #[cfg(test)]
+mod v201_tests;
+#[cfg(test)]
 mod v165_tests;
 #[cfg(test)]
 mod v168_tests;
@@ -335,6 +337,8 @@ mod v194_tests;
 mod v196_tests;
 #[cfg(test)]
 mod v198_tests;
+#[cfg(test)]
+mod v200_tests;
 #[cfg(test)]
 mod v69_tests;
 #[cfg(test)]
