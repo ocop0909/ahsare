@@ -17,22 +17,22 @@ fn c_of(src: &str) -> String {
     crate::aot_dyn::emit_dynamic_c99(&program, "rec.py").unwrap()
 }
 
-const FIB: &str = "def fib(n):
-    if n < 2:
-        return n
-    return fib(n - 1) + fib(n - 2)
+const FIB: &str = "def depth(n, k):
+    if n <= 0:
+        return k
+    return depth(n - 1, k + n % 7)
 def up(n, acc):
     if n >= 50:
         return acc
     return up(n + 1, acc * 3 + n)
-print(fib(25), up(0, 1))
+print(depth(40, 0), up(0, 1))
 ";
 
 #[test]
 fn a_counter_passed_to_the_same_function_stays_plain() {
     let src = python(FIB);
     let c = c_of(&src);
-    assert!(c.contains("f_fib(int64_t a0)"), "{c}");
+    assert!(c.contains("f_depth(int64_t a0, int64_t a1)"), "{c}");
     // `acc * 3` grows at every call: that parameter is a value that can pass 64 bits.
     assert!(c.contains("f_up(int64_t a0, AV a1)"), "{c}");
     if !native_toolchain_ready() {
