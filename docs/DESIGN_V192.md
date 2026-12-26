@@ -41,11 +41,23 @@ VM does not take) calls `all`/`any` of the list, as before.
 
 ## Numbers
 
-`bench/pyspeed/gen_take.py`, fastest of 9 runs, wall ms: NUMS
+`bench/pyspeed/gen_take.py`, fastest of 3 runs in the bench survey, wall ms: 240 → 74
+(Python 138). Its prime generator alone: 213 → 47 ms with machine code, 1,986 → 229 ms
+without (Python 117). Built: 15 ms.
 
 ## Checked
 
-CHECKS
+- 400 random programs of `all`/`any` over generators of lists, ranges, texts, maps, sets,
+  tuples, `.items()`, `enumerate`, `zip` and endless generators, with conditions, functions
+  that record each element and raise at one of them, and a program's own `all`: programs
+  whose output differs from Python's went from 88 to 9 (the 9 are a program's own `all`
+  handed a generator, older than this change), the same in the interpreter, with machine
+  code from the first pass and by default; none that matched Python before differs now.
+  150 of them built: one differs from Python, none differs where main's built program did
+  not.
+- The full bench survey, 422 programs with `bench/parallel`: same output; `gen_take.py`
+  240 → 74 ms, nothing slower beyond noise.
+- `cargo test -p ahsare-lang`: all pass (new v192_tests.rs).
 
 ## Left
 
