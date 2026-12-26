@@ -124,6 +124,11 @@ pub(crate) const CATCHQ_FN: &str = "__py_catchq";
 pub(crate) const KEY2_FN: &str = "__py_key2";
 /// The same of three arguments, each in `0..2^20`: `(a * 2^20 + b) * 2^20 + c`.
 pub(crate) const KEY3_FN: &str = "__py_key3";
+/// `s.strip(chars)`, `s.lstrip(chars)`, `s.rstrip(chars)`: `chars` is a text of the characters
+/// to take off, or `()` for Python's whitespace (docs/DESIGN_V178.md).
+pub(crate) const STRIP_FN: &str = "__py_strip";
+pub(crate) const LSTRIP_FN: &str = "__py_lstrip";
+pub(crate) const RSTRIP_FN: &str = "__py_rstrip";
 
 /// Whether a function of this file reads or changes files: it needs `uses FS`.
 pub(crate) fn needs_files(name: &str) -> bool {
@@ -224,6 +229,7 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
         FIRSTKEY_FN => 1,
         DDICT_FN | DDNEW_FN | APPEND_FN | FILL_FN | IS_FN | BOR_FN | BAND_FN | BXOR_FN
         | IXOR_FN | IAND_FN | SHL_FN | SHR_FN | MARK_FN | WHY_FN | MOD_FN | FDIV_FN | KEY2_FN => 2,
+        STRIP_FN | LSTRIP_FN | RSTRIP_FN => 2,
         SET_FN | TUPLE_FN | WHAT_FN | SETGENB_FN | DICTOF_FN => 1,
         SETSLICE_FN => 4,
         RX_ESCAPE => 1,
@@ -243,6 +249,96 @@ pub(crate) fn arity(name: &str) -> Option<usize> {
 
 pub(crate) fn is_builtin(name: &str) -> bool {
     name.starts_with("__py_") && arity(name).is_some()
+}
+
+/// Whether Python's `str.isspace` holds for `c`: Unicode's white space and the four
+/// separators `\x1c` to `\x1f`.
+pub(crate) fn python_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// [`STRIP_FN`], [`LSTRIP_FN`], [`RSTRIP_FN`] on the text `s`.
+fn strip(name: &str, s: &Value, chars: &Value) -> Result<Value, LangError> {
+    let method = name.trim_start_matches("__py_");
+    if let Value::List(l) = s {
+        if l.shape().is_bytes() {
+            return strip_bytes(name, l, chars);
+        }
+    }
+    let Value::Str(text) = s else {
+        return Err(err(format!(
+            "AttributeError: '{}' object has no attribute '{method}'",
+            kind_name(s)
+        )));
+    };
+    let t = text.as_str();
+    let cut = |keep: &dyn Fn(char) -> bool| match name {
+        LSTRIP_FN => t.trim_start_matches(|c| !keep(c)),
+        RSTRIP_FN => t.trim_end_matches(|c| !keep(c)),
+        _ => t.trim_matches(|c| !keep(c)),
+    };
+    let out = match chars {
+        Value::Unit => cut(&|c| !python_space(c)),
+        Value::Str(set) => {
+            let set = set.as_str();
+            if set.is_ascii() {
+                let bytes = set.as_bytes();
+                cut(&|c| !(c.is_ascii() && bytes.contains(&(c as u8))))
+            } else {
+                cut(&|c| !set.contains(c))
+            }
+        }
+        _ => return Err(err(format!("TypeError: {method} arg must be None or str"))),
+    };
+    Ok(if out.len() == t.len() {
+        s.clone()
+    } else {
+        Value::Str(crate::Text::from(out))
+    })
+}
+
+/// [`strip`] of `bytes` or a `bytearray`: the bytes of `chars`, or Python's ASCII whitespace.
+fn strip_bytes(name: &str, l: &crate::list::List, chars: &Value) -> Result<Value, LangError> {
+    let drop: Vec<i64> = match chars {
+        Value::Unit => vec![9, 10, 11, 12, 13, 32],
+        Value::List(c) if c.shape().is_bytes() => c
+            .iter()
+            .filter_map(|v| match v {
+                Value::Int(n) => Some(n),
+                _ => None,
+            })
+            .collect(),
+        other => {
+            return Err(err(format!(
+                "TypeError: a bytes-like object is required, not '{}'",
+                kind_name(other)
+            )))
+        }
+    };
+    let items: Vec<i64> = l
+        .iter()
+        .map(|v| match v {
+            Value::Int(n) => n,
+            _ => -1,
+        })
+        .collect();
+    let gone = |b: &i64| drop.contains(b);
+    let mut lo = 0;
+    let mut hi = items.len();
+    if name != RSTRIP_FN {
+        while lo < hi && gone(&items[lo]) {
+            lo += 1;
+        }
+    }
+    if name != LSTRIP_FN {
+        while hi > lo && gone(&items[hi - 1]) {
+            hi -= 1;
+        }
+    }
+    Ok(Value::List(
+        crate::list::List::from_items(crate::list::Items::Int(items[lo..hi].to_vec()))
+            .shaped(l.shape()),
+    ))
 }
 
 /// [`KEY2_FN`], [`KEY3_FN`]: one number for small whole numbers, the list of the
@@ -712,6 +808,7 @@ pub(crate) fn call_with_arity(
         SETSTEP_FN => set_step(&args[0], &args[1], &args[2], &args[3], &args[4]),
         MOD_FN => python_mod(&args[0], &args[1]),
         KEY2_FN | KEY3_FN => Ok(cache_key(args)),
+        STRIP_FN | LSTRIP_FN | RSTRIP_FN => strip(name, &args[0], &args[1]),
         FDIV_FN => python_fdiv(&args[0], &args[1]),
         GENB_FN => GEN_BUDGET.with(|b| match b.replace(0) {
             0 => Err(err(ENDLESS_UNASKED.to_string())),

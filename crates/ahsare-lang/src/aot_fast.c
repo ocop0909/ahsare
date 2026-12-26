@@ -960,6 +960,72 @@ AHS_FN AV ahs_f___py_key3(AV a, AV b, AV c) {
     args[2] = c;
     return ahs_cache_key(args, 3, 20);
 }
+/* The code point that starts at `p` (at most `n` bytes there) of valid UTF-8, and its length. */
+static uint32_t ahs_utf8_at(const unsigned char *p, size_t n, size_t *len) {
+    if (p[0] < 0x80 || n < 2) { *len = 1; return p[0]; }
+    if (p[0] < 0xE0) { *len = 2; return ((uint32_t)(p[0] & 0x1F) << 6) | (p[1] & 0x3F); }
+    if (p[0] < 0xF0 || n < 4) {
+        *len = 3;
+        return ((uint32_t)(p[0] & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+    }
+    *len = 4;
+    return ((uint32_t)(p[0] & 0x07) << 18) | ((uint32_t)(p[1] & 0x3F) << 12) |
+           ((uint32_t)(p[2] & 0x3F) << 6) | (p[3] & 0x3F);
+}
+/* Python's `str.isspace` of one code point (`python_space` in pyrt.rs). */
+static int ahs_py_space(uint32_t c) {
+    return (c >= 0x09 && c <= 0x0D) || (c >= 0x1C && c <= 0x20) || c == 0x85 || c == 0xA0 ||
+           c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 ||
+           c == 0x202F || c == 0x205F || c == 0x3000;
+}
+/* Whether the code point `c` is one of the characters of `set` (`n` bytes of UTF-8). */
+static int ahs_in_chars(uint32_t c, const unsigned char *set, size_t n) {
+    size_t i = 0, len;
+    while (i < n) {
+        if (ahs_utf8_at(set + i, n - i, &len) == c) return 1;
+        i += len;
+    }
+    return 0;
+}
+/* `s.strip(chars)` (`which` 0), `lstrip` (1), `rstrip` (2): `chars` a text or `None` for
+   Python's whitespace (`strip` in pyrt.rs). */
+static AV ahs_py_strip(AV s, AV chars, int which, const char *method) {
+    const unsigned char *p, *set = NULL;
+    size_t n, nset = 0, lo = 0, hi, len;
+    if (s.tag != AT_STR)
+        ahs_fail("AttributeError: '%s' object has no attribute '%s'", ahs_kind_name(s), method);
+    if (chars.tag == AT_STR) {
+        set = (const unsigned char *)chars.u.s->data;
+        nset = chars.u.s->len;
+    } else if (chars.tag != AT_UNIT) {
+        ahs_fail("TypeError: %s arg must be None or str", method);
+    }
+    p = (const unsigned char *)s.u.s->data;
+    n = s.u.s->len;
+    hi = n;
+    if (which != 2) {
+        while (lo < hi) {
+            uint32_t c = ahs_utf8_at(p + lo, hi - lo, &len);
+            if (!(set ? ahs_in_chars(c, set, nset) : ahs_py_space(c))) break;
+            lo += len;
+        }
+    }
+    if (which != 1) {
+        while (hi > lo) {
+            size_t at = hi - 1;
+            uint32_t c;
+            while (at > lo && (p[at] & 0xC0) == 0x80) at--;
+            c = ahs_utf8_at(p + at, hi - at, &len);
+            if (!(set ? ahs_in_chars(c, set, nset) : ahs_py_space(c))) break;
+            hi = at;
+        }
+    }
+    if (lo == 0 && hi == n) return ahs_retain(s);
+    return ahs_str_new((const char *)p + lo, hi - lo);
+}
+AHS_FN AV ahs_f___py_strip(AV s, AV chars) { return ahs_py_strip(s, chars, 0, "strip"); }
+AHS_FN AV ahs_f___py_lstrip(AV s, AV chars) { return ahs_py_strip(s, chars, 1, "lstrip"); }
+AHS_FN AV ahs_f___py_rstrip(AV s, AV chars) { return ahs_py_strip(s, chars, 2, "rstrip"); }
 /* `(a - ((a % k) + k) % k) / k` of a value whose kind is known only when the program runs:
    Python's `a // k` (`floored_div_general` in vm.rs). */
 AHS_FN AV ahs_py_floordivk(AV a, int64_t k) {
