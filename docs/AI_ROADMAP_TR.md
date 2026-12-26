@@ -4,7 +4,7 @@ Bir geliştirici ham veriden başlayıp öğrenen bir sistemi yalnızca Ahsare k
 
 [İlk sinir ağı ve iki bloklu Transformer](../examples/ai/README.md) sıfırdan eğitiliyor. Model kaynaklarının tümü Ahsare dilinde. Derleyici ve çalışma zamanı Rust kullanıyor.
 
-[Deney kayıtları, sınırlar ve tekrar komutları](AI_RESULTS_TR.md) her hedefin hangi girdilerle sınandığını gösterir. İşaretler yalnızca bu örneklerde doğrulanan kapsamı belirtir. 60 hedefin her biri için kapsamı belirli bir deney geçti. 50. hedefte Metal ile çalışan iki izdüşümlü çekirdek karşılaştırıldı. Transformer eğitimi CPU üzerinde çalışıyor.
+[Deney kayıtları, sınırlar ve tekrar komutları](AI_RESULTS_TR.md) her hedefin hangi girdilerle sınandığını gösterir. İşaretler yalnızca bu örneklerde doğrulanan kapsamı belirtir. 60 hedefin her biri için kapsamı belirli bir deney geçti. 50. hedefte Metal ile çalışan iki izdüşümlü çekirdek karşılaştırıldı. İlk deneyde Transformer eğitimi CPU üzerinde çalıştı. [İkinci aşamada](AI_SCALE_TR.md) matris çarpımları Metal üzerinde de sınandı. Tam eğitim adımını GPU belleğinde tutmak, yeni konulara aktarımı iyileştirmek ve daha geniş bağımsız veriyle ölçmek açık işlerdir.
 
 ## 1. Tensörleri dilin anlayabileceği hâle getirmek
 

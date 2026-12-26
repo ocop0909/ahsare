@@ -50,6 +50,13 @@ if [[ $width == 8 ]]; then
     reject E_RECORD_ORDER export <"$dir/bad"
     sed '$d' "$dir/first" >"$dir/bad"
     reject E_TRUNCATED export <"$dir/bad"
+    { cat "$dir/first"; echo '[]'; } >"$dir/bad"
+    reject E_EXTRA_RECORD export <"$dir/bad"
+    sed '2c\
+[0,0,[[1.0]]]' "$dir/first" >"$dir/bad"
+    reject E_SHAPE export <"$dir/bad"
+    sed '$s/"end"/"bad"/' "$dir/first" >"$dir/bad"
+    reject E_FOOTER export <"$dir/bad"
     reject E_WIDTH plan lm_train.txt 385 16 789
     reject E_PLAN plan lm_train.txt 8 0 789
     reject E_PLAN plan lm_train.txt 8 16 0

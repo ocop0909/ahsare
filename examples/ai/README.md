@@ -1,5 +1,9 @@
 # Ahsare ile yapay zekâ yazmak
 
+Model kodu [yerel ai paketinde](../../lib/ai/README.md) bulunur. Bu dizindeki `ahsare.toml` paketi göreli yolla yükler. Örnekleri kopyalarken iki dizini ve aralarındaki yolu koruyun.
+
+[Eğitime ara vermek ve devam etmek](../../docs/AI_SCALE_TR.md) için [session.ahs](session.ahs) kullanın. `plan` parametre sayısını hesaplar. `start` ve `resume` tam eğitim kaydını, `export` yalnız ağırlıkları ve üst veriyi yazar. `score` ve `generate` iki kaydı da okur.
+
 ## Türkçe metinden iki bloklu bir Transformer eğitme
 
 Bu dizinde veri kodlama, ters yönde türev, dikkat, AdamW, model kaydı, puanlama ve üretim Ahsare kaynaklarından çalışır. Geliştirme dalının hazır yorumlayıcısını kullanın. Örnek küçük bir eğitim deneyidir.
@@ -21,10 +25,10 @@ Kendi veriniz için UTF-8 dosyanızda 2–128 dolu satır, her satırda en fazla
 
 | İncelenecek parça | Kaynak |
 |---|---|
-| Matrisler ve otomatik türev | [tensor](tensor.ahs), [autodiff](autodiff.ahs) |
-| Karakter, UTF-8 ve ayrı BPE deneyi | [transformer](transformer.ahs), [codec](codec.ahs) |
-| Dikkat ve eğitim | [attention](attention.ahs), [optim](optim.ahs) |
-| Üretim ve model sınırları | [sampling](sampling.ahs), [model_io](model_io.ahs), [decisions](decisions.ahs) |
+| Matrisler ve otomatik türev | [tensor](../../lib/ai/tensor.ahs), [autodiff](../../lib/ai/autodiff.ahs) |
+| Karakter, UTF-8 ve ayrı BPE deneyi | [transformer](../../lib/ai/transformer.ahs), [codec](../../lib/ai/codec.ahs) |
+| Dikkat ve eğitim | [attention](../../lib/ai/attention.ahs), [optim](../../lib/ai/optim.ahs) |
+| Üretim ve model sınırları | [sampling](../../lib/ai/sampling.ahs), [model_io](../../lib/ai/model_io.ahs), [decisions](decisions.ahs) |
 | Sentetik görüntü ve ses | [signals](signals.ahs), [sınamalar](signals_test.ahs) |
 
 ## İlk örnek · İki sözcükten üçüncüsünü bulma
@@ -67,7 +71,7 @@ ahsare run --interp --no-return-value predict.ahs "$work/control.json" ben şimd
 
 ### İçerik ve sınırlar
 
-- [network.ahs](network.ahs) sabit tohumlu başlangıç, iki tam bağlı katman, tanh, kararlı softmax, çapraz entropi, analitik geri yayılım ve örnek başına gradyan inişi içerir.
+- [network.ahs](../../lib/ai/network.ahs) sabit tohumlu başlangıç, iki tam bağlı katman, tanh, kararlı softmax, çapraz entropi, analitik geri yayılım ve örnek başına gradyan inişi içerir.
 - [words.ahs](words.ahs) ilk iki konum için ayrı sözlükler oluşturur. Her girdi vektöründe iki konum etkindir. Çıkış sözlüğü üçüncü sütundan gelir. Bilinmeyen girdi sözcüğü hata verir.
 - [train.ahs](train.ahs) örnekte 7 giriş, 6 gizli birim, 3 çıkış ve 69 öğrenilebilir parametre kullanır. Tohum 831, tur sayısı 24 ve öğrenme hızı 0,12. Linux yorumlayıcısında ortalama eğitim kaybı 1,30543'ten 0,02333'e indi.
 - [verify.ahs](verify.ahs) ayrı bir 2 → 4 → 2 ağının 22 türevini merkezî farkla sınar. Gözlenen en büyük mutlak hata yaklaşık 1,99 × 10⁻¹¹. XOR'un dört eğitim örneğindeki kayıp 0,80488'den 0,06050'ye indi. Dördü de doğru sınıflandı.

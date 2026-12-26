@@ -16,5 +16,6 @@ run data_check.ahs corpus/train.txt corpus/validation.txt corpus/transfer.txt
 for seed in 123 456 789; do
     run session.ahs start corpus/train.txt 64 576 "$seed" 576 >"$work/full"
     run session.ahs export <"$work/full" >"$work/weights"
+    run transfer.ahs corpus/train.txt corpus/test.txt <"$work/weights"
     run transfer.ahs corpus/train.txt corpus/transfer.txt <"$work/weights"
 done

@@ -1,9 +1,9 @@
 import "transformer"
 
-# Additive smoothing with alpha=1/2 for each possible next character.
-# ID 0 is the start marker. The score excludes the end token, like
-# language_score and unigram.
-fn bigram_loss(train: List, docs: List, vocab: List) -> Float:
+# Additive smoothing, alpha=1/2, conditioned on the previous character.
+# ID 0 starts the document. Like unigram, the baseline predicts only
+# characters and is scored without the final stop symbol.
+fn bigram_table(train: List, vocab: List) -> List:
     let n = len(vocab)
     var counts = [[0]*n]*n
     var totals = [0]*n
@@ -13,15 +13,48 @@ fn bigram_loss(train: List, docs: List, vocab: List) -> Float:
             counts[prev][id] += 1
             totals[prev] += 1
             prev = id
+    var table = []
+    for i in 0..n:
+        let denom = float(totals[i])+0.5*float(n-1)
+        table.push([0.0]+[(float(c)+0.5)/denom for c in counts[i][1:n]])
+    return table
+
+fn bigram_loss(train: List, docs: List, vocab: List) -> Float:
+    let table = bigram_table(train,vocab)
     var loss_value = 0.0
     var bytes = 0
     for doc in docs:
         var prev = 0
         for id in tokenize_chars(doc,vocab):
-            let numer = float(counts[prev][id])+0.5
-            let denom = float(totals[prev])+0.5*float(n-1)
-            loss_value -= log(numer/denom)
+            loss_value -= log(table[prev][id])
             prev = id
         bytes += len(utf8_bytes(doc))
     assert bytes>0, "empty evaluation"
     return loss_value/float(bytes)
+
+# Each document starts with equal prior weight. The two cumulative
+# losses in 'past' must contain only previously observed characters.
+fn mix_next(past: List, neural: List, baseline: List) -> List:
+    assert len(past)==2 and len(neural)==len(baseline), "E_MIX_SHAPE"
+    let w = softmax([-past[0],-past[1]])
+    return [w[0]*neural[i]+w[1]*baseline[i] for i in 0..len(neural)]
+
+fn compare_predictors(params: List, table: List, vocab: List, doc: String) -> List:
+    let ids = tokenize_chars(doc,vocab)
+    let scores = logits_for(params,[0]+ids)
+    var past = [0.0,0.0]
+    var mixed = 0.0
+    var prev = 0
+    for i in 0..len(ids):
+        let neural = softmax(scores[i])
+        let baseline = table[prev]
+        let predicted = mix_next(past,neural,baseline)
+        let id = ids[i]
+        mixed -= log(predicted[id])
+        past[0] -= log(neural[id])
+        past[1] -= log(baseline[id])
+        prev = id
+    let best = min(past)
+    let expected = best+log(2.0)-log(1.0+exp(-abs(past[0]-past[1])))
+    assert abs(mixed-expected)<0.000001, "E_MIX_LOSS"
+    return [past[0],past[1],mixed]

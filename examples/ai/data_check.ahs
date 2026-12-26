@@ -16,5 +16,16 @@ fn main() uses FS:
             assert not similar(docs[i],docs[j]), "near duplicates {i}, {j}"
     print("documents",len(train),len(valid),len(test),"vocabulary",len(vocab),"all tokens",tokens)
     assert abs(bigram_loss(["ab"],["aa"],["","a","b"])+log(0.75*0.25)/2.0)<0.000001, "bigram fixture"
+    let table = bigram_table(train,vocab)
+    for row in table:
+        assert abs(sum(row)-1.0)<0.000001, "bigram normalization"
+    let neural = [0.25,0.75]
+    let base = [0.75,0.25]
+    assert mix_next([0.0,0.0],neural,base)==[0.5,0.5], "equal prior"
+    let next = mix_next([log(4.0),0.0],neural,base)
+    assert abs(next[0]-0.65)<0.000001 and abs(sum(next)-1.0)<0.000001, "posterior"
+    let tiny = decoder(len(vocab),8,789)
+    let trial = compare_predictors(tiny,table,vocab,valid[0])
+    assert trial[2]<=min(trial[0],trial[1])+log(2.0)+0.000001, "mixture bound"
     print("validation unigram/bigram",unigram(train,valid,vocab),bigram_loss(train,valid,vocab))
     print("test unigram/bigram",unigram(train,test,vocab),bigram_loss(train,test,vocab))

@@ -55,6 +55,7 @@ Ahsare is also a language of its own, with static checks Python does not have, p
 
 **In development for [0.4.0-alpha.14](docs/releases/0.4.0-alpha.14.md)**
 
+- [Build a model with the local AI package](lib/ai/README.md). Plan a training run, resume AdamW and export weights. [Scale trials](docs/AI_SCALE_TR.md) cover up to 2,383,104 parameters, optional GPU matrix products and a failed transfer test.
 - [Train a two-block Transformer in Ahsare](examples/ai/README.md) from eight Turkish sentences. The example uses reverse-mode differentiation, AdamW and cached decoding. See [the experiments and limits](docs/AI_RESULTS_TR.md) and [60 goals in Turkish](docs/AI_ROADMAP_TR.md).
 - [Run local checks and edits](docs/LOCAL.md) with `ahsare local`. [24 acceptance checks](docs/LOCAL_CHECKS.md) cover integer rules, combined edits and supported bilingual requests without inference.
 
@@ -377,6 +378,8 @@ The whole syntax on one page, as one program the test suite runs, is [docs/QUICK
 
 ## Türkçe özet
 
+[Ahsare yapay zekâ paketi](lib/ai/README.md) ile eğitim durumunu kaydedip kaldığınız yerden devam edebilirsiniz. [Ölçek deneyleri](docs/AI_SCALE_TR.md) iki milyonu aşan modellerin hangi sınamalarda basit bir tahmin yönteminin gerisinde kaldığını gösterir.
+
 [Ahsare ile küçük bir Transformer eğitin](examples/ai/README.md), [60 hedefi](docs/AI_ROADMAP_TR.md) ve [deney sonuçlarını](docs/AI_RESULTS_TR.md) inceleyin. [Yerel işlemler](docs/LOCAL.md) desteklenen kuralları model çağırmadan çözer.
 
 - **Amaç:** Yapay zekânın yazdığı ve okuduğu kodun token maliyetini düşüren, Python kadar okunur bir dil. 28 ölçüm görevinde Python'dan **%31 daha az** token harcıyor ve 28 görevin hepsinde Python'dan kısa. JavaScript'ten %46, Rust'tan %52, C'den %71 daha az harcıyor (`o200k_base`, gerçek tokenizer). Bu ölçüm elle, dilin kısa biçimleriyle yazılmış çözümler içindir; ajan denemelerinde modellerin yazdığı programlar Python ikizleri kadar uzun çıktı (1,05 kat, [docs/DESIGN_V13.md](docs/DESIGN_V13.md)).
@@ -485,6 +488,7 @@ cargo build --release -p ahsare-cli
 | `ahsare tokenize <tokenizer.json> "text"` | Encodes text with a Hugging Face `tokenizer.json` and shows the IDs, pieces and round trip. |
 | `ahsare kernel-check <file.ahs>` | Verifies symbolic shapes, lowers to the IR and prints a **per-backend support list** (reference / C99 / WGSL / CUDA), plus a heuristic token estimate, compared with PyTorch only when the kernel computes the reference FFN. |
 | `ahsare gpu-emit <file.ahs> --target wgsl\|cuda [-o out]` | Emits WGSL or CUDA source (ternary `t158`, 1-2 projections only). The CUDA wrapper `launch_ahsare_cuda_<name>` returns an `int` error code. |
+| `ahsare run --interp --gpu-matmul FILE` | Run interpreter matrix products on a compatible GPU in f32. Reports the adapter and successful product count on stderr. |
 | `ahsare gpu-bench [--batch N] [--dim N] [--hidden N] [--require-gpu]` | Reports the adapter class. Default mode permits software execution. `--require-gpu` or `AHSARE_REQUIRE_GPU=1` accepts only driver-reported integrated or discrete GPUs. Runs the very shader `gpu-emit` produces on a real `wgpu` device and checks the output against the CPU reference. Reports host dispatch-latency percentiles (20 warmup + 50 timed), on-device time from GPU timestamp queries when the adapter supports them, and one-off upload / shader-compile / readback costs separately. Device limits are checked before allocation and device errors are returned, not aborted on. |
 | `ahsare bench [--batch N] [--dim N] [--hidden N] [--rank N] [--iters N]` | One **synthetic, single-threaded FFN workload**. Prints the host CPU, warns on debug builds, reports avg/p50/min per engine. Error columns compare against FP32 on **random** weights, so they say nothing about real model quality. The low-rank row is the optimal rank-r truncation of the same dense weights (its reconstruction error is printed). The bare-metal C99 row runs the harness's own synthetic weights in a separate process: timing only, accuracy columns are `n/a`, and its real output is verified against the IR reference evaluator. |
 | `ahsare quantize <file\|dir\|index.json\|--demo> [-o out.ahsq] [--group-size N] [--preserve-sensitive]` | Writes a real persistent `.ahsq` file (temp file, read back and verified, then atomically renamed). Only 2-D float tensors are quantized; every other tensor, including all integer/bool dtypes (all 13 SafeTensors dtypes are parsed), is preserved verbatim. Prints an estimated peak RAM and, on Linux, the OS-measured process peak RSS. The parser enforces the SafeTensors layout rules (contiguous, fully covering, no overlap, no duplicate keys, string-to-string metadata) and rejects NaN/Inf weights. |

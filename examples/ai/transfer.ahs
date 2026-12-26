@@ -13,13 +13,21 @@ fn main() uses FS:
     let vocab = header["vocab"]
     assert vocab==alphabet(train), "E_ALPHABET"
     assert header["step"]==576 and header["plan"]["width"]==64, "E_TRANSFER_PLAN"
+    let table = bigram_table(train,vocab)
     var wins = 0
     var losses = 0
+    var totals = [0.0,0.0,0.0]
+    var bytes = 0
     for doc in test:
         for a in train:
             assert not similar(a,doc), "overlapping documents"
-        let score = language_score(session[1],[doc],vocab)
-        let base = bigram_loss(train,[doc],vocab)
-        if score < base: wins += 1
-        if score > base: losses += 1
-    print("seed",header["plan"]["seed"],"wins",wins,"losses",losses,"nats/byte",language_score(session[1],test,vocab),"bigram",bigram_loss(train,test,vocab))
+        let scores = compare_predictors(session[1],table,vocab,doc)
+        for i in 0..3:
+            totals[i] += scores[i]
+        bytes += len(utf8_bytes(doc))
+        if scores[0] < scores[1]: wins += 1
+        if scores[0] > scores[1]: losses += 1
+    let values = [v/float(bytes) for v in totals]
+    assert abs(values[0]-language_score(session[1],test,vocab))<0.000001, "E_SCORE"
+    assert abs(values[1]-bigram_loss(train,test,vocab))<0.000001, "E_BASELINE"
+    print("seed",header["plan"]["seed"],"wins",wins,"losses",losses,"nats/byte",values[0],"bigram",values[1],"mixed",values[2])
