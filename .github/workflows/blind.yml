@@ -1,7 +1,7 @@
 name: NetworkX repository trial
 on:
   push:
-    branches: [blind/controls]
+    branches: [blind/controls, blind/repair]
 permissions:
   contents: read
 jobs:
@@ -32,7 +32,30 @@ jobs:
       - run: git clone -q --bare --shallow-since=2023-01-01 https://github.com/networkx/networkx.git "$RUNNER_TEMP/nx.git"
       - run: docker build -t blind-nx bench/blind
       - name: Run controls
+        if: github.ref_name == 'blind/controls'
         run: python3 bench/blind/runner.py
+      - name: Repair from a failing test without the answer or target path
+        if: github.ref_name == 'blind/repair'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 4 https://github.com/ggml-org/llama.cpp/releases/download/b6500/llama-b6500-bin-ubuntu-x64.zip -o llama.zip
+          echo '716803084e565fe779bc2d01ea576c418be141f8fabac97509bc6d7c3cd786b2  llama.zip' | sha256sum --check
+          unzip -q llama.zip -d llama
+          curl -fsSL --retry 4 https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/f74adce6aa16316c625447af059dbebe4983757c/qwen2.5-coder-3b-instruct-q4_k_m.gguf -o field.gguf
+          echo '724fb256bec1ff062b2f65e4569e871ad2e95ab2a3989723d1769c54294730b7  field.gguf' | sha256sum --check
+          server=$(find "$RUNNER_TEMP/llama" -type f -name llama-server -print -quit)
+          export LD_LIBRARY_PATH=$(dirname "$server")
+          "$server" -m "$RUNNER_TEMP/field.gguf" -ngl 0 -c 8192 -t 3 -tb 3 --threads-http 1 -np 1 --host 127.0.0.1 --port 19473 >"$RUNNER_TEMP/server.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in {1..90}; do
+            if ! kill -0 "$pid"; then tail "$RUNNER_TEMP/server.log"; exit 1; fi
+            if curl -sf http://127.0.0.1:19473/health >/dev/null; then break; fi
+            sleep 1
+          done
+          cd "$GITHUB_WORKSPACE"
+          python3 bench/blind/solve.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
