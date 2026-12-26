@@ -6,6 +6,7 @@ import {mkdtempSync,readFileSync,writeFileSync,mkdirSync,rmSync,appendFileSync} 
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {examples,row} from '../../scripts/intent/engine.mjs';
+import {job} from '../intent/jobs.mjs';
 import {service} from '../../scripts/intent/service.mjs';
 
 const [binary,port,file]=process.argv.slice(2);
@@ -22,17 +23,6 @@ function serviceForFixture() {
   writeFileSync(source,original);
   writeFileSync(join(root,'intent.json'),readFileSync(join(examples,'shop','intent.json')));
   return service(resolve(binary),root);
-}
-function job(i) {
-  const x=11+i,cut=230+i*5;
-  switch(i%6) {
-    case 0:return ['SHIP',cut,'set free shipping for gold members to '+cut+' TL','altın üyeler için ücretsiz kargoyu '+cut+' TL yap'];
-    case 1:return ['CAP',80+x,'increase capacity by '+x,'kapasiteyi '+x+' artır'];
-    case 2:return ['SHIP',500-x,'reduce free shipping for gold members by '+x+' TL','altın üyeler için ücretsiz kargoyu '+x+' TL azalt'];
-    case 3:return ['CAP',x-1,'capacity below '+x,'kapasite '+x+' altı'];
-    case 4:return ['SHIP',cut+1,'free shipping for gold members above '+cut,'altın üyeler için ücretsiz kargo '+cut+' üzeri'];
-    case 5:return ['CAP',80-x,'decrease capacity by '+x,'kapasiteyi '+x+' azalt'];
-  }
 }
 async function complete(prompt,grammar) {
   const r=await fetch('http://127.0.0.1:'+port+'/completion',{method:'POST',redirect:'error',

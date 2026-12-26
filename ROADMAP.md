@@ -92,4 +92,4 @@ The [next 30 goals](docs/AI_NEXT_TR.md) track larger checkpoints, [output-layer 
 
 [36 additional goals](docs/AI_CODE_TR.md) cover learning to generate small functions, [testing proposals](examples/ai/code/README.md), resolving ambiguity and [checking the order of inputs and preserving callers](docs/AI_ORDER_TR.md). Next, validate free-form requests on real projects. The current model rejects all six original English API descriptions.
 
-[50 goals for Turkish change requests](docs/AI_INTENT_TR.md) compare the existing local commands with a model written in Ahsare. Start with independently authored requests, then assess target selection, clarification, behavior preservation and total tokens per correct edit.
+[50 goals for English and Turkish requests](docs/AI_INTENT.md) · [Türkçe](docs/AI_INTENT_TR.md). The [checked change example](examples/ai/intent/README.md) covers existing integer thresholds. [Results](bench/intent/README.md) distinguish controlled trials from independent validation.

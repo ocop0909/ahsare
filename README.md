@@ -55,6 +55,7 @@ Ahsare is also a language of its own, with static checks Python does not have, p
 
 **In development for [0.4.0-alpha.14](docs/releases/0.4.0-alpha.14.md)**
 
+- [Preview a change in English or Turkish](examples/ai/intent/README.md). Two ways to lower a shipping threshold produce the same checked edit. [See the 50 goals](docs/AI_INTENT.md) and [the measured limits](bench/intent/README.md).
 - [Generate two-input functions and propose checked threshold changes](docs/AI_ORDER_TR.md). The order model solved 60 controlled tasks and rejected all six raw English descriptions.
 - [Train a small Ahsare model to propose integer functions](examples/ai/code/README.md). Compare three candidates on examples and request another input when they disagree.
 - [Adapt only the output layer](docs/AI_ADAPT_TR.md) of an Ahsare model and switch back by omitting the patch. [30 next goals](docs/AI_NEXT_TR.md) track usability, cost and transfer.
@@ -380,6 +381,8 @@ The whole syntax on one page, as one program the test suite runs, is [docs/QUICK
    - **MCP server (`ahsare mcp`):** a stdio JSON-RPC server with seven default tools and an [opt-in single saved change](docs/GOALS.md#ownership-and-one-approved-mcp-write). Default tools include `ahsare_context` for compact inspection and preview, `ahsare_capabilities` and `ahsare_check_program` for general programs (the same report and ids as `check --json`, also as `structuredContent`; no tool runs a program), and four AI-DSL/quantization tools.
 
 ## Türkçe özet
+
+[Türkçe ve İngilizce değişiklik önizleme](examples/ai/intent/README_TR.md) ile iki dilde aynı kargo eşiğini değiştirebilirsiniz. [50 hedef](docs/AI_INTENT_TR.md) ve [ölçümlerin sınırları](bench/intent/README_TR.md) geliştirme dalındadır.
 
 [Ahsare kodu öneren model](examples/ai/code/README.md) ve [36 hedef](docs/AI_CODE_TR.md) için [iki girdili işlevler, sınır denetimi ve token ölçümleri](docs/AI_ORDER_TR.md) geliştirme dalındadır.
 
