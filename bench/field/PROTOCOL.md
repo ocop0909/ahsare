@@ -28,3 +28,5 @@ Supply the correct before and after lines of all 71 original tasks to the public
 ## Exploratory grammar constraint
 
 The first nine completed title-only tasks produced no acceptable replacements. On all 17 reused IDs, compare the full-report Ahsare arm with its constrained version. Keep the same report, prompt, source view, model, retry policy and grading. Only the old line in the output grammar changes. Allow exactly the nonempty, stripped, unique source lines visible in that view, except the reserved ellipsis. Use no patch or test to construct the grammar. Measure match failures, tested candidates, test successes and total inference tokens. This follow-up can diagnose failure modes on these IDs. Fresh tasks are still needed to claim a benefit.
+
+Correction during replay. One of the 71 one-addition, one-deletion patches moves a line across two others (django__django-15851). The first replay stopped at that record because it assumed a single changed position. Retain the ID and encode the entire contiguous changed span for both formats. Keep the original search result untouched. All 17 SymPy reference changes are single-position replacements.

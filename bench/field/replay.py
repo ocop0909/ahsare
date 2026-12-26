@@ -44,21 +44,27 @@ def replay(r):
         expected = file.read_bytes()
         left, right = original.split(b"\n"), expected.split(b"\n")
         assert len(left) == len(right)
-        (i,) = [k for k, (a, b) in enumerate(zip(left, right)) if a != b]
+        # One addition and one deletion can move a line. Encode the same
+        # contiguous changed span in both formats, including intervening lines.
+        different = [k for k, (a, b) in enumerate(zip(left, right)) if a != b]
+        start, end = different[0], different[-1] + 1
+        span = str(start + 1) + (f",{end - start}" if end - start != 1 else "")
+
+        def body(separator):
+            return b"".join(
+                prefix + separator + line + b"\n"
+                for prefix, source in [(b"-", left), (b"+", right)]
+                for line in source[start:end]
+            )
+
         file.write_bytes(original)
-        # Compare with a compact, applicable unified diff, without context, hashes or metadata.
-        diff = (
-            f"--- a/{path}\n+++ b/{path}\n@@ -{i + 1} +{i + 1} @@\n".encode()
-            + b"-"
-            + left[i]
-            + b"\n+"
-            + right[i]
-            + b"\n"
+        diff = f"--- a/{path}\n+++ b/{path}\n@@ -{span} +{span} @@\n".encode() + body(
+            b""
         )
         call("git", "apply", "--unidiff-zero", "--whitespace=nowarn", "-", data=diff)
         assert file.read_bytes() == expected
         file.write_bytes(original)
-        change = f"@ {path}\n".encode() + b"- " + left[i] + b"\n+ " + right[i] + b"\n"
+        change = f"@ {path}\n".encode() + body(b" ")
         apply = call(CLI, "edit", data=change, check=False)
         after = file.read_bytes()
         status = (
@@ -77,6 +83,7 @@ def replay(r):
             "after": digest(after),
             "status": status,
             "restored": restored,
+            "span": end - start,
             "gitTokens": tokens(diff),
             "editTokens": tokens(change),
         }
