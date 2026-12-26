@@ -1,0 +1,29 @@
+name: Transfer 100
+on:
+  push:
+    branches: [hundred/control, hundred/trial]
+permissions:
+  contents: read
+jobs:
+  control:
+    if: github.ref_name == 'hundred/control'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]
+    env:
+      SHARD: ${{ matrix.shard }}
+      PYTHONPATH: ${{ github.workspace }}/bench/wild
+      DEBUG_CONTROL: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build -f bench/hundred/Dockerfile -t wild bench
+      - run: python3 bench/hundred/batch.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: control-${{ matrix.shard }}
+          path: records.jsonl
