@@ -115,6 +115,8 @@ const RUNTIME_BUILTINS: &[(&str, &[usize])] = &[
     (crate::pyrt::GENB_FN, &[0]),
     (crate::pyrt::SETGENB_FN, &[1]),
     (crate::pyrt::BXOR_FN, &[2]),
+    (crate::pyrt::SHL_FN, &[2]),
+    (crate::pyrt::SHR_FN, &[2]),
     (crate::pyrt::IXOR_FN, &[2]),
     (crate::pyrt::IAND_FN, &[2]),
     (crate::pyrt::FIRSTKEY_FN, &[1]),
@@ -200,6 +202,15 @@ struct Frame {
 
 struct Emitter<'p> {
     program: &'p Program,
+    /// The program runs by Python's rules: a whole number that can grow past 64 bits is an
+    /// `AV` (an Int or a Big), never a plain `int64_t` (docs/DESIGN_V182.md).
+    py: bool,
+    /// How often each name's reach grew between two passes (see [`Reps::bits`]).
+    bit_growth: HashMap<String, u8>,
+    /// The name the statement being emitted assigns, while its value `x + e` is emitted.
+    acc_name: Option<String>,
+    /// How far the variable of the range a parallel site walks reaches.
+    par_range_bits: u8,
     /// The comprehension about to be emitted is `__py_dict`'s pairs: each goes straight
     /// into a map (docs/DESIGN_V107.md). Taken by the comprehension, so none inside it sees it.
     comp_into_map: bool,
@@ -401,6 +412,13 @@ struct TV {
     /// A `Dyn` value read straight from a variable, without a reference of its own. Whoever
     /// keeps it past a change of that variable must take a reference first ([`Emitter::own`]).
     borrowed: bool,
+    /// For an Int of a Python program: its size is below 2^bits (64: nothing known). Only a
+    /// sum, difference or product known to stay below 2^63 is a plain `int64_t`; the rest
+    /// may grow past 64 bits and is an `AV` (docs/DESIGN_V182.md).
+    bits: u8,
+    /// The value of the name the statement assigns, read as an operand of `x + e` or
+    /// `x - e` (or `x += e`): a sum that grows by `e` at each pass.
+    acc: bool,
 }
 
 impl TV {
@@ -409,7 +427,14 @@ impl TV {
             c: c.into(),
             rep,
             borrowed: false,
+            bits: 64,
+            acc: false,
         }
+    }
+
+    fn with_bits(mut self, bits: u8) -> TV {
+        self.bits = bits.min(64);
+        self
     }
 
     fn dynamic(c: impl Into<String>) -> TV {
@@ -447,9 +472,56 @@ struct Reps {
     globals: HashMap<String, Rep>,
     params: HashMap<String, Vec<Rep>>,
     results: HashMap<String, Rep>,
+    /// Python programs: how far each plain Int name reaches (see [`TV::bits`]), by
+    /// [`bits_key`]. A name with no entry has had nothing given to it yet.
+    bits: HashMap<String, u8>,
+}
+
+/// The bits a whole number needs: `|n| < 2^bits`.
+fn int_bits(n: i64) -> u8 {
+    (64 - n.unsigned_abs().leading_zeros()) as u8
+}
+
+/// Steps of a loop a program can take: a sum that grows by below 2^b at each step stays
+/// below 2^(b + 30) (docs/DESIGN_V182.md). A program past it stops with `Integer overflow`
+/// where Python would go on: no result is ever wrong.
+const LOOP_STEP_BITS: u8 = 30;
+
+/// How far the variable of `for k in range(a, b)` reaches: between the bounds, and no
+/// further from `a` than the steps a loop takes.
+fn range_var_bits(a: &TV, b: &TV) -> u8 {
+    let ab = if a.rep == Rep::Int { a.bits } else { 64 };
+    let bb = if b.rep == Rep::Int { b.bits } else { 64 };
+    ab.max(bb).min(ab.max(LOOP_STEP_BITS) + 1).min(63)
+}
+
+/// The key of a name in [`Reps::bits`].
+fn bits_key_local(seq: usize) -> String {
+    format!("l{seq}")
+}
+fn bits_key_global(name: &str) -> String {
+    format!("g{name}")
+}
+fn bits_key_param(name: &str, i: usize) -> String {
+    format!("p{name}\u{0}{i}")
+}
+fn bits_key_result(name: &str) -> String {
+    format!("r{name}")
 }
 
 impl Reps {
+    fn bits_of(&self, key: &str) -> u8 {
+        if self.all_dyn {
+            return 64;
+        }
+        self.bits.get(key).copied().unwrap_or(0)
+    }
+
+    fn raise_bits(&mut self, key: String, bits: u8) {
+        let slot = self.bits.entry(key).or_insert(0);
+        *slot = (*slot).max(bits.min(64));
+    }
+
     fn missing(&self) -> Rep {
         if self.settled {
             Rep::Dyn
@@ -531,6 +603,9 @@ impl Reps {
         for (n, r) in &other.results {
             self.raise_result(n, *r);
         }
+        for (k, b) in &other.bits {
+            self.raise_bits(k.clone(), *b);
+        }
     }
 
     /// Names nothing was ever assigned to (code that cannot run) are held as `AV`s.
@@ -579,6 +654,10 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
     }
     let mut em = Emitter {
         program,
+        py: crate::effects::reads_as_python(program),
+        bit_growth: HashMap::new(),
+        acc_name: None,
+        par_range_bits: 64,
         comp_into_map: false,
         user_fns: program.functions.iter().map(|f| f.name.as_str()).collect(),
         models: program
@@ -643,6 +722,19 @@ pub(crate) fn emit_dynamic_c99(program: &Program, filename: &str) -> Result<Stri
         passes += 1;
         let mut next = em.reps.clone();
         next.join(&em.found);
+        // A name whose reach keeps growing from pass to pass grows at each step of a loop
+        // (`x = 3 * x + 1`): it may go past 64 bits.
+        for (k, b) in next.bits.iter_mut() {
+            if let Some(old) = em.reps.bits.get(k) {
+                if *b > *old && *b < 64 {
+                    let n = em.bit_growth.entry(k.clone()).or_insert(0);
+                    *n += 1;
+                    if *n >= 3 {
+                        *b = 64;
+                    }
+                }
+            }
+        }
         if next == em.reps {
             if em.reps.settled {
                 break parts;
@@ -1345,10 +1437,46 @@ impl<'p> Emitter<'p> {
 
     /// Records that the C variable `c` is given a value held as `rep`.
     fn note_assign(&mut self, c: &str, rep: Rep) {
+        self.note_assign_bits(c, rep, 64);
+    }
+
+    /// The same for an Int below 2^bits.
+    fn note_assign_bits(&mut self, c: &str, rep: Rep, bits: u8) {
         match self.var_keys.get(c) {
-            Some(VarKey::Local(seq)) => self.found.raise_local(*seq, rep),
-            Some(VarKey::Global(name)) => self.found.raise_global(name, rep),
+            Some(VarKey::Local(seq)) => {
+                let seq = *seq;
+                self.found.raise_local(seq, rep);
+                if self.py && rep == Rep::Int {
+                    self.found.raise_bits(bits_key_local(seq), bits);
+                }
+            }
+            Some(VarKey::Global(name)) => {
+                let name = name.clone();
+                self.found.raise_global(&name, rep);
+                if self.py && rep == Rep::Int {
+                    self.found.raise_bits(bits_key_global(&name), bits);
+                }
+            }
             None => {}
+        }
+    }
+
+    /// How far the plain Int name `c` reaches (64 when nothing is known).
+    fn var_bits(&self, c: &str) -> u8 {
+        if !self.py {
+            return 64;
+        }
+        match self.var_keys.get(c) {
+            Some(VarKey::Local(seq)) => self.reps.bits_of(&bits_key_local(*seq)),
+            Some(VarKey::Global(name)) => self.reps.bits_of(&bits_key_global(name)),
+            None => 64,
+        }
+    }
+
+    fn raise_param_tv(&mut self, name: &str, i: usize, v: &TV) {
+        self.found.raise_param(name, i, v.rep);
+        if self.py && v.rep == Rep::Int {
+            self.found.raise_bits(bits_key_param(name, i), v.bits);
         }
     }
 
@@ -1356,20 +1484,23 @@ impl<'p> Emitter<'p> {
     fn read_var(&mut self, c: &str) -> TV {
         let rep = self.var_rep(c);
         if rep.is_scalar() {
+            let bits = if rep == Rep::Int { self.var_bits(c) } else { 64 };
             // A script-level scalar is copied: a function called later in the statement may
             // give the name a new value, and this read is the value before that.
             if matches!(self.var_keys.get(c), Some(VarKey::Global(_))) && !self.calm {
                 let t = self.fresh("t");
                 self.line(&format!("const {} {t} = {c}; (void){t};", rep.c_type()));
-                return TV::new(t, rep);
+                return TV::new(t, rep).with_bits(bits);
             }
-            return TV::new(c, rep);
+            return TV::new(c, rep).with_bits(bits);
         }
         if self.calm {
             return TV {
                 c: c.to_string(),
                 rep,
                 borrowed: true,
+                bits: 64,
+                acc: false,
             };
         }
         TV::new(self.owned(&format!("ahs_q_retain({c})")), rep)
@@ -1377,7 +1508,7 @@ impl<'p> Emitter<'p> {
 
     /// Gives the C variable `c` the value `v` (which stays the caller's to release).
     fn assign_var(&mut self, c: &str, v: &TV) {
-        self.note_assign(c, v.rep);
+        self.note_assign_bits(c, v.rep, v.bits);
         let rep = self.var_rep(c);
         if rep.is_scalar() {
             self.line(&format!("{c} = {};", self.coerce(v, rep)));
@@ -1498,8 +1629,11 @@ impl<'p> Emitter<'p> {
             let lent = effects.as_ref().is_some_and(|e| e.lent[i]);
             if !lent {
                 let c = self.declare_local(&p.name);
-                let arg = TV::new(format!("a{i}"), self.param_rep(&f.name, i));
-                self.note_assign(&c, arg.rep);
+                let mut arg = TV::new(format!("a{i}"), self.param_rep(&f.name, i));
+                if self.py && arg.rep == Rep::Int && !crate::desugar::generated_fn(&f.name) {
+                    arg.bits = self.reps.bits_of(&bits_key_param(&f.name, i));
+                }
+                self.note_assign_bits(&c, arg.rep, arg.bits);
                 let rep = self.var_rep(&c);
                 if rep.is_scalar() {
                     self.line(&format!("{c} = {};", self.coerce(&arg, rep)));
@@ -1636,6 +1770,9 @@ impl<'p> Emitter<'p> {
             (Some(name), true) => {
                 let name = name.clone();
                 self.found.raise_result(&name, value.rep);
+                if self.py && value.rep == Rep::Int {
+                    self.found.raise_bits(bits_key_result(&name), value.bits);
+                }
                 self.result_rep(&name)
             }
             _ => Rep::Dyn,
@@ -1759,7 +1896,17 @@ impl<'p> Emitter<'p> {
             }
             Stmt::Assign { name, value, .. } => {
                 self.open();
-                let v = self.emit_tv(value)?;
+                // `x = x + e`: a running sum (see [`TV::acc`]).
+                if self.py
+                    && matches!(value, Expr::Binary { op: BinOp::Add | BinOp::Sub, left, right, .. }
+                        if matches!(&**left, Expr::Var(n, _) if n == name)
+                            || matches!(&**right, Expr::Var(n, _) if n == name))
+                {
+                    self.acc_name = Some(name.clone());
+                }
+                let v = self.emit_tv(value);
+                self.acc_name = None;
+                let v = v?;
                 let cname = self.lookup_bound(name)?;
                 if !crate::effects::is_method_store_back(name, value) {
                     self.emit_detach(name, &cname);
@@ -1788,7 +1935,11 @@ impl<'p> Emitter<'p> {
                 let v = self.emit_tv(value)?;
                 let cname = self.lookup_bound(name)?;
                 self.emit_detach(name, &cname);
-                let cur = TV::new(cname.clone(), self.var_rep(&cname));
+                let mut cur = TV::new(cname.clone(), self.var_rep(&cname));
+                if self.py && cur.rep == Rep::Int {
+                    cur.bits = self.var_bits(&cname);
+                    cur.acc = matches!(op.bin_op(), BinOp::Add | BinOp::Sub);
+                }
                 let r = self.emit_arith(op.bin_op(), &cur, &v);
                 self.assign_var(&cname, &r);
                 self.close();
@@ -2067,6 +2218,25 @@ impl<'p> Emitter<'p> {
             _ => "rem",
         };
         match (l.rep, r.rep) {
+            (Rep::Int, Rep::Int) if self.py => {
+                let bits = match op {
+                    // A running sum: `x + e` assigned to `x` grows by `e` at each pass.
+                    BinOp::Add | BinOp::Sub if l.acc && !r.acc => {
+                        r.bits.max(1).saturating_add(LOOP_STEP_BITS)
+                    }
+                    BinOp::Add if r.acc && !l.acc => l.bits.max(1).saturating_add(LOOP_STEP_BITS),
+                    BinOp::Add | BinOp::Sub => l.bits.max(r.bits).saturating_add(1),
+                    BinOp::Mul => l.bits.saturating_add(r.bits),
+                    BinOp::Div => l.bits,
+                    _ => r.bits,
+                };
+                if bits <= 62 || matches!(op, BinOp::Div | BinOp::Rem) {
+                    self.scalar(Rep::Int, &format!("ahs_i_{name}({}, {})", l.c, r.c))
+                        .with_bits(bits.min(64))
+                } else {
+                    TV::dynamic(self.owned(&format!("ahs_w_{name}({}, {})", l.c, r.c)))
+                }
+            }
             (Rep::Int, Rep::Int) => {
                 self.scalar(Rep::Int, &format!("ahs_i_{name}({}, {})", l.c, r.c))
             }
@@ -2153,7 +2323,12 @@ impl<'p> Emitter<'p> {
                     let n = format!("ahs_par_upto((size_t)({e} - {s}), {sv}, (size_t)({k} - {s}))");
                     self.par_loop_setup(body, ParElems::List(&sv), &n, &k)?
                 }
-                None => self.par_loop_setup(body, ParElems::Range(&s), &format!("(size_t)({e} - {s})"), &k)?,
+                None => {
+                    self.par_range_bits = range_var_bits(&a, &b);
+                    let r = self.par_loop_setup(body, ParElems::Range(&s), &format!("(size_t)({e} - {s})"), &k);
+                    self.par_range_bits = 64;
+                    r?
+                }
             };
             self.line(&format!("for (int64_t {k} = {s}; {k} < {e}; {k}++) {{"));
             self.indent += 1;
@@ -2169,7 +2344,8 @@ impl<'p> Emitter<'p> {
                 .push((self.frames.len(), self.try_stack.len()));
             self.push_frame();
             let c = self.declare_local(var);
-            self.assign_var(&c, &TV::new(k, Rep::Int));
+            let bits = range_var_bits(&a, &b);
+            self.assign_var(&c, &TV::new(k, Rep::Int).with_bits(bits));
         } else {
             let it = self.fresh("it");
             self.line(&format!("AV {it} = ahs_unit();"));
@@ -2522,7 +2698,8 @@ impl<'p> Emitter<'p> {
                     format!("{n}LL")
                 },
                 Rep::Int,
-            )),
+            )
+            .with_bits(int_bits(*n))),
             Expr::FloatLit(f, _) => Ok(TV::new(c_double_expr(*f), Rep::Float)),
             Expr::BoolLit(b, _) => Ok(TV::new(b.to_string(), Rep::Bool)),
             Expr::UnitLit(_) => Ok(TV::dynamic("ahs_unit()")),
@@ -2561,11 +2738,22 @@ impl<'p> Emitter<'p> {
             }
             Expr::Var(name, _) => {
                 let c = self.lookup_bound(name)?;
-                Ok(self.read_var(&c))
+                let mut v = self.read_var(&c);
+                if self.acc_name.as_deref() == Some(name.as_str()) {
+                    v.acc = true;
+                }
+                Ok(v)
             }
             Expr::Unary { op, expr, .. } => {
                 let v = self.emit_tv(expr)?;
                 Ok(match (op, v.rep) {
+                    (UnaryOp::Neg, Rep::Int) if self.py && v.bits <= 63 => {
+                        let bits = v.bits;
+                        self.scalar(Rep::Int, &format!("ahs_i_neg({})", v.c)).with_bits(bits)
+                    }
+                    (UnaryOp::Neg, Rep::Int) if self.py => {
+                        TV::dynamic(self.owned(&format!("ahs_w_neg({})", v.c)))
+                    }
                     (UnaryOp::Neg, Rep::Int) => {
                         self.scalar(Rep::Int, &format!("ahs_i_neg({})", v.c))
                     }
@@ -2746,6 +2934,8 @@ impl<'p> Emitter<'p> {
             c: t,
             rep: Rep::Dyn,
             borrowed: true,
+            bits: 64,
+            acc: false,
         }
     }
 
@@ -2806,9 +2996,10 @@ impl<'p> Emitter<'p> {
                 let av = self.emit_tv(a)?;
                 match av.rep {
                     Rep::Int => {
-                        return Ok(
-                            self.scalar(Rep::Int, &format!("ahs_i_floordivk({}, {k})", av.c))
-                        );
+                        let bits = av.bits;
+                        return Ok(self
+                            .scalar(Rep::Int, &format!("ahs_i_floordivk({}, {k})", av.c))
+                            .with_bits(bits));
                     }
                     Rep::Float => {
                         let init = format!("ahs_d_floordiv({}, {k}.0)", av.c);
@@ -2816,7 +3007,7 @@ impl<'p> Emitter<'p> {
                     }
                     Rep::Bottom => {}
                     _ => {
-                        let call = format!("ahs_py_floordivk({}, {k})", av.av());
+                        let call = format!("ahs_q_floordivk({}, {k})", av.av());
                         return Ok(TV::dynamic(self.owned(&call)));
                     }
                 }
@@ -2829,9 +3020,10 @@ impl<'p> Emitter<'p> {
                 let av = self.emit_tv(a)?;
                 let bv = self.emit_tv(b)?;
                 if av.rep == Rep::Int && bv.rep == Rep::Int {
-                    return Ok(
-                        self.scalar(Rep::Int, &format!("ahs_i_floormod({}, {})", av.c, bv.c))
-                    );
+                    let bits = bv.bits;
+                    return Ok(self
+                        .scalar(Rep::Int, &format!("ahs_i_floormod({}, {})", av.c, bv.c))
+                        .with_bits(bits));
                 }
                 // A `Float`: Python's remainder in one step, where `+ b` would lose the low
                 // digits (docs/DESIGN_V152.md).
@@ -2842,7 +3034,7 @@ impl<'p> Emitter<'p> {
                     return Ok(self.scalar(Rep::Float, &init));
                 }
                 if !matches!(av.rep, Rep::Bottom) && !matches!(bv.rep, Rep::Bottom) {
-                    let call = format!("ahs_f___py_mod({}, {})", av.av(), bv.av());
+                    let call = format!("ahs_q_floormod({}, {})", av.av(), bv.av());
                     return Ok(TV::dynamic(self.owned(&call)));
                 }
                 let r1 = self.emit_arith(BinOp::Rem, &av, &bv);
@@ -2953,7 +3145,7 @@ impl<'p> Emitter<'p> {
             // A value of its own: nothing the call does to a lent place reaches it.
             let v = self.emit_tv(arg)?;
             if !lent {
-                self.found.raise_param(name, pos, v.rep);
+                self.raise_param_tv(name, pos, &v);
                 let rep = self.param_rep(name, pos);
                 if rep.is_scalar() {
                     vals.push(self.coerce(&v, rep));
@@ -3025,7 +3217,12 @@ impl<'p> Emitter<'p> {
         let ret = self.result_rep(name);
         let call = format!("{}({args})", fn_ident(name));
         if ret.is_scalar() {
-            self.scalar(ret, &call)
+            let bits = if self.py && ret == Rep::Int && !crate::desugar::generated_fn(name) {
+                self.reps.bits_of(&bits_key_result(name))
+            } else {
+                64
+            };
+            self.scalar(ret, &call).with_bits(bits)
         } else {
             TV::new(self.owned(&call), ret)
         }
@@ -3047,7 +3244,7 @@ impl<'p> Emitter<'p> {
         let mut vals = Vec::with_capacity(args.len());
         for (i, a) in args.iter().enumerate() {
             let v = self.emit_tv(a)?;
-            self.found.raise_param(name, i, v.rep);
+            self.raise_param_tv(name, i, &v);
             let rep = self.param_rep(name, i);
             vals.push(self.coerce(&v, rep));
         }
@@ -3098,16 +3295,17 @@ impl<'p> Emitter<'p> {
         // A built program asks `__py_caught` as written (docs/DESIGN_V131.md): its
         // arguments are a name and two texts, so nothing is left out.
         if name == crate::pyrt::CATCHQ_FN && !is_user {
-            return Ok(TV::new("2LL", Rep::Int));
+            return Ok(TV::new("2LL", Rep::Int).with_bits(2));
         }
         if name == crate::pyrt::BELOW_FN && !is_user && args.len() == 1 {
             let n = self.emit_tv(&args[0])?;
+            let bits = if n.rep == Rep::Int { n.bits } else { 64 };
             let c = if n.rep == Rep::Int {
                 format!("ahs_py_rnd_below_i({})", n.c)
             } else {
                 format!("ahs_py_rnd_below({})", n.av())
             };
-            return Ok(TV::new(c, Rep::Int));
+            return Ok(TV::new(c, Rep::Int).with_bits(bits));
         }
         // `format(x, spec)` and `"%.1f" % x` of Python's library: straight to the runtime,
         // without a list of the two arguments.
@@ -3131,12 +3329,13 @@ impl<'p> Emitter<'p> {
                 }
                 if two.len() == 1 && op == "rnd_below" {
                     let n = self.emit_tv(&two[0])?;
+                    let bits = if n.rep == Rep::Int { n.bits } else { 64 };
                     let c = if n.rep == Rep::Int {
                         format!("ahs_py_rnd_below_i({})", n.c)
                     } else {
                         format!("ahs_py_rnd_below({})", n.av())
                     };
-                    return Ok(TV::new(c, Rep::Int));
+                    return Ok(TV::new(c, Rep::Int).with_bits(bits));
                 }
             }
         }
@@ -3204,10 +3403,12 @@ impl<'p> Emitter<'p> {
         match (name, reps.as_slice()) {
             // `ahs_f_len`, `ahs_f_int` and `ahs_f_float` answer an Int, an Int and a Float,
             // or stop the program.
-            ("len", [_]) => {
-                Some(self.scalar(Rep::Int, &format!("ahs_f_len({}).u.i", args[0].av())))
-            }
+            ("len", [_]) => Some(
+                self.scalar(Rep::Int, &format!("ahs_f_len({}).u.i", args[0].av()))
+                    .with_bits(40),
+            ),
             ("int", [Rep::Int]) | ("float", [Rep::Float]) => Some(args[0].clone()),
+            ("int", [Rep::Dyn | Rep::Float]) if self.py => None,
             ("int", [Rep::Dyn | Rep::Float | Rep::Bool]) => {
                 Some(self.scalar(Rep::Int, &format!("ahs_f_int({}).u.i", args[0].av())))
             }
@@ -3217,18 +3418,31 @@ impl<'p> Emitter<'p> {
             ("float", [Rep::Int]) => {
                 Some(self.scalar(Rep::Float, &format!("(double)({})", args[0].c)))
             }
+            ("abs", [Rep::Int]) if self.py && args[0].bits <= 63 => {
+                let bits = args[0].bits;
+                Some(self.scalar(Rep::Int, &format!("ahs_i_abs({})", args[0].c)).with_bits(bits))
+            }
+            ("abs", [Rep::Int]) if self.py => {
+                Some(TV::dynamic(self.owned(&format!("ahs_w_abs({})", args[0].c))))
+            }
             ("abs", [Rep::Int]) => {
                 Some(self.scalar(Rep::Int, &format!("ahs_i_abs({})", args[0].c)))
             }
             ("abs", [Rep::Float]) => Some(self.scalar(Rep::Float, &format!("fabs({})", args[0].c))),
-            ("min", [Rep::Int, Rep::Int]) => Some(self.scalar(
-                Rep::Int,
-                &format!("({a} <= {b} ? {a} : {b})", a = args[0].c, b = args[1].c),
-            )),
-            ("max", [Rep::Int, Rep::Int]) => Some(self.scalar(
-                Rep::Int,
-                &format!("({a} >= {b} ? {a} : {b})", a = args[0].c, b = args[1].c),
-            )),
+            ("min", [Rep::Int, Rep::Int]) => Some(
+                self.scalar(
+                    Rep::Int,
+                    &format!("({a} <= {b} ? {a} : {b})", a = args[0].c, b = args[1].c),
+                )
+                .with_bits(args[0].bits.max(args[1].bits)),
+            ),
+            ("max", [Rep::Int, Rep::Int]) => Some(
+                self.scalar(
+                    Rep::Int,
+                    &format!("({a} >= {b} ? {a} : {b})", a = args[0].c, b = args[1].c),
+                )
+                .with_bits(args[0].bits.max(args[1].bits)),
+            ),
             // Whether both counts of a `while` are whole numbers (docs/DESIGN_V179.md).
             (crate::par::PAR_INTS, [_, _]) => {
                 let tests: Vec<String> = args
@@ -3292,7 +3506,7 @@ impl<'p> Emitter<'p> {
         let vals = self.emit_args(args)?;
         if method == "len" && vals.is_empty() {
             // `ahs_m_len` answers an Int or stops the program.
-            return Ok(self.scalar(Rep::Int, &format!("ahs_m_len({t}).u.i")));
+            return Ok(self.scalar(Rep::Int, &format!("ahs_m_len({t}).u.i")).with_bits(40));
         }
         let mut all = vec![t.clone()];
         all.extend(vals.iter().cloned());
@@ -3509,7 +3723,10 @@ impl<'p> Emitter<'p> {
             self.par_site(item, vars, cond)
         };
         if let Some(site) = &par {
-            self.emit_par_comp(site, &out, &n, ParElems::Range(&s))?;
+            self.par_range_bits = range_var_bits(&a, &b);
+            let r = self.emit_par_comp(site, &out, &n, ParElems::Range(&s));
+            self.par_range_bits = 64;
+            r?;
         }
         let k = self.fresh("k");
         self.line(&format!("for (int64_t {k} = {s}; {k} < {e}; {k}++) {{"));
@@ -3518,7 +3735,8 @@ impl<'p> Emitter<'p> {
         self.temps.push(Vec::new());
         if vars.len() == 1 {
             let c = self.declare_local(&vars[0]);
-            self.assign_var(&c, &TV::new(k, Rep::Int));
+            let bits = range_var_bits(&a, &b);
+            self.assign_var(&c, &TV::new(k, Rep::Int).with_bits(bits));
         } else {
             // An Int cannot be unpacked: the runtime says so.
             let u = self.owned(&format!("ahs_f_unpack(ahs_int({k}), {}LL)", vars.len()));
@@ -3760,13 +3978,15 @@ impl<'p> Emitter<'p> {
         let fns: Vec<&str> = std::iter::once(site.item).chain(site.cond).collect();
         // The captured values follow the element, and its place when the functions take it.
         let skip = if site.indexed { 2 } else { 1 };
+        let elem = TV::new("", elem_rep).with_bits(self.par_range_bits);
+        let place = TV::new("", Rep::Int).with_bits(40);
         for f in &fns {
-            self.found.raise_param(f, 0, elem_rep);
+            self.raise_param_tv(f, 0, &elem);
             if site.indexed {
-                self.found.raise_param(f, 1, Rep::Int);
+                self.raise_param_tv(f, 1, &place);
             }
             for (i, c) in caps.iter().enumerate() {
-                self.found.raise_param(f, i + skip, c.rep);
+                self.raise_param_tv(f, i + skip, c);
             }
         }
         let id = self.par_sites;
