@@ -481,6 +481,180 @@ mod on {
         u64::from(cv.pick_ready(slots, base as usize) > cv.names.len())
     }
 
+    /// An operator ([`crate::vm::Op::OCall`]) whose left operand is an object, in machine
+    /// code: the method of its class (or the operator's function) is called as `vm.rs`
+    /// calls it, with no hand-over of the instruction. Anything else, and a call that
+    /// would go deeper than `vm.rs` lets it, is [`ahs_step`]'s (docs/DESIGN_V190.md).
+    ///
+    /// # Safety
+    ///
+    /// Called by machine code [`enter`] started, with the arguments it was given.
+    pub(crate) unsafe extern "C" fn ahs_ocall(
+        ctx: *mut Ctx,
+        vc: *const VmCode,
+        slots: *mut Value,
+        info: *const UnitInfo,
+        at: u64,
+        dn: u64,
+    ) -> u64 {
+        // SAFETY: as in `ahs_step`. Machine code called below uses `ctx` and the frame
+        // too, so no borrow of the interpreter or of the frame is held across that call.
+        let (code, list) = unsafe { (&*(*ctx).code, &*vc) };
+        let len = unsafe { (*ctx).slots_end.offset_from(slots) } as usize;
+        let (depth, nest) = ((dn & 0xffff_ffff) as usize, (dn >> 32) as usize);
+        let crate::vm::Op::OCall {
+            op,
+            rel,
+            f,
+            base,
+            dst,
+        } = list.ops[at as usize]
+        else {
+            return unsafe { ahs_step(ctx, vc, slots, info, at, dn) };
+        };
+        let base = base as usize;
+        let n1 = nest + rel as usize;
+        let picked = {
+            // SAFETY: as above; both borrows end with this block.
+            let interp = unsafe { &mut *(*ctx).interp };
+            let frame = unsafe { std::slice::from_raw_parts(slots, len) };
+            match frame.get(base) {
+                Some(left @ Value::Model(_))
+                    if !interp.secrets_seen && interp.trace_events.is_none() =>
+                {
+                    Some(interp.ocall_target(code, f, op, left))
+                }
+                _ => None,
+            }
+        };
+        let Some(g) = picked else {
+            return unsafe { ahs_step(ctx, vc, slots, info, at, dn) };
+        };
+        let fc = &code.fns[g as usize];
+        let Some(callee) = &fc.vm else {
+            return unsafe { ahs_step(ctx, vc, slots, info, at, dn) };
+        };
+        // As `vm.rs` decides (`call_op!`): room for one more call, for the nesting of the
+        // called body and for its frame; else the instruction list says what is wrong.
+        if depth + 1 >= crate::limits::MAX_CALL_DEPTH
+            || n1 + callee.dmax >= crate::limits::MAX_EVAL_DEPTH
+            || base + callee.frame > len
+        {
+            return unsafe { ahs_step(ctx, vc, slots, info, at, dn) };
+        }
+        // The called body as machine code, called as machine code calls it
+        // (`vmjit_cg::call_with`), when it has some; else as `vm.rs` enters it. Either
+        // way on in its instruction list from where that stops.
+        let mut from = 0;
+        let mut res = None;
+        let func = callee.jit.call0.load(Ordering::Relaxed);
+        if func != 0 {
+            // SAFETY: `call0` holds machine code compiled with this signature for a call
+            // from machine code; the frame starts at `base` with its arguments in place.
+            let out = unsafe {
+                let run = std::mem::transmute::<
+                    usize,
+                    unsafe extern "C" fn(*mut Ctx, *mut Value, *const UnitInfo, u64, u64) -> u64,
+                >(func);
+                let dn1 = (depth as u64 + 1) | ((n1 as u64) << 32);
+                run(ctx, slots.add(base), &fc.info, ENTRY_CALLED, dn1)
+            };
+            // SAFETY: as above.
+            unsafe {
+                if (*ctx).miss_site != 0 {
+                    if let Some(missed_vc) = (*ctx).miss_vc.as_ref() {
+                        missed(code, missed_vc, (*ctx).miss_site - 1, (*ctx).miss_tag);
+                    }
+                    (*ctx).miss_site = 0;
+                }
+            }
+            match out >> KIND_SHIFT {
+                // SAFETY: as above.
+                K_RET => {
+                    res = Some(Ok(unsafe {
+                        match (*ctx).ret_tag {
+                            0 => Value::Int((*ctx).ret_val as i64),
+                            1 => Value::Float(f64::from_bits((*ctx).ret_val)),
+                            2 => Value::Bool((*ctx).ret_val & 0xff != 0),
+                            _ => Value::Unit,
+                        }
+                    }))
+                }
+                K_ERR => res = Some(unsafe { (*ctx).err.take() }.map_or(Ok(Value::Unit), Err)),
+                K_LEFT => {
+                    res = Some(Ok(match unsafe { (*ctx).flow.take() } {
+                        Some(Flow::Ret(val) | Flow::Val(val)) => val,
+                        _ => Value::Unit,
+                    }))
+                }
+                kind => {
+                    if kind == K_REFUSED {
+                        if let Some(nat) = callee.jit.native() {
+                            if nat.refused.fetch_add(1, Ordering::Relaxed) >= 2 {
+                                nat.stale.store(true, Ordering::Relaxed);
+                                callee.jit.call0.store(0, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                    if kind == K_AT {
+                        from = (out & 0xffff_ffff) as usize;
+                    }
+                }
+            }
+        }
+        // SAFETY: as above, from here on with no machine code running meanwhile but what
+        // `enter` and the instruction list start themselves.
+        let interp = unsafe { &mut *(*ctx).interp };
+        let frame = unsafe { std::slice::from_raw_parts_mut(slots, len) };
+        if func == 0 && callee.jit.called(interp.jit_calls) {
+            match enter(interp, code, callee, &mut frame[base..], &fc.info, 0, depth + 1, n1) {
+                Enter::At(pc) => from = pc,
+                Enter::Left(Flow::Ret(val) | Flow::Val(val)) => res = Some(Ok(val)),
+                Enter::Left(_) => res = Some(Ok(Value::Unit)),
+                Enter::Err(err) => res = Some(Err(err)),
+            }
+        }
+        let res = match res {
+            Some(res) => res,
+            None => {
+                let mut act = crate::eval::Act {
+                    slots: &mut frame[base..],
+                    top: fc.nslots,
+                    code,
+                    info: &fc.info,
+                    depth: depth + 1,
+                };
+                match interp.vm_run_from::<false>(callee, &mut act, n1, from, 0) {
+                    Ok(Flow::Ret(val) | Flow::Val(val)) => Ok(val),
+                    Ok(_) => Ok(Value::Unit),
+                    Err(err) => Err(err),
+                }
+            }
+        };
+        crate::eval::clear(&mut frame[base..], 0, fc.nslots as u32);
+        // SAFETY: as above.
+        unsafe {
+            (*ctx).script = interp.script.as_mut_ptr();
+            (*ctx).script_len = interp.script.len() as u64;
+        }
+        match res {
+            Ok(val) => {
+                crate::value::put(&mut frame[dst as usize], val);
+                at + 1
+            }
+            Err(err) => {
+                if let Some(target) = interp.vm_handler(list, frame, at as usize, &err) {
+                    return target as u64;
+                }
+                crate::eval::clear(frame, list.nslots, list.frame as u32);
+                interp.note_frame(list.lines[at as usize], depth as u32, list.unit, frame);
+                // SAFETY: as above.
+                unsafe { (*ctx).err = Some(err) };
+                K_ERR << KIND_SHIFT
+            }
+        }
+    }
+
     /// The return of a called function whose answer is no number or Bool (an object, a
     /// list, a text): the value at `at` of its frame is handed to the caller as the flow
     /// of [`K_LEFT`], with no instruction list run for the return (docs/DESIGN_V189.md).

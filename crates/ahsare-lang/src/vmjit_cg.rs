@@ -35,8 +35,8 @@ use crate::resolve::{Compiled, UnitInfo, VarRef};
 use crate::value::{List, ListView, Record, Shape, Value};
 use crate::vm::{Op, Src, VmCode, CONST, GLOBAL, LOCAL, TEMP};
 use crate::vmjit::{
-    ahs_call_exit, ahs_clear, ahs_lend_exit, ahs_pick, ahs_ready, ahs_ret_whole, ahs_step,
-    ahs_unready, fast_fn,
+    ahs_call_exit, ahs_clear, ahs_lend_exit, ahs_ocall, ahs_pick, ahs_ready, ahs_ret_whole,
+    ahs_step, ahs_unready, fast_fn,
     Ctx, Metas, CTX_INTERP,
     CTX_MISS_SITE, CTX_MISS_TAG, CTX_MISS_VC, CTX_RET_TAG, CTX_RET_VAL, CTX_SCRIPT, CTX_SCRIPT_LEN,
     CTX_SLOTS_END, ENTRY_CALLED, ENTRY_LENT, INTERP_SECRETS, KIND_SHIFT, K_REFUSED, K_RET,
@@ -2793,9 +2793,7 @@ impl<'a> Cg<'a> {
             }
             Op::Bin { op, dst, a, b } => self.bin(st, op, dst as usize, a, b),
             // Two numbers as `Bin` does; anything else is the call, in the instruction list.
-            Op::OCall { op, base, dst, .. } => {
-                self.bin(st, op, dst as usize, Src::temp(base), Src::temp(base + 1))
-            }
+            Op::OCall { op, base, dst, .. } => self.ocall(st, op, base as usize, dst as usize),
             Op::BinK { op, dst, a, b, .. } => self.bin(st, op, dst as usize, a, b),
             Op::ModK { dst, a, k } => {
                 let Read::Val(Ty::I, va) = self.read(st, a, 0) else {
@@ -4577,6 +4575,97 @@ impl<'a> Cg<'a> {
         self.take(st, a);
         self.take(st, b);
         self.write(st, dst, ty, v);
+        true
+    }
+
+    /// [`Op::OCall`]: two numbers as [`Self::bin`]; anything else is the call, made by
+    /// [`ahs_ocall`] without handing the instruction over (docs/DESIGN_V190.md).
+    fn ocall(&mut self, st: &mut St, op: BinOp, base: usize, dst: usize) -> bool {
+        let (a, b) = (Src::temp(base as u32), Src::temp(base as u32 + 1));
+        if matches!(
+            op,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+        ) {
+            let (ka, kb) = (self.kind_of(st, a), self.kind_of(st, b));
+            self.hint_like(st, a, kb);
+            self.hint_like(st, b, ka);
+        }
+        let (Read::Val(ta, va), Read::Val(tb, vb)) = (self.read(st, a, 0), self.read(st, b, 1))
+        else {
+            return self.ocall_call(st, base, dst);
+        };
+        if !Self::arith_ok(op, ta, tb) {
+            return self.ocall_call(st, base, dst);
+        }
+        self.prep_write(st, dst, false);
+        let (ty, v) = self.arith(op, (ta, va), (tb, vb), self.konst(b));
+        self.take(st, a);
+        self.take(st, b);
+        self.write(st, dst, ty, v);
+        true
+    }
+
+    /// The call of an operator on an object ([`ahs_ocall`]); the frame afterwards is as
+    /// after any call ([`Self::call_with`]).
+    fn ocall_call(&mut self, st: &mut St, base: usize, dst: usize) -> bool {
+        // The answer is stored over what its place holds: nothing to free, as for a call.
+        if st.ty[dst] == Ty::Unk {
+            let tag = self.tag_of(dst);
+            let owns = self
+                .b
+                .ins()
+                .icmp_imm_s(IntCC::UnsignedGreaterThan, tag, TAG_UNIT as i64);
+            self.guard(owns);
+        }
+        self.flush(st);
+        let f = self
+            .b
+            .ins()
+            .iconst(types::I64, ahs_ocall as *const () as usize as i64);
+        let vc = self
+            .b
+            .ins()
+            .iconst(types::I64, self.vc as *const VmCode as usize as i64);
+        let pc = self.b.ins().iconst(types::I64, self.pc as i64);
+        let call = self.b.ins().call_indirect(
+            self.step_sig,
+            f,
+            &[self.ctx, vc, self.slots, self.info, pc, self.dn],
+        );
+        let went = self.b.inst_results(call)[0];
+        let (away, after) = (self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(away);
+        let on = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, went, self.pc as i64 + 1);
+        self.b.ins().brif(on, after, &[], away, &[]);
+        self.b.switch_to_block(away);
+        self.b.ins().return_(&[went]);
+        self.b.switch_to_block(after);
+        let sp = self
+            .b
+            .ins()
+            .load(types::I64, trusted(), self.ctx, CTX_SCRIPT);
+        self.b.def_var(self.sp, sp);
+        for loc in 0..self.nloc {
+            if loc == dst {
+                st.ty[loc] = Ty::Unk;
+                st.phys[loc] = Phys::Sync;
+            } else if loc >= self.nframe {
+                if st.ty[loc].typed() {
+                    st.hint[loc] = st.ty[loc];
+                }
+                st.ty[loc] = Ty::Unk;
+                st.phys[loc] = Phys::Sync;
+            } else if loc >= base {
+                if st.ty[loc].typed() {
+                    st.hint[loc] = st.ty[loc];
+                }
+                st.ty[loc] = Ty::U;
+                st.phys[loc] = Phys::UnitMem;
+            }
+        }
         true
     }
 
