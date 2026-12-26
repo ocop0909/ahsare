@@ -156,7 +156,9 @@ fn is_made(e: &Expr, deep: bool) -> bool {
                 name.as_str(),
                 "len" | "int" | "float" | "str" | "abs" | "sum" | "round" | "min" | "max"
             );
+            // `open(path)` reads the file into a new list of lines (texts: plain items).
             plain
+                || name == crate::habit_calls::OPEN_FN
                 || !deep
                     && (matches!(name.as_str(), "sorted" | "reversed" | "list" | "dict")
                         || matches!(
@@ -669,6 +671,24 @@ impl<'a> Effects<'a> {
             || crate::resolve::is_interp_builtin(name)
             || crate::pyrt::is_builtin(name)
             || matches!(name, "fmt" | "type" | "matmul")
+    }
+
+    /// Whether running `body` may reach outside the program other than by printing: a
+    /// file written, a tool called, the system asked.
+    fn touches_outside(&self, body: &[Stmt]) -> bool {
+        let mut found = false;
+        stmt_exprs(body, &mut |e| {
+            visit(e, &mut |x| {
+                if let Expr::Call { name, args, .. } = x {
+                    let output = matches!(
+                        name.as_str(),
+                        "print" | "log" | crate::pyrt::OUT_FN | crate::pyrt::ERR_FN
+                    ) || name.starts_with("__show");
+                    found |= !output && !self.call_safe(name, args);
+                }
+            });
+        });
+        found
     }
 
     /// Whether `e` calls a function of the program: work worth a thread.
@@ -2719,6 +2739,27 @@ struct LoopFit {
 /// The call a `for` loop without `break` or `return` makes on every pass that can be worked
 /// out ahead (see [`rewrite_loops`]).
 fn loop_fit(
+    var: &str,
+    iter: &Expr,
+    inner: &[Stmt],
+    effects: &Effects<'_>,
+    guarded: bool,
+    checked: bool,
+) -> Option<LoopFit> {
+    let fit = fit_loop(var, iter, inner, effects, guarded, checked)?;
+    // A call that reads files is worked out ahead of the passes before it: no pass may
+    // write one, or a value read early could miss what the pass wrote (docs/DESIGN_V192.md).
+    let reads_files = std::iter::once(&fit.call)
+        .chain(fit.guard.as_ref())
+        .any(|e| !effects.reach(e).is_pure());
+    if reads_files && effects.touches_outside(inner) {
+        return None;
+    }
+    Some(fit)
+}
+
+/// [`loop_fit`] before the check of what the passes do to files.
+fn fit_loop(
     var: &str,
     iter: &Expr,
     inner: &[Stmt],
