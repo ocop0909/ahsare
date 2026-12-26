@@ -2778,7 +2778,9 @@ fn loop_fit(
                             let mut free = BTreeSet::new();
                             free_names(s, &BTreeSet::new(), &mut free);
                             for n in free {
-                                if n.starts_with("__") || n == *x {
+                                // The start a name held, read once before the loop
+                                // (`__en_b`, docs/DESIGN_V179.md), is taken like the name.
+                                if (n.starts_with("__") && !n.starts_with("__en_b")) || n == *x {
                                     return None;
                                 }
                                 if !fit.captured.contains(&n) {
