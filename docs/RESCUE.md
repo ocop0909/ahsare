@@ -83,3 +83,13 @@ python3 scripts/rescue.py --bank ./rules.json --forget RULE_ID
 * Seçenek verilmezse paketle gelen kurallar kullanılır. `--bank` özel kitaplığı seçer. `--no-memory` önceki yerel yöntemi çalıştırır. Doğrulanan bir ajan yanıtından öğrenmek için `--answer` komutuna `--remember --bank ./rules.json` ekleyin. Yalnızca açık öğrenme ve silme istekleri kitaplığı günceller. Proje dosyaları değişmez.
 * Ahsare proje adlarını değişkenlerle temsil eder. Aynı adın tekrarlarını korur. Kurallarda izinli sözcükler ve kaynak özetleri bulunur. İşlevde tek bir yalnızca adıyla verilebilen parametre varsa eksik argümanı buradan alabilir. İlk sürüm girintisi değişmemiş, yorum ve metin sabiti içermeyen tek satırlık düzeltmeleri öğrenir. Özgün düzeltmeyi birebir üretemeyen veya kayıtlı örnekle çelişen kalıbı reddeder. Testlerden geçmek genel doğruluk garantisi vermez.
 * Güvendiğiniz dosyaları kullanın. Özet, tutarlılığı denetler. Dosyayı kimin oluşturduğunu doğrulamaz. Linux sürümü yazma işlemlerini dizin kilidiyle sıraya alır ve kitaplığı tek işlemde değiştirir. Sınır 128 kural ve 256 KiB. Öğrenilmiş kurallar 16 deneme hakkının en çok dördünü kullanır. JSON çıktısında kitaplık özeti, öğrenilmiş deneme sayısı ve varsa başarılı kuralın kimliği bulunur.
+
+### Learn from Git history · Git geçmişinden öğren
+
+```sh
+python3 scripts/learn_history.py ./shop --limit 10 --bank ./rules.json --lang tr
+```
+
+Run on a trusted local repository. Rescue checks the most recent first-parent commits (maximum 100). A candidate must change exactly one source line and one test file under tests. The tool reconstructs both versions in a temporary directory, runs the same teaching checks and reports verified examples and skips as JSON. It never switches branches, changes the index, commits files or sends a request to a model. Each accepted example updates the bank independently. The project size and file limits still apply. Commits containing symlinks or submodules are skipped.
+
+Güvendiğiniz yerel bir Git deposunda çalıştırın. Araç son kayıtları ilk ebeveyn üzerinden izler (en çok 100 kayıt). Bir kaynak satırı ve tests altındaki bir test dosyası değişmiş olmalıdır. Araç iki sürümü geçici dizinde oluşturur, öğretme denetimlerini çalıştırır ve doğrulanan örneklerle atlanan kayıtları JSON olarak döndürür. Dal değiştirmez, Git dizinini düzenlemez, kayıt oluşturmaz ve modele istek göndermez. Her başarılı örnek kitaplığı ayrı günceller. Proje boyutu ve dosya sınırları geçerlidir. Sembolik bağlantı veya alt modül içeren kayıtlar atlanır.
