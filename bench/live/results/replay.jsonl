@@ -1,0 +1,2 @@
+{"issue": 524, "arm": "plain", "candidate": "e13ccd6037d290637cfa486f0448eb0d25b653be5bff30df485d682b81d30783", "public": {"code": 0, "checks": 6}, "extra": {"code": 0, "checks": 5}, "suite": {"code": 0, "summary": "910 passed, 2 skipped in 1.84s"}}
+{"issue": 602, "arm": "ahsare", "candidate": "27e8251b369efb3b62fccf958f41f54129676e044d0a8053107699672f0c82f1", "public": {"code": 0, "checks": 2}, "extra": {"code": 1, "checks": 0}, "suite": {"code": 1, "summary": "1 failed, 909 passed, 2 skipped in 1.84s"}}

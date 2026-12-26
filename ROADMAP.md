@@ -1,5 +1,11 @@
 # Ahsare Roadmap (`0.4.0-alpha.14` → `1.0`)
 
+[Four open Humanize reports](bench/live/README.md) · [Dört açık Humanize hatası](bench/live/README_TR.md)
+
+Qwen2.5-Coder-7B passed 1/4 tasks with full functions and 0/4 with Ahsare’s compact view. The compact arm used 11,703 model tokens versus 15,014 including retries. The lower count came with fewer successful repairs. Separately, Ahsare’s updated `edit --pack` applied four Codex-written fixes. With new regression tests, 913 tests passed and two were skipped.
+
+Qwen2.5-Coder-7B tam fonksiyonlarla 4 görevden 1’ini geçti. Ahsare’nin kısa görünümüyle 4 görevden hiçbiri geçmedi. Tekrarlar dahil tam görünüm 15.014, kısa görünüm 11.703 token kullandı. Daha düşük token tüketimiyle birlikte başarı da düştü. Ayrı çalışmada güncellenen `edit --pack` ile Codex’in yazdığı dört düzeltme uygulandı. Yeni testlerle 913 test geçti, ikisi atlandı.
+
 [Repair from a failing test](bench/blind/README.md) · [Başarısız testten onarıma](bench/blind/README_TR.md)
 
 [2026 results](bench/blind/HOLDOUT.md) · With the solver frozen, 15 of 27 later tasks qualified. One patch matched the upstream file on the first attempt. Two more passed the suites and agreed with upstream on 135,726 additional calls combined. All three involve newlines in Packaging filenames. Twelve tasks remained unsolved. No end-to-end token savings claim.
@@ -10,9 +16,9 @@ In the initial experiment, given a repository and a reproducing test, the solver
 
 İlk deneyde depo ve hatayı gösteren test verildiğinde çözücü, ölçüme uygun 14 görevin 10’unda doğru dosyayı ilk sırada buldu. Ek kurallarla seçili iki onarımı model çağırmadan tekrarladı. Yeni projelerdeki dört görevde başarı sıfırdı. [30 kaydın tamamında](bench/blind/CASES.md) 5.532 testi geçen hatalı yama da gösteriliyor.
 
-Next, improve line localization, measure why model replies fail and reject candidates that change unrelated behavior.
+Next, preserve indentation when suggesting a change, flag repeated invalid proposals and test a fallback to the full function on a fresh set of open reports. Measure the extra tokens and successful repairs together.
 
-Sırada satır seçimini iyileştirmek, model yanıtlarının neden geçersiz kaldığını ölçmek ve ilgisiz davranışları değiştiren adayları elemek var.
+Sırada önerilerde girintiyi korumak, tekrarlanan geçersiz önerileri saptamak ve yeni açık kayıtlarda tam fonksiyona dönüşü sınamak var. Ek tokenları ve başarılı onarım sayısını birlikte ölçün.
 
 [Historical field tests](bench/field/README.md) cover bounded source retrieval and reversible edits in nine Python projects for the first 71 tasks. The native packer matched all approved bytes and undo restored all 71 originals. In the separate model trial on 17 SymPy bugs, Qwen2.5-Coder-3B solved 0/17 with Ahsare and 0/17 with BM25. Total savings per successful repair remain unknown. The next trial needs unseen projects, an unknown target file and full test suites. Keep end-to-end savings open.
 

@@ -34,6 +34,11 @@ jobs:
           diff -u bench/field/CASES.md "$RUNNER_TEMP/field-table.md"
       - name: Check blind repair evidence
         run: python3 bench/blind/verify.py
+      - name: Verify open report outcomes and token costs
+        run: |
+          python3 bench/live/test_live.py
+          python3 bench/live/report.py > "$RUNNER_TEMP/live-summary.json"
+          diff -u bench/live/results/summary.json "$RUNNER_TEMP/live-summary.json"
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 

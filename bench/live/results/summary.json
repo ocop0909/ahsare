@@ -1,0 +1,134 @@
+{
+  "cases": {
+    "524": {
+      "ahsare": {
+        "attempts": 2,
+        "inputs": 7231,
+        "outcomes": [
+          "syntax or indentation",
+          "syntax or indentation"
+        ],
+        "outputs": 146,
+        "passed": 0,
+        "public": 0,
+        "rechecked": 0,
+        "tokens": 7377
+      },
+      "plain": {
+        "attempts": 1,
+        "inputs": 5789,
+        "outcomes": [
+          "selected"
+        ],
+        "outputs": 231,
+        "passed": 1,
+        "public": 1,
+        "rechecked": 1,
+        "tokens": 6020
+      }
+    },
+    "566": {
+      "ahsare": {
+        "attempts": 2,
+        "inputs": 1357,
+        "outcomes": [
+          "syntax or indentation",
+          "syntax or indentation"
+        ],
+        "outputs": 194,
+        "passed": 0,
+        "public": 0,
+        "rechecked": 0,
+        "tokens": 1551
+      },
+      "plain": {
+        "attempts": 2,
+        "inputs": 2551,
+        "outcomes": [
+          "syntax or indentation",
+          "syntax or indentation"
+        ],
+        "outputs": 110,
+        "passed": 0,
+        "public": 0,
+        "rechecked": 0,
+        "tokens": 2661
+      }
+    },
+    "578": {
+      "ahsare": {
+        "attempts": 2,
+        "inputs": 2086,
+        "outcomes": [
+          "syntax or indentation",
+          "report example failed"
+        ],
+        "outputs": 89,
+        "passed": 0,
+        "public": 0,
+        "rechecked": 0,
+        "tokens": 2175
+      },
+      "plain": {
+        "attempts": 2,
+        "inputs": 3994,
+        "outcomes": [
+          "syntax or indentation",
+          "report example failed"
+        ],
+        "outputs": 89,
+        "passed": 0,
+        "public": 0,
+        "rechecked": 0,
+        "tokens": 4083
+      }
+    },
+    "602": {
+      "ahsare": {
+        "attempts": 1,
+        "inputs": 564,
+        "outcomes": [
+          "selected"
+        ],
+        "outputs": 36,
+        "passed": 0,
+        "public": 1,
+        "rechecked": 0,
+        "tokens": 600
+      },
+      "plain": {
+        "attempts": 2,
+        "inputs": 2134,
+        "outcomes": [
+          "report example failed",
+          "report example failed"
+        ],
+        "outputs": 116,
+        "passed": 0,
+        "public": 0,
+        "rechecked": 0,
+        "tokens": 2250
+      }
+    }
+  },
+  "total": {
+    "ahsare": {
+      "attempts": 7,
+      "inputs": 11238,
+      "outputs": 465,
+      "passed": 0,
+      "public": 1,
+      "rechecked": 0,
+      "tokens": 11703
+    },
+    "plain": {
+      "attempts": 7,
+      "inputs": 14468,
+      "outputs": 546,
+      "passed": 1,
+      "public": 1,
+      "rechecked": 1,
+      "tokens": 15014
+    }
+  }
+}

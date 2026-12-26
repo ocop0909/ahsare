@@ -15,6 +15,12 @@ Run `node demo.mjs en` in the [preview kit](https://github.com/ocop0909/ahsare/r
 
 [Ön sürüm paketinde](https://github.com/ocop0909/ahsare/releases/tag/edits-preview-1) `node demo.mjs tr` çalıştırın. Altı ayrı işlemi tek onaylı toplu değişiklikle karşılaştırın ve yasaklı işlemi sınayın. Node.js 20+ ile çevrimdışı çalışır.
 
+[Four open Humanize reports](bench/live/README.md) · [Dört açık Humanize hatası](bench/live/README_TR.md)
+
+Qwen2.5-Coder-7B passed 1/4 tasks with full functions and 0/4 with Ahsare’s compact view. The compact arm used 11,703 model tokens versus 15,014 including retries. The lower count came with fewer successful repairs. Separately, Ahsare’s updated `edit --pack` applied four Codex-written fixes. With new regression tests, 913 tests passed and two were skipped.
+
+Qwen2.5-Coder-7B tam fonksiyonlarla 4 görevden 1’ini geçti. Ahsare’nin kısa görünümüyle 4 görevden hiçbiri geçmedi. Tekrarlar dahil tam görünüm 15.014, kısa görünüm 11.703 token kullandı. Daha düşük token tüketimiyle birlikte başarı da düştü. Ayrı çalışmada güncellenen `edit --pack` ile Codex’in yazdığı dört düzeltme uygulandı. Yeni testlerle 913 test geçti, ikisi atlandı.
+
 [Repair from a failing test](bench/blind/README.md) · [Başarısız testten onarıma](bench/blind/README_TR.md)
 
 [2026 results](bench/blind/HOLDOUT.md) · With the solver frozen, 15 of 27 later tasks qualified. One patch matched the upstream file on the first attempt. Two more passed the suites and agreed with upstream on 135,726 additional calls combined. All three involve newlines in Packaging filenames. Twelve tasks remained unsolved. No end-to-end token savings claim.
