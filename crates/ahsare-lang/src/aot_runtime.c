@@ -5728,7 +5728,7 @@ static void ahs_sort_i64(int64_t *a, int64_t *tmp, size_t n) {
 }
 
 /* `sorted(xs)`, `xs.sort()`: a list of whole numbers alone is sorted as plain int64_t in the
-   room of `tmp` (two of them fit in one AV), the rest by the total order (docs/DESIGN_V189.md). */
+   room of `tmp` (two of them fit in one AV), the rest by the total order (docs/DESIGN_V190.md). */
 static void ahs_sort_items(AV *a, AV *tmp, size_t n) {
     size_t k;
     int64_t *v = (int64_t *)tmp;
@@ -7294,7 +7294,7 @@ static AV ahs_best_by(AV v, int want_min) {
 }
 /* The same three on a flat list: for each pair its key and then its element, `w == 0`, or
    with a key written as a tuple of `w` items, those items and then the element; no list is
-   made for a pair or for such a key (docs/DESIGN_V189.md). A key of `w` items orders as the
+   made for a pair or for such a key (docs/DESIGN_V190.md). A key of `w` items orders as the
    tuple of them would. */
 static AV ahs_row_tuple(const AV *items, size_t w) {
     AV t = ahs_list_new(w);

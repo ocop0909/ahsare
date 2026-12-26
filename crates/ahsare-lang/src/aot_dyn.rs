@@ -245,7 +245,7 @@ struct Emitter<'p> {
     /// The comprehension about to be emitted is `__by`'s (or `__maxby`'s, `__minby`'s)
     /// pairs: each goes into one flat list as its key and then its element, `Some(0)`, or
     /// with a key written as a tuple of `w` items as those items and then the element,
-    /// `Some(w)` (docs/DESIGN_V189.md). Taken by the comprehension, as `comp_into_map` is.
+    /// `Some(w)` (docs/DESIGN_V190.md). Taken by the comprehension, as `comp_into_map` is.
     comp_into_flat: Option<usize>,
     user_fns: HashSet<&'p str>,
     models: HashMap<&'p str, &'p ModelDecl>,

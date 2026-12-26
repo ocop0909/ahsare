@@ -481,6 +481,29 @@ mod on {
         u64::from(cv.pick_ready(slots, base as usize) > cv.names.len())
     }
 
+    /// The return of a called function whose answer is no number or Bool (an object, a
+    /// list, a text): the value at `at` of its frame is handed to the caller as the flow
+    /// of [`K_LEFT`], with no instruction list run for the return (docs/DESIGN_V189.md).
+    ///
+    /// # Safety
+    ///
+    /// Called by machine code [`enter`] started, with the arguments it was given.
+    pub(crate) unsafe extern "C" fn ahs_ret_whole(
+        ctx: *mut Ctx,
+        _vc: *const VmCode,
+        slots: *mut Value,
+        _info: *const UnitInfo,
+        at: u64,
+        _dn: u64,
+    ) -> u64 {
+        // SAFETY: `at` is a place of the running frame, inside the slots.
+        unsafe {
+            let val = std::mem::replace(&mut *slots.add(at as usize), Value::Unit);
+            (*ctx).flow = Some(Flow::Ret(val));
+        }
+        K_LEFT << KIND_SHIFT
+    }
+
     /// [`ahs_step`] for a [`crate::vm::Op::CallVal`] whose frame [`ahs_ready`] made ready:
     /// the arguments are put back where the instruction has them first.
     ///
@@ -527,6 +550,7 @@ mod on {
             FK_MUT => ahs_fast::<FK_MUT>,
             FK_TRUTH => ahs_fast::<FK_TRUTH>,
             FK_PUSHAT => ahs_fast::<FK_PUSHAT>,
+            FK_FIELD => ahs_fast::<FK_FIELD>,
             _ => ahs_fast::<FK_SETG>,
         }) as usize
     }

@@ -1,27 +1,67 @@
-# Ahsare 0.4: sorting by a key in built programs without a list per element
+# DESIGN V189: machine code reads and sets fields of objects, makes them and returns them
 
-> **Türkçe özet:** Derlenen programlarda `sorted(xs, key=...)`, `max/min(xs, key=...)` ve `xs.sort(key=...)` artık her eleman için ayrı liste kurmuyor; anahtarlar tek düz listeye yazılıyor, tam sayı anahtarlar ve `(a, -b)` gibi tam sayı demetleri düz sayı olarak sıralanıyor. Yalnız tam sayılardan oluşan listeler de `sorted(xs)` / `xs.sort()` ile düz sayı olarak sıralanıyor.
-> - **Ölçülen.** pyspeed/keys.py 450 → 48 ms (Python 117-152), tuple_sort 84 → 28.5 ms (Python 39-55), tam sayı listesi sıralama denemesi 345 → 106 ms.
-> - **Sınır.** Anahtar bir demet yazılmışsa en çok 8 öğesi satıra açılıyor; düz sayı sıralaması 4 öğeye kadar. Öteki anahtarlar eskisi gibi genel sırayla, yine her elemana liste kurmadan sıralanıyor.
+## What was slow
 
-Not released yet: in `main` after 0.4.0-alpha.13.
+Machine code (`vmjit_cg.rs`) took only fields that hold numbers of a record held in a place
+of the body. Everything else an object-heavy method does was handed back to the
+instruction list one instruction at a time (`ahs_step`), each hand-over starting a run of
+`vm_run_from`:
 
-## Why
+- reading a field that holds an object (`self.p`), and any field of a temporary
+  (`self.p.x`);
+- giving a field an object (`self.p = Vec2(...)`);
+- making the record of a new object (`Op::Rec` in `__py_new_Vec2`);
+- a global name the loop itself sets (`for b in bs: b.step()` in the script) read before
+  the first compile had seen a value in it;
+- returning a value that is no number or Bool: the function was handed back to the list at
+  its `Ret`, which ran a whole new instruction-list run just to return.
 
-A survey of the bench programs built against Python (main 3d710b0) found `pyspeed/keys.py` built at 460 ms against 109 ms in the interpreter and 152 ms in Python: `sorted(data, key=lambda x: -x)` over 300,000 numbers. The parser writes `sorted(xs, key=f)` as `__by([[f(x), x] for x in xs])`; the built program made a two-item list for every element, and then compared keys with `ahs_total_order` in a merge sort of those lists. A profile gave 40% of the time to `malloc` and `free`, 33% to the sort and its compares. `tuple_sort.py` (`pts.sort(key=lambda p: (p[1], -p[0]))`) made a third list per element for the key tuple.
+On `bench/pyspeed/made_objects.py` the program was slower with machine code (98 ms) than
+without it (87 ms); Python takes 61 ms.
 
-## How
+## What changed
 
-**One flat list.** When the argument of `__by`, `__maxby` or `__minby` is a comprehension of pairs, the emitter writes each key and then its element straight into one list (`Emitter::comp_into_flat`), with room reserved for comprehensions over a range. When the key is written as a tuple of 1 to 8 items, `(p[1], -p[0])`, its items go into the list in its place, and no tuple is made: a row is `w` key items and then the element. The runtime's `ahs_by_rows(flat, w)` and `ahs_best_by_rows(flat, w, want_min)` give the result; a row of `w` items orders as the tuple of them would (item by item, by the total order). Their checks are those of `ahs_f_by`: a key of another rank, or a value that orders nothing (NaN), stops the program with the same message.
+1. A new fast case, `FK_FIELD` (`vm::vm_fast`), takes `Field` of a place or temporary
+   holding an object, `FieldSet` without an operator into an object in a place, and `Rec`,
+   each as the instruction list does it, and answers `FAST_SLOW` for anything else (which
+   then goes to `ahs_step` as before). Machine code calls it where it used to hand over;
+   `sure_step` no longer counts these as sure hand-overs.
+2. `fast` reads a script name with no value at compile time through the fast case when the
+   list itself sets the name (`SetG`/`LetG`).
+3. `ret_whole`: a return of a value that is no number or Bool, from a place or temporary,
+   in a call from machine code, moves the value into `Ctx::flow` (`ahs_ret_whole`) and
+   returns `K_LEFT`, which `ahs_call_exit` already takes as the answer. A function entered
+   from the list, and one that lends its parameter back, return as before.
 
-**Plain numbers.** When every key is an `Int`, the keys and their positions are sorted as `int64_t` (insertion below 17, merge above, a merge skipped when the halves are already in order); when every key is a row, or a list, of the same 1 to 4 `Int`s, as rows of `int64_t`. Both are stable, as the sort by the total order is. `sorted(xs)` and `xs.sort()` of a list of `Int`s alone sort the numbers in the room of the scratch buffer (two `int64_t` fit in one value) and write them back.
+## Numbers
 
-## Measured
+Fastest of 11 runs, wall ms, `AHSARE_NATIVE=0 AHSARE_PYTHON=0`; instructions by callgrind
+with `AHSARE_JIT_BG=0`:
 
-Built programs, cpu ms (least of 7) and callgrind instructions, main 3d710b0 → this change: keys 450 → 48 (instructions 0.31), tuple_sort 84 → 28.5 (0.34), a probe sorting 300,000 numbers with `sorted` and `sort` and 200,000 pairs by a tuple key 345 → 106 (0.33). Python 3 on the same machine: keys 117-152, tuple_sort 39-55, the probe 235. The other 90 bench programs build to the same output and time.
+| program | before | after | without machine code | Python |
+|---|---|---|---|---|
+| made_objects.py | 98 (1,124M) | 71.6 (847M) | 87 | 61 |
+| vec_ops.py | 46 (540M) | 41.4 (496M) | 42 | 39 |
 
 ## Checked
 
-- 450 random programs (`sorted`, `max`, `min`, `sort` by keys of whole numbers, floats, Bools, texts, tuples, lists, numbers past 64 bits, mixed kinds and errors, `reverse=True`, filters, slices): the new build prints what the old build printed, program for program. Where both differ from Python it is the name of an error a `try` takes (`Exception` where Python says `TypeError`), older than this change.
-- `v189_tests.rs`: the emitted C uses the flat form, and built programs under ASan and UBSan print what the interpreter prints.
-- Bench survey (old and new build of 90 programs): same output.
+- 300 random programs of functions that return lists, texts, maps, tuples, objects and
+  `None`, and methods that set fields to objects, numbers and lists
+  (`/tmp` generator, kept in the round's notes): output the same as Python and as main, in
+  the interpreter, with machine code from the first pass and with the default thresholds.
+- 300 realistic and 200 hard random programs of `stability/real_gen.py` and `hard_gen.py`:
+  machine code from the first pass, on the second core and by default gives what the
+  interpreter gives (the only differences from Python are its 4300-digit limit on printing
+  big integers, as before).
+- The full bench survey, 422 programs with `bench/parallel`: same output. Moved beyond
+  noise: `made_objects.py` 98.5 → 73.5 ms, `parallel/objects.py` 99.9 → 68.0,
+  `own_rows.py` 43.3 → 32.9, `dates.py` 380 → 330, `queue_topo.py` 56 → 51,
+  `parallel/divide.py` 141 → 100 (2,324M → 2,192M instructions). Two that looked slower
+  (`enumerate_loop.py`, `neighbours.py`) run the same instruction count.
+- `cargo test -p ahsare-lang`: all pass (new v189_tests.rs).
+
+## Left
+
+An operator on objects inside machine code (`self.p + self.v * dt`) is still handed over:
+its method is found at run time, and machine code calls only functions it knows when it is
+made.
