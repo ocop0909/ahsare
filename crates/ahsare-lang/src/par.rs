@@ -2008,13 +2008,13 @@ fn while_as_for(st: &Stmt, effects: &Effects<'_>, count: &mut usize) -> Option<V
                     unsafe_call = true;
                 }
             }
-            Expr::Call { name, args, .. } if name != "len" => {
-                if args
-                    .iter()
-                    .any(|a| matches!(a, Expr::Var(n, _) if end_names.contains(n)))
-                {
-                    unsafe_call = true;
-                }
+            Expr::Call { name, args, .. }
+                if name != "len"
+                    && args
+                        .iter()
+                        .any(|a| matches!(a, Expr::Var(n, _) if end_names.contains(n))) =>
+            {
+                unsafe_call = true;
             }
             _ => {}
         })
@@ -2681,16 +2681,18 @@ fn loop_fit(
         }) if v == var => Some(name.clone()),
         _ => None,
     };
-    // Only when the rest reads the alias alone: a call that reads the loop's own name too
-    // would get it as a captured name, the value it had before the loop.
-    let alias = alias.filter(|_| {
-        let mut seen = HashSet::new();
-        mentions(&inner[1..], &mut seen);
-        !seen.contains(var)
-    });
     let rest = if alias.is_some() { &inner[1..] } else { inner };
     let elem = alias.clone().unwrap_or_else(|| var.to_string());
-    if let Some(fit) = fit_with(&elem, alias.is_some(), rest, inner, &[], &[], iter, effects, guarded, checked) {
+    // A call that reads the loop's own name beside the alias would get it as a captured
+    // name, with the value it had before the loop: then the loop is looked at as written.
+    let fit = fit_with(&elem, alias.is_some(), rest, inner, &[], &[], iter, effects, guarded, checked)
+        .filter(|fit| alias.is_none() || !fit.captured.iter().any(|c| c == var))
+        .or_else(|| {
+            alias
+                .as_ref()
+                .and_then(|_| fit_with(var, false, inner, inner, &[], &[], iter, effects, guarded, checked))
+        });
+    if let Some(fit) = fit {
         return Some(at_place(fit, iter));
     }
     // `for a, b in zip(xs, ys):`, which the front end writes as a loop over the places of
