@@ -1,75 +1,28 @@
-# DESIGN V192: `all(..)` and `any(..)` of a generator stop at the first element that settles
+# Ahsare 0.4: functions that read files on every core
 
-## What was wrong
+> **Türkçe özet:** Dosya okuyan işlevler artık birden çok çekirdekte çalışıyor.
+> - **Yapılan.** `open(yol)` ya da `with open(yol) as f:` ile dosya okuyan bir işlev, eskiden dosya açma yardımcısının döndürdüğü değer "başkasının olabilir" sayıldığı için tek çekirdekte kalıyordu; artık okunan dosyanın yeni bir değer olduğu biliniyor, işlev hiçbir şeyi değiştirmeyen işlevler gibi dağıtılıyor. Bir döngünün içinde bir dosyaya yazılıyorsa (ya da dışarıya başka bir şey yapılıyorsa), dosya okuyan çağrı öne alınmıyor, sırasında çalışıyor.
+> - **Ölçülen.** 4 çekirdekte 200 dosyalık kelime sayımı (`bench/parallel/wc.py`) yorumlayıcıda 495–644 ms'den 243–287 ms'ye (Python 552 ms); `wc_loop.py` 590'dan 258–270 ms'ye (Python 682); derlenmiş `wc.py` 0,98–1,23 s'den 0,37–0,40 s'ye.
+> - **Düzelen.** Ana kodda, satır satır okuyan bir işlev (`for line in f:`) zaten dağıtılıyordu ve aynı döngü o dosyaya ekleme yaptığında eski içeriği okuyabiliyordu; 300 rastgele programda eski sürüm 7 programda Python'dan farklı yazıyordu, yenisi hiçbirinde.
 
-Python's `all(x for x in xs)` and `any(...)` walk a generator one element at a time and stop
-at the first element that settles the answer: the first false one for `all`, the first true
-one for `any`. Ahsare read a generator expression in an argument as a list comprehension, so
-the whole list was made first and then tested. That is slower, and it is not what Python
-does when an element after the settling one has an effect or raises:
+Not released yet: in `main` after 0.4.0-alpha.13.
 
-```python
-def check(x):
-    if x == 2:
-        raise ValueError("no")
-    return x < 2
-print(all(check(x) for x in [1, 3, 2]))   # Python: False. Ahsare raised ValueError.
-```
+## Reading a file makes a new value
 
-The prime generator of `bench/pyspeed/gen_take.py` (`if all(n % p for p in found if p * p
-<= n)`) worked out every remainder for every number: 1,986 ms without machine code, 213 ms
-with it, against Python's 117 ms.
+In a program of Python's rules, names share their objects, so the analysis of `par.rs` asks of each name whether its value was made in the function (`is_made`). `f = open(path)` is written `f = __py_open(path, "r")`, and a call's value was taken to be anyone's; `f.read()` empties `f` (`__py_fread` pops its lines), so the function changed a value that might be someone else's and was never worked out on another core. `__py_open` in a reading mode makes a new list of the file's lines (texts, plain values), so `is_made` now says so, shallow and deep. A function that opens a file for writing is still refused, as before (`call_safe`).
 
-## What changed
+## A pass that writes keeps the read in order
 
-1. The parser marks a call of `any` or `all` whose one argument is a generator written
-   without square brackets (`ast::LAZY_CALL_LINE`, docs/DESIGN_V193.md). In a program read
-   by Python's rules such a call also becomes a call of the helper `__py_allg` or
-   `__py_anyg` (`parser::ALL_GEN`, `ANY_GEN`; in `habit_calls::PRELUDE`, each simply
-   `all(xs)` / `any(xs)`). A program that gives `all` or `any` a meaning of its own (a
-   `def`, or the name used other than in a call) keeps its calls as they are (`own_name`).
-   `habit_anyall` (DESIGN_V193) still turns a marked call over a comprehension of one name
-   that its statement works out first into a loop before the statement; every other marked
-   call (a later argument of `print`, the right side of `or`, a generator of two names such
-   as `for k, v in m.items()`) is left to the helper.
-2. `vm.rs` (`comp_settle`) builds such a call as the comprehension's loop with no list: each
-   element is tested by Python's truth as it comes (`jump`), the first that settles the
-   answer ends the walk, and the answer is `True`/`False` as Python gives it.
-3. Built programs (`aot_dyn.rs`, `comp_settle`): the comprehension's C loop gets a stop flag
-   in its condition, set by the element that settles the answer, so the loop ends after that
-   element's own clean-up.
-4. `par.rs` (`lazy_comps`) works no element of such a generator out ahead in parallel.
+A loop's call is worked out ahead of the passes before it (docs/DESIGN_V129.md and on). A value of the program is checked when it is taken (`__par_ok`), but a file is not a value of the program: a pass that appends to the file the next call reads would be missed. So `loop_fit` now refuses a fit whose call or condition reaches a capability (`Effects::reach`: a function that uses the file system) when the loop's body reaches outside the program other than by printing (`Effects::touches_outside`: any call `call_safe` refuses, apart from `print`, `log` and the output helpers). Comprehensions and calls side by side are not concerned: they work their calls out at one point, with nothing in between.
 
-Everything else that reads the helper (the tree walker, a generator whose comprehension the
-VM does not take) calls `all`/`any` of the list, as before.
+This also fixes a fault older than this note: a function that read line by line (`with open(p) as f: for line in f: ...`) was already taken, since it empties no value of its own, and a loop that appended to the file it read could read it early.
 
-DESIGN_V193 came into `main` while this was open; with both, gen_take's calls are loops of
-V193 and the rest is this note's.
+## Measurements
 
-## Numbers
+4-core cloud machine, ms, previous main against this note: `bench/parallel/wc.py` run 495 to 644 against 243 to 287 (Python 552); `wc_loop.py` 590 to 600 against 258 to 270 (Python 682); built `wc.py` 982 to 1233 against 365 to 400. Five ways of reading files 200 times in a comprehension or loop: `open(p).read()` 707 against 145 to 168, `f = open(p); f.read(); f.close()` 636 against 259 to 267, `readlines()` 224 against 57 to 64, `open(p, encoding=..)` 213 against 69 to 80, line by line already spread (61 against 50 to 73).
 
-`bench/pyspeed/gen_take.py`, fastest of 3 runs in the bench survey, wall ms: 240 → 74
-(Python 138). Its prime generator alone: 213 → 47 ms with machine code, 1,986 → 229 ms
-without (Python 117). Built: 15 ms.
+## Checks
 
-## Checked
-
-- 400 random programs of `all`/`any` over generators of lists, ranges, texts, maps, sets,
-  tuples, `.items()`, `enumerate`, `zip` and endless generators, with conditions, functions
-  that record each element and raise at one of them, and a program's own `all`: programs
-  whose output differs from Python's went from 88 to 9 (the 9 are a program's own `all`
-  handed a generator, older than this change), the same in the interpreter, with machine
-  code from the first pass and by default; none that matched Python before differs now.
-  150 of them built: one differs from Python, none differs where main's built program did
-  not.
-- The full bench survey, 422 programs with `bench/parallel`: same output; `gen_take.py`
-  240 → 74 ms, nothing slower beyond noise.
-- `cargo test -p ahsare-lang`: all pass (new v192_tests.rs).
-
-## Left
-
-- A range of more than 10,000,000 numbers is refused before the walk starts
-  (`Range size exceeds limit`), as for any comprehension, even where the answer would be
-  settled early.
-- A program's own function that is handed a generator still gets the whole list (older
-  than this change).
+- `v192_tests.rs`: a comprehension and a loop of calls that read files are taken; a loop that appends to the file its call reads is not, with either way of reading; on several cores, both print what one core prints (the second fails on the previous main).
+- 300 random Python programs that write files, then read them in comprehensions, `for` and `while` loops, some writing or appending to the files between passes (`pargen/gen19.py`), forced onto four threads, against Python: the interpreter 0 different (previous main 7), built 0 different.
+- The full set of tests of the language crate.

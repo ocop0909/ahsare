@@ -249,7 +249,7 @@ struct Emitter<'p> {
     comp_into_flat: Option<usize>,
     /// The comprehension being emitted is `all(..)` (`Some(true)`) or `any(..)` of a
     /// generator: it stops at the first element that settles the answer, which is the
-    /// value it gives (docs/DESIGN_V192.md).
+    /// value it gives (docs/DESIGN_V196.md).
     comp_settle: Option<bool>,
     user_fns: HashSet<&'p str>,
     models: HashMap<&'p str, &'p ModelDecl>,
@@ -3878,7 +3878,7 @@ impl<'p> Emitter<'p> {
             }
         }
         // `all(x for x in xs)`, `any(...)`: a loop that stops at the first element that
-        // settles the answer (docs/DESIGN_V192.md).
+        // settles the answer (docs/DESIGN_V196.md).
         if let (
             crate::parser::ALL_GEN | crate::parser::ANY_GEN,
             [Expr::ListComp {

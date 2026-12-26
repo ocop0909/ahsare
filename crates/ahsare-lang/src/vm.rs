@@ -2116,7 +2116,7 @@ impl<'c> Builder<'c> {
             }
             // `all(x for x in xs)`, `any(...)` of a program read by Python's rules: a loop
             // that stops at the first element that settles the answer, with no list made
-            // (docs/DESIGN_V192.md).
+            // (docs/DESIGN_V196.md).
             Ex::CallFn(c)
                 if self.map.is_none()
                     && matches!(

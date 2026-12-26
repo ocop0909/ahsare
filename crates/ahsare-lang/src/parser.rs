@@ -392,7 +392,7 @@ struct Parser<'a> {
     /// Whether the last `fn` parsed was `fn name(...) = value`.
     last_fn_value: bool,
     /// The program gives `all` and `any` no meaning of its own (a `def`, a name set or
-    /// passed on): only then are they the built-ins that stop early (docs/DESIGN_V192.md).
+    /// passed on): only then are they the built-ins that stop early (docs/DESIGN_V196.md).
     lazy_all_any: [bool; 2],
     /// Whether the line being parsed is in the head of a function body, where contract lines
     /// stand: no statement of the body has been parsed yet.
@@ -5843,7 +5843,7 @@ impl<'a> Parser<'a> {
                         let args = self.parse_arg_list()?;
                         self.expect_kind(&TokenKind::RParen, ")")?;
                         // `any(f(x) for x in xs)`: marked for `habit_anyall`, unless the
-                        // program gives the name a meaning of its own (docs/DESIGN_V192.md).
+                        // program gives the name a meaning of its own (docs/DESIGN_V196.md).
                         let line = if self.lazy_arg
                             && self.python
                             && !self.raw
@@ -5858,7 +5858,7 @@ impl<'a> Parser<'a> {
                             line
                         };
                         // Marked, the call also names the helper that takes the elements one
-                        // at a time, wherever it stands (docs/DESIGN_V192.md).
+                        // at a time, wherever it stands (docs/DESIGN_V196.md).
                         let name = match name.as_str() {
                             "all" if line & crate::ast::LAZY_CALL_LINE != 0 => ALL_GEN.to_string(),
                             "any" if line & crate::ast::LAZY_CALL_LINE != 0 => ANY_GEN.to_string(),

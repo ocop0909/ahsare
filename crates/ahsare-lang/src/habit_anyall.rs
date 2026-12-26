@@ -20,7 +20,7 @@
 //! ```
 //!
 //! and the call is `__lazy_1`. A loop's name belongs to its loop, as a generator's does. The
-//! parser has already named such a call `__py_anyg` or `__py_allg` (docs/DESIGN_V192.md): in
+//! parser has already named such a call `__py_anyg` or `__py_allg` (docs/DESIGN_V196.md): in
 //! any other place that helper takes the elements one at a time.
 
 use crate::ast::*;
