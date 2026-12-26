@@ -7,9 +7,39 @@ from assist import assist, compact, flips_boolean
 from guarded_edit import Guard
 from observe import simple
 from preserve import compare, preserve
+from recipes import recipes
 
 
 class Rescue(unittest.TestCase):
+    def test_reusable_repairs(self):
+        before = b"""
+def save(items, index, info):
+    if items.get(index):
+        items[index]=info
+    if isinstance(info, Item):
+        info=Item.convert()
+    return cb(index, index if cond else info)
+
+def decorate(f=None, *, scale=None):
+    if f:
+        return decorate()(f)
+    return render(scale or ())
+"""
+        guard = Guard(before, range(1, 20))
+        found = {
+            name: data
+            for name, _, data in recipes(guard, {i: i for i in guard.visible})
+        }
+        self.assertIn(b"if index in items:", found["exists"])
+        self.assertIn(b"info=info.convert()", found["bound"])
+        self.assertIn(b"return cb(index, info)", found["distinct"])
+        self.assertIn(b"return decorate(scale=scale)(f)", found["keyword"])
+        self.assertIn(b"return render(scale)", found["direct"])
+
+    def test_skip_unrelated_slot(self):
+        g = Guard(b"if store.get(i):\n    store[j]=1\n", [1, 2])
+        self.assertEqual(list(recipes(g, {1: 0, 2: 1})), [])
+
     def test_compare(self):
         r = compare(
             {"a": 1, "b": 1, "c": 3, "d": 4},

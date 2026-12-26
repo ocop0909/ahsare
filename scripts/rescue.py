@@ -177,19 +177,34 @@ def demo(root):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    tr = "--lang=tr" in sys.argv or any(
+        a == "--lang" and b == "tr" for a, b in zip(sys.argv, sys.argv[1:])
+    )
+    parser = argparse.ArgumentParser(
+        description="Hata veren bir Python testiyle geçici kopyada yama ara."
+        if tr
+        else __doc__
+    )
     parser.add_argument("repo", type=Path, nargs="?")
     parser.add_argument("--demo", action="store_true")
     parser.add_argument(
-        "--answer", type=Path, help="local JSON file with base and edits"
+        "--answer",
+        type=Path,
+        help="base ve edits alanları olan yerel JSON dosyası"
+        if tr
+        else "local JSON file with base and edits",
     )
     parser.add_argument("test", nargs="?", help="tests/test_example.py")
-    parser.add_argument("--package", help="Python import name")
+    parser.add_argument(
+        "--package", help="Python paket adı" if tr else "Python import name"
+    )
     parser.add_argument("--lang", choices=("tr", "en"), default="en")
     parser.add_argument(
         "--json",
         action="store_true",
-        help="include bounded local context for unresolved tasks",
+        help="çözülemeyen görevin kısa bağlamını ekle"
+        if tr
+        else "include bounded local context for unresolved tasks",
     )
     args = parser.parse_args()
     if (
@@ -198,7 +213,11 @@ def main():
         or not args.demo
         and not (args.repo and args.test)
     ):
-        parser.error("use --demo or REPO tests/test_example.py")
+        parser.error(
+            "--demo veya PROJE tests/test_ornek.py kullanın"
+            if tr
+            else "use --demo or REPO tests/test_example.py"
+        )
     os.environ.setdefault("RUNNER_TEMP", tempfile.gettempdir())
     bundled = BENCH.parent / "ahsare"
     cli = shutil.which(

@@ -22,6 +22,8 @@ With a source checkout set AHSARE_CLI to the path of a compatible Ahsare executa
 * Observation compares common calls on simple inputs in previously passing tests, using two original runs. A changed result blocks the patch. Zero shared calls gives no behavioral evidence. Untested inputs, side effects, skipped calls and misleading tests can hide wrong fixes.
 * JSON includes ranked files, attempts, source digest when available and a compact prompt with allowed lines when search fails. The prompt may contain private source and test text. Keep it local unless reviewed. The demo is synthetic and excluded from research scores.
 
+The kit also tries five local edits written after the first 100-case comparison. They cover missing keys versus false values, calling a method on a class instead of its instance, lost keyword-only arguments, repeated positional arguments and unnecessary empty fallbacks. Treat them as hypotheses. They may change intentional behavior even when tests pass.
+
 ### Check an agent answer
 
 If JSON returns a handoff, share its messages and schema with a trusted agent. Save its edits alongside the exact base value in a local file like `{"base":"…","edits":[{"line":2,"replacement":"return value[::-1]"}]}`. Run the original command with `--answer answer.json`. Rescue recomputes the target and allowed lines. It refuses to use a reply if the selected source, test or allowed lines changed. It checks the answer once without repeating local search. Inspect the patch before use. This check covers the selected source and test only.
@@ -45,6 +47,8 @@ Kaynak depodan kullanırken AHSARE_CLI değişkenine uyumlu Ahsare çalıştır�
 * Ahsare çalışan satırları sıralar ve değişiklikler üretir. Python izleri toplar, söz dizimini inceler ve testleri çalıştırır. İki dosyada toplam en çok 16 yerel deneme yapılır. Dosya testleri ile çağrı denetimini geçen ilk öneri için proje testleri bir kez çalışır.
 * Önceden geçen testlerdeki basit girdiler iki eski çalıştırmada tutarlıysa yeni sonuçla karşılaştırılır. Sonuç değişirse öneri elenir. Ortak çağrı yoksa davranış hakkında ek kanıt yoktur. Sınanmayan girdiler, yan etkiler, atlanan çağrılar ve yanıltıcı testler yanlış düzeltmeleri gizleyebilir.
 * JSON çıktısı sıralamayı, denemeleri, varsa kaynak özetini ve sonuç alınamazsa izin verilen satırlarla kısa bir model isteğini gösterir. İstek özel kod ve test içerebilir. İncelemeden paylaşmayın. Örnek yapaydır ve saha puanına katılmaz.
+
+Paket ilk 100 görevlik karşılaştırmadan sonra yazılan beş yerel düzenlemeyi de dener. Eksik anahtar ile yanlış sayılan değerlerin ayrımı, örnek yerine sınıf üzerinden çağrılan metotlar, kaybolan adlandırılmış parametreler, tekrarlanan konumsal argümanlar ve gereksiz boş varsayılan değerler ele alınır. Testler geçse bile bu öneriler istenen davranışı değiştirebilir.
 
 ### Ajan yanıtını sına
 
