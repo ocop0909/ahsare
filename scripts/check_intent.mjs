@@ -1,6 +1,6 @@
 import {join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
-import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
+import {realpathSync,mkdtempSync,mkdirSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {languageChecks} from './intent/check_language.mjs';
 import {control} from './intent/check_suite.mjs';
@@ -19,7 +19,7 @@ if(command==='compare') {
   for(const r of reports) assert.deepEqual(r,reports[0]);
   console.log('TR/EN intent decisions and model checks agree on Linux, Windows and macOS');
 } else {
-  const cli=resolve(command),dir=mkdtempSync(join(tmpdir(),'ahsare-bilingual-'));
+  const cli=resolve(command),dir=realpathSync(mkdtempSync(join(tmpdir(),'ahsare-bilingual-')));
   process.env.AHSARE_MEMORY_DIR=join(dir,'memory');
   process.env.AHSARE_INTENT_DIR=join(dir,'private');
   process.env.AHSARE_UNDO_DIR=join(dir,'undo');
