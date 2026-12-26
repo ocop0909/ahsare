@@ -670,6 +670,7 @@ pub(crate) fn is_interp_builtin(name: &str) -> bool {
             | crate::par::PAR_OK
             | crate::par::PAR_FORK
             | crate::par::PAR_FORK_TRY
+            | crate::par::PAR_INTS
     )
 }
 
