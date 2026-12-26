@@ -142,7 +142,7 @@ times, with `(r, c) in seen` and `seen.add((r, c))` on a set handed down the cal
 ## A numbered loop at the top of a script
 
 `enum_script.py` (docs/DESIGN_V173.md): `for i, x in enumerate(nums):` at the top of a script
-whose index is set before the loop, 200,000 numbers checked against a map of seen values.
+whose index is set before the loop, 200,000 numbers checked against a map of seen values. `enum_start.py` (docs/DESIGN_V180.md): `for n, row in enumerate(rows, 1):`, 300,000 rows.
 
 ## Classes that take operators
 
