@@ -26,8 +26,11 @@ fn identifiers(text: &str) -> impl Iterator<Item = &str> {
 // Keep whole identifiers alongside their snake_case and camelCase parts.
 fn keys(s: &str) -> BTreeSet<String> {
     let mut terms: BTreeSet<String> = source::stems(s).into_iter().collect();
-    terms.extend(identifiers(s).filter(|s| s.contains('_') || s.chars().any(char::is_uppercase))
-        .map(|s| format!("={}", s.to_lowercase())));
+    terms.extend(
+        identifiers(s)
+            .filter(|s| s.contains('_') || s.chars().any(char::is_uppercase))
+            .map(|s| format!("={}", s.to_lowercase())),
+    );
     terms
 }
 
@@ -37,17 +40,26 @@ fn evidence(lines: &[&str], report: &str, filename: &str) -> Vec<f64> {
     let mut counts = BTreeMap::new();
     let mut hits = Vec::with_capacity(lines.len());
     for line in lines {
-        let terms: Vec<_> = keys(line).into_iter().filter(|w| query.contains(w)).collect();
+        let terms: Vec<_> = keys(line)
+            .into_iter()
+            .filter(|w| query.contains(w))
+            .collect();
         for word in &terms {
             *counts.entry(word.clone()).or_insert(0usize) += 1;
         }
         hits.push(terms);
     }
-    let quoted: BTreeSet<_> = report.lines().map(str::trim).filter(|s| s.len() >= 12).collect();
+    let quoted: BTreeSet<_> = report
+        .lines()
+        .map(str::trim)
+        .filter(|s| s.len() >= 12)
+        .collect();
     let mut scores = vec![0.0; lines.len()];
     for (i, terms) in hits.iter().enumerate() {
         let text = lines[i].trim();
-        if text.is_empty() { continue; }
+        if text.is_empty() {
+            continue;
+        }
         for word in terms {
             let rarity = ((lines.len() + 1) as f64 / counts[word] as f64).ln();
             let weight = if title.contains(word) { 3.0 } else { 1.0 };
@@ -56,15 +68,23 @@ fn evidence(lines: &[&str], report: &str, filename: &str) -> Vec<f64> {
         if text.starts_with('#') || text.starts_with("//") || text.starts_with(">>>") {
             scores[i] *= 0.4;
         }
-        if quoted.contains(text) { scores[i] += 60.0; }
+        if quoted.contains(text) {
+            scores[i] += 60.0;
+        }
     }
     // A named traceback frame points into this file. Never follow its path.
     for row in report.lines() {
         if let Some((path, number)) = row.split_once("\", line ") {
             let last = path.rsplit(['/', '\\', '"']).next();
             if last == Some(filename) {
-                if let Some(n) = number.split(',').next().and_then(|s| s.parse::<usize>().ok()) {
-                    if n > 0 && n <= scores.len() { scores[n - 1] += 100.0; }
+                if let Some(n) = number
+                    .split(',')
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    if n > 0 && n <= scores.len() {
+                        scores[n - 1] += 100.0;
+                    }
                 }
             }
         }
@@ -75,7 +95,9 @@ fn evidence(lines: &[&str], report: &str, filename: &str) -> Vec<f64> {
 fn excerpts(path: &str, lines: &[&str], scores: &[f64], budget: usize) -> String {
     let mut order = Vec::new();
     for (i, score) in scores.iter().enumerate() {
-        if *score <= 0.0 { continue; }
+        if *score <= 0.0 {
+            continue;
+        }
         let lo = i.saturating_sub(RADIUS);
         let hi = (i + RADIUS + 1).min(scores.len());
         let nearby = scores[lo..hi].iter().sum::<f64>();
@@ -85,11 +107,15 @@ fn excerpts(path: &str, lines: &[&str], scores: &[f64], budget: usize) -> String
     let mut used = vec![false; lines.len()];
     let mut out = String::new();
     for (i, _) in order {
-        if used[i] { continue; }
+        if used[i] {
+            continue;
+        }
         let (mut lo, mut hi) = (i, i);
         let mut bytes = lines[i].len() + 1;
         let size = |a, b, n: usize| format!("== {path}:{}-{}\n", a + 1, b + 1).len() + n;
-        if out.len() + size(i, i, bytes) > budget { continue; }
+        if out.len() + size(i, i, bytes) > budget {
+            continue;
+        }
         for _ in 0..RADIUS {
             if lo > 0 && !used[lo - 1] {
                 let more = lines[lo - 1].len() + 1;
@@ -112,7 +138,9 @@ fn excerpts(path: &str, lines: &[&str], scores: &[f64], budget: usize) -> String
             out.push_str(line);
             out.push('\n');
         }
-        if budget - out.len() < path.len() + 10 { break; }
+        if budget - out.len() < path.len() + 10 {
+            break;
+        }
     }
     out
 }
@@ -120,19 +148,25 @@ fn excerpts(path: &str, lines: &[&str], scores: &[f64], budget: usize) -> String
 pub(super) fn run(path: &str, budget: usize) -> Result<()> {
     let file = Path::new(path);
     if !file.is_file() || !source::is_source(file) {
-        return Err(CliError::InvalidArgs("look --issue needs one source file".into()));
+        return Err(CliError::InvalidArgs(
+            "look --issue needs one source file".into(),
+        ));
     }
     let report = read(std::io::stdin().lock(), MAX_REPORT)?;
     let source = read(std::fs::File::open(file)?, MAX_SOURCE)?;
     let lines: Vec<_> = source.lines().collect();
-    if lines.len() > 200_000 { return Err(CliError::Diagnostic("E_ISSUE_SIZE".into())); }
+    if lines.len() > 200_000 {
+        return Err(CliError::Diagnostic("E_ISSUE_SIZE".into()));
+    }
     let name = file.file_name().and_then(|s| s.to_str()).unwrap_or(path);
     let scores = evidence(&lines, report.trim(), name);
     if !scores.iter().any(|s| *s > 0.0) {
         return Err(CliError::Diagnostic("E_NO_MATCH".into()));
     }
     let result = excerpts(path, &lines, &scores, budget);
-    if result.is_empty() { return Err(CliError::Diagnostic("E_BUDGET".into())); }
+    if result.is_empty() {
+        return Err(CliError::Diagnostic("E_BUDGET".into()));
+    }
     let _ = std::io::stdout().write_all(result.as_bytes());
     Ok(())
 }
