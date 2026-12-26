@@ -1348,6 +1348,9 @@ fn group_push(map: &mut std::sync::Arc<crate::dict::Dict>, slots: &mut [Value], 
 pub(crate) struct Bump {
     pub(crate) root: Src,
     pub(crate) key: Src,
+    /// `m[(a, b)] = m.get((a, b), d) op n`: the names of the tuple key, in order; empty for
+    /// the key `key` (docs/DESIGN_V198.md).
+    tuple: Box<[Src]>,
     op: BinOp,
     rhs: i64,
     /// The whole number the `else` side gives for a key the map has not, when it is one.
@@ -1394,6 +1397,83 @@ fn bump_held(bump: &Bump, map: &mut std::sync::Arc<crate::dict::Dict>, key: &cra
             _ => false,
         },
     }
+}
+
+/// [`bump_held`] for the key the bump names: a text, or a tuple of whole numbers, whose key
+/// is written once and searched for once.
+#[inline]
+fn bump_any(
+    bump: &Bump,
+    map: &mut std::sync::Arc<crate::dict::Dict>,
+    script: &[Option<Value>],
+    slots: &[Value],
+    consts: &[Value],
+) -> bool {
+    if bump.tuple.is_empty() {
+        return match peek(script, slots, consts, bump.key) {
+            Some(Value::Str(key)) => bump_held(bump, map, key),
+            // A whole-number key, searched for as its number.
+            Some(Value::Int(key)) => {
+                let Some(map) = crate::value::may_change(map) else {
+                    return false;
+                };
+                match map.find_int(*key) {
+                    Some(at) => match map.value_at_mut(at) {
+                        Some(Value::Int(n)) => match int_op(bump.op, *n, bump.rhs) {
+                            Some(Value::Int(sum)) => {
+                                *n = sum;
+                                true
+                            }
+                            _ => false,
+                        },
+                        _ => false,
+                    },
+                    None => match bump.miss.and_then(|d| int_op(bump.op, d, bump.rhs)) {
+                        Some(sum @ Value::Int(_)) => {
+                            map.put_int(*key, sum);
+                            true
+                        }
+                        _ => false,
+                    },
+                }
+            }
+            _ => false,
+        };
+    }
+    let mut ns = [0i64; 4];
+    for (n, src) in ns.iter_mut().zip(bump.tuple.iter()) {
+        match peek(script, slots, consts, *src) {
+            Some(Value::Int(v)) => *n = *v,
+            _ => return false,
+        }
+    }
+    let Some(map) = crate::value::may_change(map) else {
+        return false;
+    };
+    crate::map_keys::with_int_tuple_key(ns[..bump.tuple.len()].iter().copied(), |k| {
+        match map.find_formless(k) {
+            Some(at) => match map.value_at_mut(at) {
+                Some(Value::Int(n)) => match int_op(bump.op, *n, bump.rhs) {
+                    Some(Value::Int(sum)) => {
+                        *n = sum;
+                        true
+                    }
+                    _ => false,
+                },
+                _ => false,
+            },
+            None => match bump.miss.and_then(|d| int_op(bump.op, d, bump.rhs)) {
+                Some(sum @ Value::Int(_)) => {
+                    let at = map.place_formless(k);
+                    if let Some(slot) = map.value_at_mut(at) {
+                        *slot = sum;
+                    }
+                    true
+                }
+                _ => false,
+            },
+        }
+    })
 }
 
 /// One body as an instruction list.
@@ -2556,21 +2636,31 @@ impl<'c> Builder<'c> {
         if s.op.is_some() || self.map.is_some() {
             return None;
         }
-        let key = match &s.index {
-            Ex::Local(slot) => Src::local(*slot),
-            Ex::Global(id) => Src::global(*id),
-            _ => return None,
+        let src = |e: &Ex| match e {
+            Ex::Local(slot) => Some(Src::local(*slot)),
+            Ex::Global(id) => Some(Src::global(*id)),
+            _ => None,
+        };
+        // A tuple of two to four names: the names, in order.
+        let names = |e: &Ex| match e {
+            Ex::Tuple(items) if (2..=4).contains(&items.len()) => {
+                items.iter().map(src).collect::<Option<Box<[Src]>>>()
+            }
+            _ => None,
+        };
+        let (key, tuple) = match &s.index {
+            Ex::Local(slot) => (Src::local(*slot), Box::default()),
+            Ex::Global(id) => (Src::global(*id), Box::default()),
+            index => {
+                let tuple = names(index)?;
+                (tuple[0], tuple)
+            }
         };
         let Ex::Bin(op, pair) = &s.value else {
             return None;
         };
         let Ex::Const(Value::Int(rhs)) = &pair[1] else {
             return None;
-        };
-        let src = |e: &Ex| match e {
-            Ex::Local(slot) => Some(Src::local(*slot)),
-            Ex::Global(id) => Some(Src::global(*id)),
-            _ => None,
         };
         let c = match &pair[0] {
             Ex::CallFn(c) => c,
@@ -2580,9 +2670,15 @@ impl<'c> Builder<'c> {
                 let [k, Ex::Const(Value::Int(d))] = &*m.args else {
                     return None;
                 };
-                return (src(&m.target)? == root && src(k)? == key).then_some(Bump {
+                let same = if tuple.is_empty() {
+                    src(k)? == key
+                } else {
+                    names(k)? == tuple
+                };
+                return (src(&m.target)? == root && same).then_some(Bump {
                     root,
                     key,
+                    tuple,
                     op: *op,
                     rhs: *rhs,
                     miss: Some(*d),
@@ -2590,6 +2686,9 @@ impl<'c> Builder<'c> {
             }
             _ => return None,
         };
+        if !tuple.is_empty() {
+            return None;
+        }
         let fc = &self.fns[c.f as usize];
         if c.args.len() != fc.nparams {
             return None;
@@ -2616,6 +2715,7 @@ impl<'c> Builder<'c> {
         (map == root && index == key).then_some(Bump {
             root,
             key,
+            tuple,
             op: *op,
             rhs: *rhs,
             miss: match y {
@@ -3637,7 +3737,7 @@ fn meth_call(
                         if let Items::Int(ns) = t.items() {
                             return Some(Ok(Value::Bool(crate::map_keys::with_int_tuple_key(
                                 ns.iter().copied(),
-                                |k| map.contains_key(k),
+                                |k| map.find_formless(k).is_some(),
                             ))));
                         }
                     }
@@ -3691,7 +3791,7 @@ fn meth_call(
                     };
                     Ok(
                         crate::map_keys::with_int_tuple_key(ns.iter().copied(), |k| {
-                            map.get(k).cloned()
+                            map.find_formless(k).and_then(|at| map.value_at(at)).cloned()
                         })
                         .unwrap_or_else(|| default.clone()),
                     )
@@ -4464,6 +4564,10 @@ impl AhsareInterpreter {
                     }
                     (Value::Map(_), Value::Str(k)) => !k.starts_with(crate::map_keys::MARK),
                     (Value::Map(_), Value::Int(_)) => true,
+                    // `m[(a, b)] = v`: a tuple of whole numbers, its key written once.
+                    (Value::Map(_), Value::List(t)) => {
+                        matches!(t.items(), Items::Int(_)) && !t.shape().is_bytes()
+                    }
                     _ => false,
                 };
                 if !fits {
@@ -4492,6 +4596,18 @@ impl AhsareInterpreter {
                     }
                     (Value::Map(map), Value::Int(n)) => {
                         crate::value::to_change(map).put_int(*n, rhs);
+                    }
+                    (Value::Map(map), Value::List(t)) => {
+                        if let Items::Int(ns) = t.items() {
+                            let map = crate::value::to_change(map);
+                            let at = crate::map_keys::with_int_tuple_key(
+                                ns.iter().copied(),
+                                |k| map.place_formless(k),
+                            );
+                            if let Some(slot) = map.value_at_mut(at) {
+                                *slot = rhs;
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -4613,8 +4729,8 @@ impl AhsareInterpreter {
                     return FAST_NEXT;
                 };
                 let mut target = std::mem::replace(place, Value::Unit);
-                let done = match (&mut target, peek(&self.script, slots, consts, bump.key)) {
-                    (Value::Map(map), Some(Value::Str(key))) => bump_held(bump, map, key),
+                let done = match &mut target {
+                    Value::Map(map) => bump_any(bump, map, &self.script, slots, consts),
                     _ => false,
                 };
                 if global {
@@ -5088,7 +5204,7 @@ impl AhsareInterpreter {
                         Value::Int(i) => *i,
                         _ => 0,
                     }),
-                    |key| map.contains_key(key),
+                    |key| map.find_formless(key).is_some(),
                 );
                 for slot in &mut slots[lo..hi] {
                     std::mem::forget(std::mem::replace(slot, Value::Unit));
@@ -5664,13 +5780,12 @@ impl AhsareInterpreter {
                         if let Some(place @ Value::Map(_)) = place {
                             // The map leaves its place while the key is read from another.
                             let mut target = std::mem::replace(place, Value::Unit);
-                            let done =
-                                match (&mut target, peek(&self.script, slots, consts, bump.key)) {
-                                    (Value::Map(map), Some(Value::Str(key))) => {
-                                        bump_held(bump, map, key)
-                                    }
-                                    _ => false,
-                                };
+                            let done = match &mut target {
+                                Value::Map(map) => {
+                                    bump_any(bump, map, &self.script, slots, consts)
+                                }
+                                _ => false,
+                            };
                             if bump.root.kind() == GLOBAL {
                                 if let Some(Some(place)) = self.script.get_mut(at) {
                                     *place = target;

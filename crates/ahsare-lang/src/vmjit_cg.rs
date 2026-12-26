@@ -1998,7 +1998,29 @@ impl<'a> Cg<'a> {
                 .icmp_imm_s(IntCC::NotEqual, tag, layout().none_tag as i64);
             owns = self.b.ins().band(owns, some);
         }
-        self.guard(owns);
+        if !none && loc >= self.vc.nslots as usize && loc < self.nframe {
+            // A temporary that an instruction handed to `vm.rs` read and left as it was
+            // (a method's receiver and arguments are read in place): nothing reads it
+            // again, so it is emptied here, as `vm.rs` would do by the store
+            // (docs/DESIGN_V198.md).
+            let (free, join) = (self.b.create_block(), self.b.create_block());
+            self.b.set_cold_block(free);
+            self.b.ins().brif(owns, free, &[], join, &[]);
+            self.b.switch_to_block(free);
+            let f = self
+                .b
+                .ins()
+                .iconst(types::I64, ahs_clear as *const () as usize as i64);
+            let from = self.b.ins().iconst(types::I64, loc as i64);
+            let to = self.b.ins().iconst(types::I64, loc as i64 + 1);
+            self.b
+                .ins()
+                .call_indirect(self.clear_sig, f, &[self.slots, from, to]);
+            self.b.ins().jump(join, &[]);
+            self.b.switch_to_block(join);
+        } else {
+            self.guard(owns);
+        }
         st.ty[loc] = Ty::U;
         st.phys[loc] = Phys::Junk;
     }
