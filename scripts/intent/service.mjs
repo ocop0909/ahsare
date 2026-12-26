@@ -13,6 +13,26 @@ export const threshold=0.65;
 // Decimal references have stable token counts in the two supported BPEs.
 // Actual one-use grants retain the full random 128 bits.
 const reference=()=>BigInt('0x'+uid()).toString().slice(-32).padStart(32,'0');
+// A rejected edit must never turn into an approved or silently altered
+// request. Search toward the old cutoff and report only a checked example.
+// Non-monotone policies can hide other answers. No optimality claim.
+function alternative(p,plan) {
+  let safe=plan.old,blocked=plan.value,verified=false;
+  while(Math.abs(safe-blocked)>1) {
+    const value=Math.floor((safe+blocked)/2);
+    try {
+      const probe=checked(p,[{...plan,value}]);
+      if(!probe.strict||probe.edits.length!==1||!(probe.proofs>=1)) return null;
+      safe=value;
+      verified=true;
+    } catch(e) {
+      if(!['E_PRESERVE','E_NEVER'].includes(e.reason)) return null;
+      blocked=value;
+    }
+  }
+  return verified?{id:plan.id,guard:plan.guard,to:plan.field+plan.operator+safe,unit:plan.unit}:null;
+}
+
 function propose(p,req,model,store,finish) {
   const {lang}=req,mode=req.mode??'rule';
   if(!modes.includes(mode)||!['plan','answer'].includes(req.op)) fail('E_REQUEST');
@@ -59,7 +79,15 @@ function propose(p,req,model,store,finish) {
   const changed=plans.filter(r=>r.old!==r.value);
   if(!changed.length) return {status:'unchanged',model_calls:0};
   // Always check the full candidate against project policy before inference.
-  const proof=checked(p,changed);
+  let proof;
+  try {proof=checked(p,changed);}
+  catch(e) {
+    if(e.reason==='E_PRESERVE'&&req.suggest===true&&plans.length===1) {
+      const suggestion=alternative(p,plans[0]);
+      return finish(issue(lang,e.reason,{witness:e.detail,suggestion}));
+    }
+    throw e;
+  }
   if(!proof.strict||proof.edits.length!==changed.length||proof.proofs<changed.length) fail('E_ENGINE');
   if(review.length) {
     if(!model) fail('E_MODEL');
@@ -96,7 +124,7 @@ export function service(binary,project,modelPath) {
       const finish=(reply,save)=>{
         if(input.budget!==undefined) {
           const required=meter(cli,row(reply));
-          if(required>input.budget) return {...issue(lang,'E_BUDGET'),minimum:required,extra:required-input.budget};
+          if(required>input.budget) return {...issue(lang,'E_BUDGET'),missing:Object.keys(reply),minimum:required,extra:required-input.budget};
         }
         if(save) save();
         return reply;

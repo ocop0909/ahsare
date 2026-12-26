@@ -87,6 +87,7 @@ export function projectChecks(cli,dir) {
   const shortage=local(bad);
   denied(shortage,'E_BUDGET');
   assert.equal(shortage.minimum,shortage.extra+1);
+  assert.ok(shortage.missing.includes('changes')&&shortage.missing.includes('proofs'));
   const fits=ready(local({...base,budget:shortage.minimum}));
   assert.equal(meter(cli,row(fits)),shortage.minimum);
   denied(local({...base,budget:shortage.minimum-1}),'E_BUDGET');
@@ -236,6 +237,12 @@ export function memoryChecks(cli,dir) {
   const bad=step({op:'plan',text:'set capacity to 65'});
   denied(bad,'E_PRESERVE');
   assert.match(bad.witness,/n=66 .*child.*cap/);
+  const near=step({op:'plan',text:'set capacity to 65',suggest:true});
+  denied(near,'E_PRESERVE');
+  assert.equal(near.witness,bad.witness);
+  assert.equal(near.suggestion.to,'n<=70');
+  assert.equal(near.ref,undefined);
+  assert.equal(read(cap),cap0);
   ready(step({op:'plan',text:'set capacity to 70'}));
   let full='',delta='',last=step({op:'context'});
   for(let i=0;i<20;i++) {

@@ -105,11 +105,11 @@ fn intent_grammar(lines: List) -> List:
             rules.push(row)
     return rules
 
-fn intent_error(reason: String):
+fn intent_error(reason: String) -> Map:
     return {"status":"stop","reason":reason}
 
 # The native caller rechecks the ID, current threshold, operator and guard.
-fn intent_plan(id: String, field: String, guard: String, unit: String, op: String, old: Int, action: String, amount: Int, percent: Bool, pattern: String, spans: List):
+fn intent_plan(id: String, field: String, guard: String, unit: String, op: String, old: Int, action: String, amount: Int, percent: Bool, pattern: String, spans: List) -> Map:
     if old<0 or old>999999999 or amount<0 or amount>999999999: return intent_error("E_RANGE")
     var delta = amount
     if percent:
@@ -143,7 +143,7 @@ fn intent_alias(words: List, i: Int, aliases: List, lang: String) -> Int:
 
 # Each request must match an entire template. A name match alone never
 # authorizes an edit. Return a candidate per matching rule, including ties.
-fn intent_parse(text: String, lang: String, rule, grammar: List):
+fn intent_parse(text: String, lang: String, rule: Map, grammar: List) -> Map:
     let tokens = intent_tokens(text,lang)
     let words = [t[0] for t in tokens]
     var end = len(words)

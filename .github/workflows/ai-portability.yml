@@ -24,6 +24,9 @@ jobs:
           cli=target/release/ahsare
           if [[ -f "$cli.exe" ]]; then cli="$cli.exe"; fi
           node scripts/check_intent.mjs "$cli" ai-results
+      - name: Verify the offline evaluation protocol on synthetic data
+        if: runner.os == 'Linux'
+        run: node bench/intent/check_blind.mjs target/release/ahsare
       - name: Train and verify Ahsare function completions on 124 tasks
         shell: bash
         run: |

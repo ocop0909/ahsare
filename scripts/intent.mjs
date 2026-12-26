@@ -14,7 +14,7 @@ export function mcp(handle,message) {
   if(method==='tools/list') return {...envelope,result:{tools:[{name:'ahsare_intent',
     description:'Preview in English or Turkish. Türkçe veya İngilizce önizle. Local approval required for apply.',
     inputSchema:{type:'object',properties:{op:{enum:['plan','answer','cancel','context','compare','rank','impact','infer','apply']},
-      lang:{enum:['en','tr']},mode:{enum:['rule','hybrid','model']},
+      lang:{enum:['en','tr']},suggest:{type:'boolean'},task:{type:'string'},mode:{enum:['rule','hybrid','model']},
       text:{oneOf:[{type:'string'},{type:'array',items:{type:'string'}}]},grant:{type:'string'},
       ref:{type:'string'},answer:{type:'string'},budget:{type:'integer'},baseline:{type:'string'},
       from:{type:'string'},to:{type:'string'},left:{type:'string'},right:{type:'string'},
