@@ -4,7 +4,7 @@ Bir geliştirici ham veriden başlayıp öğrenen bir sistemi yalnızca Ahsare k
 
 [İlk sinir ağı ve iki bloklu Transformer](../examples/ai/README.md) sıfırdan eğitiliyor. Model kaynaklarının tümü Ahsare dilinde. Derleyici ve çalışma zamanı Rust kullanıyor.
 
-[Deney kayıtları, sınırlar ve tekrar komutları](AI_RESULTS_TR.md) her hedefin hangi girdilerle sınandığını gösterir. İşaretler yalnızca bu örneklerde doğrulanan kapsamı belirtir. 50. hedefte gerçek GPU uygulaması ve aygıt karşılaştırması açık. Sonraki adım CPU referansıyla aynı ağırlıkları GPU üzerinde çalıştırmak.
+[Deney kayıtları, sınırlar ve tekrar komutları](AI_RESULTS_TR.md) her hedefin hangi girdilerle sınandığını gösterir. İşaretler yalnızca bu örneklerde doğrulanan kapsamı belirtir. 60 hedefin her biri için kapsamı belirli bir deney geçti. 50. hedefte Metal ile çalışan iki izdüşümlü çekirdek karşılaştırıldı. Transformer eğitimi CPU üzerinde çalışıyor.
 
 ## 1. Tensörleri dilin anlayabileceği hâle getirmek
 
@@ -81,7 +81,7 @@ Bir geliştirici ham veriden başlayıp öğrenen bir sistemi yalnızca Ahsare k
 ## 9. Donanımdan bağımsız referans
 
 - [x] 49. **Ahsare işlem kitaplığı.** Eğitimde kullanılan her hızlandırılmış işlemin küçük bir saf Ahsare karşılığını yaz. Her işlem için sonuç ve türev testi çalıştır.
-- [ ] 50. **Aygıt seçimi.** CPU ve GPU yollarını aynı ağırlıklarla dene. İstenen aygıt bulunmadığında sessiz geçişi engelle ve çalışan aygıtı kaydet.
+- [x] 50. **Aygıt seçimi.** CPU ve GPU yollarını aynı ağırlıklarla dene. İstenen aygıt bulunmadığında sessiz geçişi engelle ve çalışan aygıtı kaydet.
 - [x] 51. **Düşük bitli çıkarım.** Eğitilen küçük ağın ağırlıklarını üç değerle ifade et. Dosya boyutunu, ek ölçek maliyetini, süreyi ve kalite kaybını tam hassasiyetle karşılaştır.
 - [x] 52. **İşlem birleştirme.** Matris, bias ve aktivasyonu birleştir. Ara tampon sayısını azalt. Çıktı ile türev sapmasını ayrı ayrı ölç.
 - [x] 53. **Tarayıcıda çıkarım.** Aynı kayıtla ağ bağlantısı kapalı WebAssembly ve yerel CPU üzerinde 100 girdinin sınıf kararlarını karşılaştır.
