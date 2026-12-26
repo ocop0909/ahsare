@@ -1,0 +1,35 @@
+# The caller supplies the original prefix, proposed body and relative indentation.
+# Neither the model nor a guess about tab width decides the outer scope.
+fn align(prefix: String, parts: List) -> List:
+    var out = []
+    for part in parts:
+        if part[1]=="": out.push("")
+        else: out.push(prefix+part[0]+part[1])
+    return out
+
+# Bounded proposals for Python source. Never execute a proposal in this process.
+fn variants(text: String, spans: List) -> List:
+    let pairs = [["<","<="],[">",">="],["==","!="],["and","or"],["True","False"],["min","max"],["any","all"],["0","1"],["1","2"],["+","-"],["*","/"],["/","//"],["round","int"],["int","float"],["floor","ceil"],["lower","casefold"],["match","fullmatch"],["strip","rstrip"],["strip","lstrip"],["split","rsplit"],["find","rfind"],["startswith","endswith"],["first","last"],["keys","values"],["start","end"],["sorted","reversed"]]
+    var out = []
+    for span in spans:
+        let a = span[0]
+        let b = span[1]
+        let word = text[a:b]
+        for pair in pairs:
+            let next_word = pair[1] if word==pair[0] else pair[0]
+            if pair.contains(word):
+                out.push([1,text[0:a]+next_word+text[b:len(text)]])
+    let replacements = [[" is None"," is not None"],[" is not None"," is None"],[".match(",".fullmatch("],[".lower()",".casefold()"],[".rstrip()",".strip()"],[".lstrip()",".strip()"],["$","\\Z"],["[1:]","[:]"],["[:-1]","[:]"],[" + 1",""],[" - 1",""],[".strip()",""],[".lower()",""],[".upper()",""],[".casefold()",""],[".isdigit()",".isdecimal()"],[" is True",""],[" is False"," == False"],["(ValueError, TypeError)","(ValueError, TypeError, OverflowError)"]]
+    for pair in replacements:
+        if text.contains(pair[0]): out.push([2,text.replace(pair[0],pair[1])])
+    return out
+
+fn main():
+    for i in 0..1024:
+        let line = sys.stdin.readline()
+        if line=="": return
+        let r = json_decode_exact(line)
+        if r[0]=="align": print(json_encode(align(r[1],r[2])))
+        elif r[0]=="variants": print(json_encode(variants(r[1],r[2])))
+        else: raise "E_REQUEST"
+    assert sys.stdin.readline()=="", "E_LIMIT"

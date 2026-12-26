@@ -1,0 +1,22 @@
+name: Guarded edits
+on:
+  push:
+    branches: [guard/freeze]
+permissions:
+  contents: read
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          cargo build --release -p ahsare-cli
+          AHSARE_CLI="$PWD/target/release/ahsare" python3 scripts/test_guarded_edit.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: checked-cli
+          path: target/release/ahsare
