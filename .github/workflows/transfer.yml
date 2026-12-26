@@ -1,11 +1,12 @@
 name: Guarded edits
 on:
   push:
-    branches: [guard/freeze]
+    branches: [guard/freeze, guard/control]
 permissions:
   contents: read
 jobs:
   guard:
+    if: github.ref_name == 'guard/freeze'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,3 +21,30 @@ jobs:
         with:
           name: checked-cli
           path: target/release/ahsare
+
+  control:
+    if: github.ref_name == 'guard/control'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [879,880,215,224,380,241]
+    env:
+      TASK: ${{ matrix.task }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch pinned unmodified checkout
+        run: |
+          mkdir "$RUNNER_TEMP/source"
+          repo=$(jq -r ".[]|select(.id==$TASK)|.repo" bench/transfer/cases.json)
+          sha=$(jq -r ".[]|select(.id==$TASK)|.base" bench/transfer/cases.json)
+          curl -fsSL --retry 4 "https://codeload.github.com/$repo/tar.gz/$sha" | tar -xz --strip-components=1 -C "$RUNNER_TEMP/source"
+          docker build -t repair-check bench/transfer
+      - run: SHOW_ORIGINAL=1 python3 bench/transfer/environment.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: control-${{ matrix.task }}
+          path: control.json

@@ -1,0 +1,56 @@
+[
+  {
+    "id": 879,
+    "repo": "mahmoud/boltons",
+    "base": "d31d821d56c8f7756af9c30a864077f2e5855321",
+    "path": "boltons/iterutils.py",
+    "function": "split_iter",
+    "cut": "Could this form",
+    "digest": "07c10659f65d1f39ca953cfea42f56ce5cf12d787de144d5745e149e8b8e2751"
+  },
+  {
+    "id": 880,
+    "repo": "mahmoud/boltons",
+    "base": "d31d821d56c8f7756af9c30a864077f2e5855321",
+    "path": "boltons/cacheutils.py",
+    "function": "LRU.__getitem__",
+    "cut": "Could the soft",
+    "digest": "455a9eec9f8a9d782e984ec8e6421267906df12f1a04f183d388b5708216f66f"
+  },
+  {
+    "id": 215,
+    "repo": "dpath-maintainers/dpath-python",
+    "base": "15759d96a006fef5278de731cd263b4d839094c3",
+    "path": "dpath/__init__.py",
+    "function": "_split_path",
+    "cut": "AI assistance",
+    "digest": "aab55bd4549494bad0d419eebba18fb5bfaab432b24b8ee5f58744608e4b5bf0"
+  },
+  {
+    "id": 224,
+    "repo": "dpath-maintainers/dpath-python",
+    "base": "15759d96a006fef5278de731cd263b4d839094c3",
+    "path": "dpath/segments.py",
+    "function": "set",
+    "cut": "The cause seems",
+    "digest": "2f5d59906a90f38271edcc2ae7e75c5dddc88bb334f14da58c3ab72a6e69b830"
+  },
+  {
+    "id": 380,
+    "repo": "jmespath/jmespath.py",
+    "base": "2812594e69d43098ef60f81f4efc404c071b0418",
+    "path": "jmespath/lexer.py",
+    "function": "Lexer._consume_quoted_identifier",
+    "cut": "It's at ",
+    "digest": "7893b3b21aa7cfda4d62e5268dc1bcffa2c07b5dac6119cccfc3441217f58089"
+  },
+  {
+    "id": 241,
+    "repo": "rspeer/python-ftfy",
+    "base": "42add4de3948b709a5f23f1d82631cf267b3c92a",
+    "path": "ftfy/__init__.py",
+    "function": "fix_and_explain",
+    "cut": "I found this",
+    "digest": "1daee0373a27e10cb373332a9ecf9af091b38dc6c19cf0ecc2041ca49e45ec00"
+  }
+]
