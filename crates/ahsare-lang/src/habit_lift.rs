@@ -2914,7 +2914,7 @@ fn enumerate_loop(s: &mut Stmt, count: &mut usize) -> Option<Stmt> {
     let seq_name = format!("__en_s{count}");
     let at = format!("__en_k{count}");
     // A start held in a name is read once, before the loop, as `enumerate` reads it: the
-    // body may change the name (docs/DESIGN_V179.md).
+    // body may change the name (docs/DESIGN_V180.md).
     let mut held_start = None;
     let position = match start {
         Some(Expr::Var(name, _)) => {

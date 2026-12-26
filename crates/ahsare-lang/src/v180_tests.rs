@@ -1,4 +1,4 @@
-//! Tests for docs/DESIGN_V179.md: `enumerate(xs, start)` walks a counter that starts at the
+//! Tests for docs/DESIGN_V180.md: `enumerate(xs, start)` walks a counter that starts at the
 //! start read once, before the loop.
 
 use std::path::Path;

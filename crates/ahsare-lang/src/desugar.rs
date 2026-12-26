@@ -2323,7 +2323,7 @@ fn count_in_loops(program: &mut Program) {
                     Expr::Call { name, args, .. }
                         if (enumerate && name == "enumerate" && args.len() == 1)
                             // `enumerate(xs, 1)`: the counter starts at a number or a name's
-                            // value, worked out once before the loop (docs/DESIGN_V179.md).
+                            // value, worked out once before the loop (docs/DESIGN_V180.md).
                             || (enumerate
                                 && name == "__py_enumerate"
                                 && args.len() == 2

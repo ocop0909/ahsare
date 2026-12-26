@@ -1,4 +1,4 @@
-# DESIGN V179: `enumerate(xs, start)` walks a counter; the start is read once
+# DESIGN V180: `enumerate(xs, start)` walks a counter; the start is read once
 
 `for n, row in enumerate(rows, 1):` is how reports number their lines. At the top of a
 script the loop went through `__py_enumerate(xs, 1)`, a prelude function that builds the
