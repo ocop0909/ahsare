@@ -1,0 +1,47 @@
+# Test-guided repair. A runner supplies execution counts and token spans,
+# never a known answer. Scores compare lines from every executed file.
+fn priority(failed: Int, passed: Int, order: Int, direct: Bool, tail: Bool) -> Int:
+    let focus = 130 if direct else 0
+    let recent = 24 if tail else 0
+    let exclusive = 28 if passed==0 else 0
+    return focus+recent+exclusive+min(order,25)+int(100*failed/(failed+passed))
+
+# High priority alternatives change a boundary without changing direction.
+fn swaps(t: String) -> List:
+    let pairs = [["<","<="],[">",">="],["==","!="],["and","or"],["+","-"],["*","/"],["//","/"],["True","False"],["min","max"],["any","all"],["0","1"],["1","2"],["<",">"],["<=",">="],["in","not in"],["is","is not"],["append","extend"],["add","update"],["source","target"],["start","end"],["left","right"],["keys","values"],["row","col"],["i","j"],["x","y"],["u","v"]]
+    var out = []
+    for pair in pairs:
+        if pair[0]==t: out.push(pair[1])
+        elif pair[1]==t: out.push(pair[0])
+    if t=="not": out.push("")
+    return out
+
+fn proposals(text: String, spans: List) -> List:
+    var out = []
+    for span in spans:
+        let a = span[0]
+        let b = span[1]
+        assert a>=0 and b>a and b<=len(text), "E_SPAN"
+        let old = text[a:b]
+        var options = swaps(old)
+        for word in span[2]:
+            if word!=old and not options.contains(word): options.push(word)
+        var k = 0
+        for word in options:
+            let changed = text[0:a]+word+text[b:len(text)]
+            let cost = 0 if ["<",">","<=",">=","==","!=","is","in","and","or","True","False"].contains(old) else 12
+            out.push([cost+10*k,changed])
+            k += 1
+    return out
+
+fn main():
+    for i in 0..10000:
+        let line = sys.stdin.readline()
+        if line=="": return
+        let r = json_decode_exact(line)
+        if r[0]=="rank":
+            print(json_encode(priority(r[1],r[2],r[3],r[4],r[5])))
+        elif r[0]=="mutate":
+            print(json_encode(proposals(r[1],r[2])))
+        else: raise "E_REQUEST"
+    assert sys.stdin.readline()=="", "E_LIMIT"

@@ -5,13 +5,25 @@ import json
 import os
 import shutil
 import sys
+import tomllib
 from collections import Counter
+from pathlib import Path
 
 import pytest
 
 root = "/tmp/tree"
 shutil.copytree("/src", root, symlinks=True)
 os.chdir(root)
+# Use each historical checkout's backend name and object, without installing it.
+meta = Path("networkx-0.dist-info")
+meta.mkdir()
+cfg = tomllib.loads(Path("pyproject.toml").read_text())
+group = cfg["project"]["entry-points"]["networkx.backends"]
+(meta / "entry_points.txt").write_text(
+    "[networkx.backends]\n"
+    + "".join(f"{key} = {value}\n" for key, value in group.items())
+)
+(meta / "METADATA").write_text("Name: networkx\nVersion: 0\n")
 sys.path.insert(0, root)
 prefix = root + "/"
 mode = sys.argv[1]
