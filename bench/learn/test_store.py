@@ -1,5 +1,6 @@
 """Test actual CLI and isolated Python runtime in the packaged directory."""
 
+import json
 import tempfile
 from pathlib import Path
 
@@ -31,3 +32,28 @@ with tempfile.TemporaryDirectory() as d:
     run("--forget", ident, "--bank", f, code=2)
     assert len(run("--rules")) > 0
     assert run("--demo", "--no-memory")["modelCalls"] == 0
+
+# A checked agent answer can become a correction. The bank stays external.
+with tempfile.TemporaryDirectory() as d:
+    from learn_demo import sample
+
+    base = Path(d)
+    source = sample(base / "sample", "archive", "pages", "step")
+    bank = base / "agent.json"
+    job = [base / "sample", "tests/test_count.py"]
+    context = run(*job, "--no-memory", code=1)
+    answer = base / "reply.json"
+    answer.write_text(
+        json.dumps(
+            {
+                "base": context["base"],
+                "edits": [
+                    {"line": 2, "replacement": "return (pages + step - 1) // step"}
+                ],
+            }
+        )
+    )
+    result = run(*job, "--answer", answer, "--remember", "--bank", bank)
+    assert result["saved"]["rules"] == 1 and result["attempts"] == 1
+    assert "pages // step" in source.read_text()
+    assert run(*job, "--bank", bank)["method"] == "learn/" + result["saved"]["rule"]

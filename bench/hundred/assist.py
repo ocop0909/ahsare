@@ -116,6 +116,10 @@ def assist(root, test, trace, assess, model=None, extra=None, library=None):
                 rejected=rejected,
             ):
                 if submit(file, g, *candidate):
+                    if rejected:
+                        arm.setdefault("filtered", []).extend(
+                            [[file, *row] for row in rejected]
+                        )
                     return out
                 if len(arm["trials"]) >= 4:
                     break

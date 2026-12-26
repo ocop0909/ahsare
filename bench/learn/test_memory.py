@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from conditions import unchanged
 from edit_protocol import Invalid
 from guarded_edit import Guard
 from memory import bank, learn, load, proposals, validate
@@ -18,6 +19,30 @@ def correction(original, changed):
 
 
 class Memory(unittest.TestCase):
+    def test_conditional_gate(self):
+        class Custom:
+            def __bool__(self):
+                raise AssertionError("must not invoke user hooks")
+
+        for value in (0, False, "", [], {}, Custom()):
+            self.assertFalse(unchanged(value))
+        for value in (None, True, 42, "x", [0]):
+            self.assertTrue(unchanged(value))
+        rule = correction("client", "client is not None")
+        stored = bank([(rule, SOURCE)])
+        before = b"if order:\n    pass\n"
+        rejected = []
+        self.assertEqual(
+            list(
+                proposals(
+                    Guard(before, [1]), [1], stored, stable={1}, rejected=rejected
+                )
+            ),
+            [],
+        )
+        self.assertEqual(rejected, [[1, validate(rule)]])
+        self.assertEqual(len(list(proposals(Guard(before, [1]), [1], stored))), 1)
+
     def test_learn(self):
         r = correction("client", "client is not None")
         s = correction("müşteri", "müşteri is not None")
