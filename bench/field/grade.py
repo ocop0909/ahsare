@@ -1,6 +1,6 @@
 """Run original project tests in an unprivileged, network-free container."""
 from pathlib import Path
-import json,re,subprocess,tempfile,shutil,os,uuid
+import json,subprocess,shutil,uuid,re
 from cases import ROOT,targets,fetch,digest
 
 def unpack(r):

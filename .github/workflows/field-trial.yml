@@ -1,0 +1,60 @@
+name: Historical SymPy repairs
+on:
+  push:
+    branches: [field/repair]
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0,1,2,3,4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: 'pip install --only-binary=:all: pyarrow==19.0.1 numpy==2.2.6'
+      - run: docker build -t ahsare-sympy:field bench/field
+      - name: Fetch and verify the released CLI and local model
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 4 https://github.com/ocop0909/ahsare/releases/download/edits-preview-1/ahsare-edits-linux-x64.zip -o kit.zip
+          echo '5fa25527fb05fc21ddbd217710b4fde30ef7f1da41ae6c8d81975d853916ce2a  kit.zip' | sha256sum --check
+          unzip -q kit.zip
+          chmod +x ahsare-edits/ahsare
+          curl -fsSL --retry 4 https://github.com/ggml-org/llama.cpp/releases/download/b6500/llama-b6500-bin-ubuntu-x64.zip -o llama.zip
+          echo '716803084e565fe779bc2d01ea576c418be141f8fabac97509bc6d7c3cd786b2  llama.zip' | sha256sum --check
+          unzip -q llama.zip -d llama
+          curl -fsSL --retry 4 https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/f74adce6aa16316c625447af059dbebe4983757c/qwen2.5-coder-3b-instruct-q4_k_m.gguf -o field.gguf
+          echo '724fb256bec1ff062b2f65e4569e871ad2e95ab2a3989723d1769c54294730b7  field.gguf' | sha256sum --check
+      - name: Compare one-line repairs on the original tests
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          server=$(find "$RUNNER_TEMP/llama" -type f -name llama-server -print -quit)
+          export LD_LIBRARY_PATH=$(dirname "$server")
+          "$server" -m "$RUNNER_TEMP/field.gguf" -ngl 0 -c 8192 -t 3 -tb 3 --threads-http 1 -np 1 --host 127.0.0.1 --port 19473 >"$RUNNER_TEMP/server.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in {1..90}; do
+            if ! kill -0 "$pid"; then tail "$RUNNER_TEMP/server.log"; exit 1; fi
+            if curl -sf http://127.0.0.1:19473/health >/dev/null; then break; fi
+            sleep 1
+          done
+          export AHSARE_CLI="$RUNNER_TEMP/ahsare-edits/ahsare" FIELD="$RUNNER_TEMP/field"
+          python3 bench/field/trial.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: field-${{ matrix.shard }}
+          path: paired.jsonl
