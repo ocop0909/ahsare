@@ -1,0 +1,87 @@
+"""Measure transport of a known change. No model gets credit for these fixes."""
+
+import json
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+
+from cases import ROOT, digest, raw_file, select
+from search import CLI
+
+
+def replay(r):
+    path = r["path"]
+    original = raw_file(r).read_bytes()
+    with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+        root = Path(folder)
+        work = root / "work"
+        file = work / path
+        file.parent.mkdir(parents=True)
+        file.write_bytes(original)
+        env = {
+            **os.environ,
+            "AHSARE_UNDO_DIR": str(root / "undo"),
+            "AHSARE_PYTHON": "0",
+            "AHSARE_JIT": "0",
+        }
+
+        def call(*args, data=b"", check=True):
+            return subprocess.run(
+                args,
+                cwd=work,
+                input=data,
+                env=env,
+                timeout=60,
+                check=check,
+                capture_output=True,
+            )
+
+        def tokens(payload):
+            return int(call(CLI, "tokens", "o200k_base", data=payload).stdout)
+
+        call("git", "apply", "--whitespace=nowarn", "-", data=r["patch"].encode())
+        expected = file.read_bytes()
+        left, right = original.split(b"\n"), expected.split(b"\n")
+        assert len(left) == len(right)
+        (i,) = [k for k, (a, b) in enumerate(zip(left, right)) if a != b]
+        file.write_bytes(original)
+        # Compare with a compact, applicable unified diff, without context, hashes or metadata.
+        diff = (
+            f"--- a/{path}\n+++ b/{path}\n@@ -{i + 1} +{i + 1} @@\n".encode()
+            + b"-"
+            + left[i]
+            + b"\n+"
+            + right[i]
+            + b"\n"
+        )
+        call("git", "apply", "--unidiff-zero", "--whitespace=nowarn", "-", data=diff)
+        assert file.read_bytes() == expected
+        file.write_bytes(original)
+        change = f"@ {path}\n".encode() + b"- " + left[i] + b"\n+ " + right[i] + b"\n"
+        apply = call(CLI, "edit", data=change, check=False)
+        after = file.read_bytes()
+        status = (
+            "exact"
+            if after == expected and not apply.returncode
+            else ("unchanged" if after == original else "unexpected")
+        )
+        restored = None
+        if after != original:
+            undo = call(CLI, "undo", check=False)
+            restored = not undo.returncode and file.read_bytes() == original
+        return {
+            "id": r["instance_id"],
+            "source": digest(original),
+            "reference": digest(expected),
+            "after": digest(after),
+            "status": status,
+            "restored": restored,
+            "gitTokens": tokens(diff),
+            "editTokens": tokens(change),
+        }
+
+
+if __name__ == "__main__":
+    for case in select():
+        print(json.dumps(replay(case)), flush=True)

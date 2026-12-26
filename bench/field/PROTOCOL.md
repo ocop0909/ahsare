@@ -20,3 +20,7 @@ The new command accepts an entire report on stdin and a known path. Compare it w
 ## Exploratory full-report repairs
 
 Repeat the 17 SymPy tasks with both retrievers using the entire report. Compare BM25 with the new CLI at 3c4ec08, under the same byte limit, model, prompts, retries and grading as round 1. Keep this paired result separate. These are reused IDs, so it cannot establish independent generalization.
+
+## Transport control
+
+Supply the correct before and after lines of all 71 original tasks to the public preview in isolated directories. Compare the edit payload including its path with a zero-context Git patch verified with git apply --unidiff-zero. Measure o200k_base payload only, exact resulting bytes and exact undo. Report all rejections or unexpected bytes. No retries. These are known answers and measure transport only. A shorter payload cannot establish lower model costs or independent task success.

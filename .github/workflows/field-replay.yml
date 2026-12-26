@@ -1,0 +1,34 @@
+name: Transport historical one-line changes
+on:
+  push:
+    branches: [field/replay]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: 'pip install --only-binary=:all: pyarrow==19.0.1 numpy==2.2.6'
+      - name: Fetch the pinned title-only CLI
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 4 https://github.com/ocop0909/ahsare/releases/download/edits-preview-1/ahsare-edits-linux-x64.zip -o kit.zip
+          echo '5fa25527fb05fc21ddbd217710b4fde30ef7f1da41ae6c8d81975d853916ce2a  kit.zip' | sha256sum --check
+          unzip -q kit.zip
+          chmod +x ahsare-edits/ahsare
+      - name: Compare exact bytes and undo with the public preview
+        run: |
+          export FIELD="$RUNNER_TEMP/field" AHSARE_CLI="$RUNNER_TEMP/ahsare-edits/ahsare"
+          python3 bench/field/replay.py > replay.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: replay
+          path: replay.jsonl
