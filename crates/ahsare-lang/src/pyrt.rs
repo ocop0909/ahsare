@@ -551,9 +551,9 @@ fn pad(name: &str, args: &[Value]) -> Result<Value, LangError> {
                 if signed {
                     out.push(items[0]);
                 }
-                out.extend(std::iter::repeat(i64::from(fill)).take(left));
+                out.extend(std::iter::repeat_n(i64::from(fill), left));
                 out.extend_from_slice(&items[usize::from(signed)..]);
-                out.extend(std::iter::repeat(i64::from(fill)).take(right));
+                out.extend(std::iter::repeat_n(i64::from(fill), right));
             }
             return Ok(Value::List(
                 crate::list::List::from_items(crate::list::Items::Int(out)).shaped(l.shape()),
@@ -603,9 +603,9 @@ fn pad(name: &str, args: &[Value]) -> Result<Value, LangError> {
     if signed {
         out.push_str(&t[..1]);
     }
-    out.extend(std::iter::repeat(fill).take(left));
+    out.extend(std::iter::repeat_n(fill, left));
     out.push_str(&t[usize::from(signed)..]);
-    out.extend(std::iter::repeat(fill).take(right));
+    out.extend(std::iter::repeat_n(fill, right));
     Ok(Value::Str(crate::Text::from(out)))
 }
 
