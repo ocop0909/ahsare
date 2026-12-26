@@ -13,6 +13,13 @@
 | Three additional projects | `blind/transfer` | [Incompatible test environment](https://github.com/ocop0909/ahsare/actions/runs/51953121671) · [Complete rerun](https://github.com/ocop0909/ahsare/actions/runs/51953290691) |
 | Extra inputs | `blind/compare` | [Old, candidate and original fix](https://github.com/ocop0909/ahsare/actions/runs/51953431225) |
 | Two selected cases | `blind/proof` | [Fresh downloads and separate grader](https://github.com/ocop0909/ahsare/actions/runs/51953921844) |
+| 2026 | `blind/year` | [27 changes](https://github.com/ocop0909/ahsare/actions/runs/51954922762) |
+| 2026 extra inputs | `blind/year-check` | [Two more behavioral comparisons](https://github.com/ocop0909/ahsare/actions/runs/51956230890) |
+| Five selected cases | `blind/five` | [Mismatched dependency profile](https://github.com/ocop0909/ahsare/actions/runs/51956360501) · [Original dependencies](https://github.com/ocop0909/ahsare/actions/runs/51956488650) |
+
+Save artifacts fresh-0 through fresh-8 from the 2026 run to folders 0 through 8 in DIR. Run `python3 bench/blind/fresh_table.py DIR` to collect the data. The first five-case replay used the older image for every task. The 2026 cases need the same dependency profile used in their initial trial. The solver is unchanged.
+
+2026 çalışmasındaki fresh-0 ile fresh-8 arasındaki çıktıları DIR altında 0 ile 8 arasında numaralanmış klasörlere alın. `python3 bench/blind/fresh_table.py DIR` verileri birleştirir. İlk beşli tekrarda her görev için eski ortamı kullandık. 2026 görevlerinde ilk sınamadaki bağımlılıkları geri yükledik. Çözücü değişmedi.
 
 ## English
 

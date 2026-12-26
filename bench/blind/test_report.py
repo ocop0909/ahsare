@@ -1,9 +1,11 @@
 """Accounting and evidence checks. Uses only the Python standard library."""
 
+import json
 import unittest
 from copy import deepcopy
 
-from report import DATA, cohort, comparisons, index, inputs, load
+from fresh_table import differentials, grade
+from report import DATA, HERE, cohort, comparisons, index, inputs, load
 
 
 class Trial(unittest.TestCase):
@@ -39,6 +41,30 @@ class Trial(unittest.TestCase):
             self.assertEqual(t["replay"]["tokens"], count)
             if not t["valid"]:
                 self.assertEqual(t["replay"]["suitePass"], 0)
+
+
+class Holdout(unittest.TestCase):
+    def setUp(self):
+        cases = json.loads((HERE / "fresh.json").read_text())
+        self.rows = index(load(DATA / "fresh.jsonl"), [case["fix"] for case in cases])
+        self.target = next(case for case in cases if case["fix"].startswith("8af7590"))
+
+    def test_strict_outcomes(self):
+        row = self.rows[self.target["fix"]]
+        self.assertEqual(grade(self.target, row), "EXACT")
+        row["rightFile"] = False
+        self.assertEqual(grade(self.target, row), "SUITE")
+        row["control"]["counts"]["passed"] -= 1
+        self.assertEqual(grade(self.target, row), "FAIL")
+        row["control"]["code"] = 124
+        self.assertEqual(grade(self.target, row), "REF")
+
+    def test_differential_needs_a_discriminating_input(self):
+        checks = load(DATA / "fresh-witness.jsonl")
+        differentials(self.rows, checks)
+        checks[0]["before"] = checks[0]["upstream"]
+        with self.assertRaises(AssertionError):
+            differentials(self.rows, checks)
 
 
 if __name__ == "__main__":

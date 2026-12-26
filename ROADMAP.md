@@ -2,9 +2,13 @@
 
 [Repair from a failing test](bench/blind/README.md) · [Başarısız testten onarıma](bench/blind/README_TR.md)
 
-Given a repository and a reproducing test, the solver ranked the correct file first in 10 of 14 eligible cases. Follow-up rules reproduced two selected repairs without a model. Four eligible tasks on new projects yielded zero repairs. [All 30 records and failures](bench/blind/CASES.md) include a wrong patch that passed 5,532 tests.
+[2026 results](bench/blind/HOLDOUT.md) · With the solver frozen, 15 of 27 later tasks qualified. One patch matched the upstream file on the first attempt. Two more passed the suites and agreed with upstream on 135,726 additional calls combined. All three involve newlines in Packaging filenames. Twelve tasks remained unsolved. No end-to-end token savings claim.
 
-Depo ve hatayı gösteren test verildiğinde çözücü, ölçüme uygun 14 görevin 10’unda doğru dosyayı ilk sırada buldu. Ek kurallarla seçili iki onarımı model çağırmadan tekrarladı. Yeni projelerdeki dört görevde başarı sıfırdı. [30 kaydın tamamında](bench/blind/CASES.md) 5.532 testi geçen hatalı yama da gösteriliyor.
+[2026 sonuçları](bench/blind/HOLDOUT.md) · Kuralları sabitledikten sonra denenen 27 görevin 15’i ölçüme uygundu. Bir yama ilk denemede özgün dosyayla birebir eşleşti. İki yama daha testlerden geçti ve toplam 135.726 ek çağrıda özgün çözümlerle aynı sonucu verdi. Üçü de Packaging’de dosya adlarındaki satır sonlarıyla ilgili. 12 görev çözülemedi. Toplam token kazancı kanıtlanmadı.
+
+In the initial experiment, given a repository and a reproducing test, the solver ranked the correct file first in 10 of 14 eligible cases. Follow-up rules reproduced two selected repairs without a model. Four eligible tasks on new projects yielded zero repairs. [All 30 records and failures](bench/blind/CASES.md) include a wrong patch that passed 5,532 tests.
+
+İlk deneyde depo ve hatayı gösteren test verildiğinde çözücü, ölçüme uygun 14 görevin 10’unda doğru dosyayı ilk sırada buldu. Ek kurallarla seçili iki onarımı model çağırmadan tekrarladı. Yeni projelerdeki dört görevde başarı sıfırdı. [30 kaydın tamamında](bench/blind/CASES.md) 5.532 testi geçen hatalı yama da gösteriliyor.
 
 Next, improve line localization, measure why model replies fail and reject candidates that change unrelated behavior.
 

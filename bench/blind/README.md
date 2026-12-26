@@ -1,8 +1,21 @@
 # Repairing Python from a failing test
 
-[English](README.md) · [Türkçe](README_TR.md) · [All 30 records](CASES.md) · [Protocol](PROTOCOL.md) · [Counters](results/summary.json)
+[English](README.md) · [Türkçe](README_TR.md) · [First 30](CASES.md) · [Next 27](HOLDOUT.md) · [Five replays](https://github.com/ocop0909/ahsare/actions/runs/51956488650) · [Protocol](PROTOCOL.md) · [Counters](results/summary.json)
 
 The solver receives the **old repository and an upstream regression test module**. It has to identify the production file, line and replacement. A test can reveal names and expected behavior. We did not measure understanding a free-form issue or writing the reproducer. This is a custom historical experiment with public code that a model could have seen in training.
+
+## Later changes, frozen solver
+
+Ahsare reproduced [Packaging’s fix for a wheel name ending in a newline](https://github.com/pypa/packaging/commit/8af75907bf1140071a6a706874fcf1d73cc39c71) on its first proposal. It located line 69 of `utils.py` and replaced the end anchor `$` with `\Z`. The output matched the maintainer’s file byte for byte and 62,334 tests passed.
+
+We fixed the solver at [a7820ac](https://github.com/ocop0909/ahsare/commit/a7820ac0cdf10441aeb25e3151b739622dfdfa56) before running [27 later changes](HOLDOUT.md) across five familiar projects. **15 were eligible. One exact repair, two other suite passes, 12 misses.** The solver ran without a language model. All three passes involve the same newline issue in Packaging. Twelve eligible tasks were from that project. This is limited evidence of reuse within one bug family.
+
+- For [lock file names](https://github.com/pypa/packaging/commit/ae9d39c13b5f5485b6295eb100b08ef9c3dde852), Ahsare changed the regex anchor. The maintainer used `fullmatch`. 62,493 tests passed.
+- For [wheel build numbers](https://github.com/pypa/packaging/commit/0625596e502163179b9a82796aee82c178efc16d), Ahsare used `fullmatch`. The maintainer changed the regex. 62,462 tests passed.
+
+In a [separate comparison](results/fresh-witness.jsonl), we inserted strings of length zero through four from a 12-character alphabet into three filename templates per task. The two patches agreed with the respective upstream fixes on all 67,863 calls each, including exceptions. Both unpatched versions differed. These finite checks cannot establish general equivalence.
+
+Across the 27 changes the solver tested 343 proposals. Two original versions already passed. One trace timed out. Six NetworkX reference suites exceeded 420 seconds. Two More Itertools references failed concurrency tests and one Click reference could not collect all tests. [All runs](RUNS.md) include these exclusions. This experiment measured no model baseline and establishes no token savings.
 
 ## What worked after we changed the rules
 
@@ -40,10 +53,10 @@ Across both sets the model used 45,219 tokens, including retries. The first-pass
 Run these commands at the repository root with Python 3.12. The report reads only committed metrics. It validates manifests, attempts, matched outcomes and candidate hashes. The table links each upstream change.
 
 ```sh
-python3 bench/blind/test_report.py
+python3 -B bench/blind/verify.py
 python3 bench/blind/report.py > /tmp/repair-summary.json
 diff -u bench/blind/results/summary.json /tmp/repair-summary.json
 python3 bench/blind/table.py
 ```
 
-For the two model-free cases, push this revision to a fresh `blind/proof` branch in a fork with GitHub Actions enabled. [Workflow](../../.github/workflows/blind-proof.yml) · [Full experiment and original runs](RUNS.md). No model keys are needed. Do not apply a candidate to a live checkout. An independent behavioral check is still needed even after a suite pass.
+For the five selected model-free cases, push this revision to a fresh `blind/proof` branch in a fork with GitHub Actions enabled. [Workflow](../../.github/workflows/blind-proof.yml) · [Full experiment and original runs](RUNS.md). No model keys are needed. Do not apply a candidate to a live checkout. An independent behavioral check is still needed even after a suite pass.

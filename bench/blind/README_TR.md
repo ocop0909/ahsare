@@ -1,8 +1,21 @@
 # Başarısız bir testten Python onarımına
 
-[English](README.md) · [Türkçe](README_TR.md) · [30 kaydın tamamı](CASES.md) · [Deney planı](PROTOCOL.md) · [Ölçümler](results/summary.json)
+[English](README.md) · [Türkçe](README_TR.md) · [İlk 30 kayıt](CASES.md) · [Sonraki 27 kayıt](HOLDOUT.md) · [Beş tekrar](https://github.com/ocop0909/ahsare/actions/runs/51956488650) · [Deney planı](PROTOCOL.md) · [Ölçümler](results/summary.json)
 
 Çözücüye **projenin eski sürümünü ve geliştiricilerin güncellediği test dosyasını** verdik. Üretim dosyasını, değişecek satırı ve yeni içeriği kendisi buldu. Testte isimler ve beklenen davranış görülebilir. Serbest metinden hata anlama ve hatayı gösteren testi yazma becerilerini ölçmedik. Bu deney herkese açık geçmiş kodları kullanıyor. Model eğitimde bu kayıtları görmüş olabilir.
+
+## Kuralları sabitleyip sonraki değişiklikleri denedik
+
+Ahsare, [Packaging’de satır sonuyla biten wheel adı hatasını](https://github.com/pypa/packaging/commit/8af75907bf1140071a6a706874fcf1d73cc39c71) ilk öneride düzeltti. `utils.py` dosyasının 69. satırını buldu ve düzenli ifadenin sonundaki `$` işaretini `\Z` ile değiştirdi. Üretilen dosya geliştiricilerin düzeltmesiyle bayt bayt aynıydı. 62.334 test geçti.
+
+Çözücüyü [a7820ac](https://github.com/ocop0909/ahsare/commit/a7820ac0cdf10441aeb25e3151b739622dfdfa56) sürümünde sabitleyip daha önce çalıştığımız beş projede [27 yeni değişikliği](HOLDOUT.md) denedik. **15 görev ölçüme uygundu. Bir birebir onarım ve testleri geçen iki farklı yama elde ettik. 12 görev çözülemedi.** Çözücü dil modeli çağırmadı. 15 görevin 12’si Packaging’dendi. Üç olumlu sonuç da bu projenin dosya adlarındaki satır sonlarıyla ilgili. Bu, aynı hata türünde kuralların yeniden kullanılabildiğini gösteriyor.
+
+- [Kilit dosyası adlarında](https://github.com/pypa/packaging/commit/ae9d39c13b5f5485b6295eb100b08ef9c3dde852) Ahsare düzenli ifadenin bitiş koşulunu değiştirdi. Geliştiriciler `fullmatch` kullandı. 62.493 test geçti.
+- [Wheel derleme numaralarında](https://github.com/pypa/packaging/commit/0625596e502163179b9a82796aee82c178efc16d) Ahsare `fullmatch` kullandı. Geliştiriciler düzenli ifadeyi değiştirdi. 62.462 test geçti.
+
+[Ayrı karşılaştırmada](results/fresh-witness.jsonl) 12 karakterlik kümeden uzunluğu sıfır ile dört arasındaki tüm dizileri oluşturduk. Her görevde üç dosya adı kalıbı kullandık. Her iki yamada da 67.863’er çağrıda sonuçlar ve hatalar özgün çözümlerle eşleşti. Her iki eski sürümde de fark çıktı. Bu sınırlı deneme, tüm girdilerde eşdeğerlik kanıtı sağlamıyor.
+
+27 kayıtta 343 öneri sınandı. İkisinde eski sürüm zaten geçti. Birinde kodun çalışmasını izlerken süre doldu. NetworkX’te altı özgün çözümün testleri 420 saniye sınırını aştı. More Itertools’ta iki özgün çözüm eş zamanlılık testlerinde kaldı. Click’te bir özgün çözümün tüm testleri yüklenemedi. [Deney kayıtlarında](RUNS.md) hepsi yer alıyor. Bu turda model karşılaştırması yapılmadı. Token tasarrufu kanıtlanmadı.
 
 ## Kuralları geliştirdikten sonra elde edilen sonuçlar
 
@@ -40,10 +53,10 @@ Aynı kuralları Click, attrs ve Jinja’dan dokuz farklı kayıtta sınadık. D
 Depo kökünde Python 3.12 ile aşağıdaki komutları çalıştırın. Rapor kayıtlı sayıları kullanarak görev listesini, denemeleri, eşleşmeleri ve dosya özetlerini denetler. Tabloda her özgün değişikliğe bağlantı bulunur.
 
 ```sh
-python3 bench/blind/test_report.py
+python3 -B bench/blind/verify.py
 python3 bench/blind/report.py > /tmp/repair-summary.json
 diff -u bench/blind/results/summary.json /tmp/repair-summary.json
 python3 bench/blind/table.py
 ```
 
-İki modelsiz deneme için GitHub Actions açık bir depo kopyasında bu sürümü yeni bir `blind/proof` dalına gönderin. [İş akışı](../../.github/workflows/blind-proof.yml) ve [bütün deney kayıtları](RUNS.md) açık. Model anahtarı gerekmez. Adayı doğrudan canlı projeye uygulamayın. Testleri geçse bile davranışı bağımsız olarak denetleyin.
+Seçili beş modelsiz deneme için GitHub Actions açık bir depo kopyasında bu sürümü yeni bir `blind/proof` dalına gönderin. [İş akışı](../../.github/workflows/blind-proof.yml) ve [bütün deney kayıtları](RUNS.md) açık. Model anahtarı gerekmez. Adayı doğrudan canlı projeye uygulamayın. Testleri geçse bile davranışı bağımsız olarak denetleyin.
