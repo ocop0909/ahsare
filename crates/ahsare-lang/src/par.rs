@@ -902,7 +902,12 @@ pub(crate) fn parallelize(program: &mut Program) {
         for (k, g) in program.globals.iter().enumerate() {
             let mut init = g.init.clone();
             let mut changed = false;
+            let mut lazy = std::collections::HashSet::new();
+            crate::desugar::walk_expr(&mut init, &mut |e| lazy_comps(e, &mut lazy));
             crate::desugar::walk_expr(&mut init, &mut |e| {
+                if lazy.contains(&std::ptr::from_mut(e).addr()) {
+                    return;
+                }
                 if let Some(new) = rewrite_comp(e, &effects, &mut made, &mut count) {
                     *e = new;
                     changed = true;
@@ -1153,13 +1158,31 @@ fn rewrite_stmts(
     count: &mut usize,
 ) -> bool {
     let mut changed = rewrite_loops(body, effects, made, count);
+    let mut lazy = std::collections::HashSet::new();
+    crate::desugar::walk_stmts(body, &mut |e| lazy_comps(e, &mut lazy));
     crate::desugar::walk_stmts(body, &mut |e| {
+        if lazy.contains(&std::ptr::from_mut(e).addr()) {
+            return;
+        }
         if let Some(new) = rewrite_comp(e, effects, made, count) {
             *e = new;
             changed = true;
         }
     });
     changed
+}
+
+/// The places of the generators that `all(..)` and `any(..)` walk one element at a time
+/// (`parser::ALL_GEN`): they stop at the first element that settles the answer, so none
+/// is worked out ahead in parallel (docs/DESIGN_V196.md).
+fn lazy_comps(e: &mut Expr, lazy: &mut std::collections::HashSet<usize>) {
+    if let Expr::Call { name, args, .. } = e {
+        if matches!(name.as_str(), crate::parser::ALL_GEN | crate::parser::ANY_GEN) {
+            if let [comp @ Expr::ListComp { .. }] = args.as_mut_slice() {
+                lazy.insert(std::ptr::from_mut(comp).addr());
+            }
+        }
+    }
 }
 
 /// `[item for vars in iter if cond]` as a call of [`PAR_MAP`], when it may run in parallel.
