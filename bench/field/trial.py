@@ -32,7 +32,7 @@ def proposal(before,content,arm):
     line=lines[i]
     lines[i]=line[:len(line)-len(line.lstrip())]+new
     expected='\n'.join(lines).encode()
-    if arm=='bm25': return expected,None
+    if arm in ('bm25','bm25_full'): return expected,None
     with tempfile.TemporaryDirectory(dir=ROOT) as temp:
         path=Path(temp)/'candidate.py'
         path.write_bytes(before)
@@ -75,7 +75,8 @@ def evaluate(r,index):
         if any(s!='passed' for s in results[1:]): return 'regression'
         return 'pass'
     if control['valid']:
-        for arm in (ARMS if index%2==0 else ARMS[::-1]):
+        arms=['bm25_full','issue'] if os.getenv('FIELD_ISSUE')=='1' else ARMS
+        for arm in (arms if index%2==0 else arms[::-1]):
             result[arm]=solve(root,r['path'],r['problem_statement'],arm,before,check)
             print(control['id'],arm,[t['result'] for t in result[arm]['attempts']],flush=True)
     shutil.rmtree(root)

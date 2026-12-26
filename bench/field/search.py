@@ -38,8 +38,15 @@ def windows(text,q):
 
 def context(root,path,issue,arm):
     q=title(issue)
-    if arm=='bm25':
-        return windows((root/path).read_text(),q)
+    if arm in ('bm25','bm25_full'):
+        return windows((root/path).read_text(),q if arm=='bm25' else issue)
+    if arm=='issue':
+        p=subprocess.run([CLI,'look','--bytes',str(LIMIT),'--issue',path],cwd=root,
+                         input=issue.encode(),capture_output=True,timeout=30)
+        if p.returncode and not any(e in p.stderr for e in [b'E_NO_MATCH',b'E_BUDGET',b'E_ISSUE_SIZE']):
+            raise RuntimeError(path,p.stderr.decode()[:160])
+        assert len(p.stdout)<=LIMIT
+        return p.stdout.decode()
     assert arm=='ahsare'
     p=subprocess.run([CLI,'look','--bytes',str(LIMIT),path,q],cwd=root,capture_output=True,timeout=30)
     assert len(p.stdout)<=LIMIT

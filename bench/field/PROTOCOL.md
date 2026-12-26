@@ -16,3 +16,7 @@ Do not tune round 1 on its outcomes. Any later change must be labelled explorato
 The 71-case search in round 1 missed four more targets with the released CLI than with passage BM25. Do not mix the following result into that trial or its repair scores.
 
 The new command accepts an entire report on stdin and a known path. Compare it with passage BM25 on the same full report and also report the two title-only controls. Apply a 4,000-byte limit to all four. Before scoring, take every other single-file, single-hunk Python task from the same frozen dataset. Exclude round-1 IDs and patches without a nonblank deleted line that appears exactly once after trimming in the original file. The primary metric is visibility of the first such deleted line. Record all exclusions, and how many distinct unique removed lines are visible in each view. No model or proposed fixes in round 2. A larger recall at a higher cost must disclose both numbers.
+
+## Exploratory full-report repairs
+
+Repeat the 17 SymPy tasks with both retrievers using the entire report. Compare BM25 with the new CLI at 3c4ec08, under the same byte limit, model, prompts, retries and grading as round 1. Keep this paired result separate. These are reused IDs, so it cannot establish independent generalization.
