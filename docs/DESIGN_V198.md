@@ -1,4 +1,4 @@
-# DESIGN V197: counts under a pair of numbers in one step
+# DESIGN V198: counts under a pair of numbers in one step
 
 > **Türkçe özet:** `m[(a, b)] = m.get((a, b), 0) + 1` ve `m[k] = m.get(k, 0) + 1` (k bir tam sayı) artık tek adımda: demet yapılmadan, anahtar bir kez yazılıp bir kez aranarak. `m[(a, b)] = v` yeni bir anahtar için anahtarı bir kez yazıyor ve tek aramada ekliyor. Makine kodu, bir metodun okuyup bıraktığı geçici değer yüzünden her turda yorumlayıcıya dönmüyor.
 > - **Ölçülen.** bench/pyspeed/pair_counts.py 149 → 62 ms (Python 119). Çiftle sayma döngüsü 88 → 17 ms (Python 69), çiftle doldurma 65 → 48 ms (Python 62), sayıyla ve metinle sayma 46 → 36 ms (Python 98).
@@ -65,7 +65,7 @@ Instructions (callgrind, one core): the counting loop 1,105M → 216M, the filli
 - 500 programs of `stability/real_gen.py` and `hard_gen.py` in four engine modes: no new
   difference.
 - The full bench survey, with `bench/parallel`: same output.
-- `v197_tests.rs`.
+- `v198_tests.rs`.
 
 ## Left
 

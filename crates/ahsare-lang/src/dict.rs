@@ -775,7 +775,7 @@ impl Dict {
     /// [`Dict::find`] of a key with no `True`, `False` or whole `Float` in it, such as the
     /// key of a tuple of whole numbers ([`crate::map_keys::with_int_tuple_key`]): its hash is
     /// the text's own, so the key is not looked over for such forms first
-    /// (docs/DESIGN_V197.md).
+    /// (docs/DESIGN_V198.md).
     #[inline]
     pub(crate) fn find_formless(&self, key: &str) -> Option<usize> {
         if self.index.is_empty() {

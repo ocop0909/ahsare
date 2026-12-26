@@ -1,4 +1,4 @@
-//! Tests for docs/DESIGN_V197.md: counts kept under a tuple of whole numbers or a whole
+//! Tests for docs/DESIGN_V198.md: counts kept under a tuple of whole numbers or a whole
 //! number in one step, and a tuple key written once for a store.
 
 use std::path::Path;
