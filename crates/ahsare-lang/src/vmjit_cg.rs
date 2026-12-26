@@ -2002,7 +2002,7 @@ impl<'a> Cg<'a> {
             // A temporary that an instruction handed to `vm.rs` read and left as it was
             // (a method's receiver and arguments are read in place): nothing reads it
             // again, so it is emptied here, as `vm.rs` would do by the store
-            // (docs/DESIGN_V197.md).
+            // (docs/DESIGN_V198.md).
             let (free, join) = (self.b.create_block(), self.b.create_block());
             self.b.set_cold_block(free);
             self.b.ins().brif(owns, free, &[], join, &[]);
