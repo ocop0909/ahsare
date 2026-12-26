@@ -2398,6 +2398,30 @@ impl<'p> Emitter<'p> {
             Stmt::IndexAssign {
                 target,
                 index,
+                op: None,
+                value,
+                ..
+            } if map_bump(target, index, value).is_some() => {
+                // `d[k] = d.get(k, 0) + 1`: one search of the map (docs/DESIGN_V203.md).
+                let Some((dflt, add)) = map_bump(target, index, value) else {
+                    unreachable!()
+                };
+                self.open();
+                let i = self.emit_tv(index)?;
+                let dv = self.emit_tv(dflt)?;
+                let a = self.emit_tv(add)?;
+                let place = self.emit_place(target)?;
+                self.line(&format!(
+                    "ahs_map_bump({place}, {}, {}, {});",
+                    i.av(),
+                    dv.av(),
+                    a.av()
+                ));
+                self.close();
+            }
+            Stmt::IndexAssign {
+                target,
+                index,
                 op,
                 value,
                 ..
@@ -2870,6 +2894,36 @@ impl<'p> Emitter<'p> {
             let bits = range_var_bits(&a, &b);
             let nonneg = a.rep == Rep::Int && a.nonneg;
             self.assign_var(&c, &TV::new(k, Rep::Int).with_bits(bits).nonneg(nonneg));
+        } else if let Some(target) = lazy_split(iter).filter(|_| find_par_loop(body).is_none()) {
+            // `for w in text.split():` takes its words one at a time from the text, made as the
+            // pass reaches them: no list of every word, and each word the pass drops is gone
+            // before the next is made (docs/DESIGN_V203.md). A text never changes, so the words
+            // are the ones the whole split would give.
+            let it = self.fresh("it");
+            self.line(&format!("AV {it} = ahs_unit();"));
+            self.root(&it);
+            if let Some(frame) = self.frames.last_mut() {
+                frame.owned.push(it.clone());
+            }
+            self.open();
+            let t = self.emit_expr(target)?;
+            self.line(&format!("{it} = ahs_split_src({t});"));
+            self.close();
+            let (k, pos, w) = (self.fresh("k"), self.fresh("pos"), self.fresh("w"));
+            self.line(&format!("size_t {pos} = 0;"));
+            self.line(&format!("for (size_t {k} = 0;; {k}++) {{"));
+            self.indent += 1;
+            self.line(&format!("AV {w};"));
+            self.line(&format!("if (!ahs_split_next({it}.u.s, &{pos}, &{w})) break;"));
+            self.line(&format!(
+                "if ({k} >= AHS_MAX_LOOP_ITERATIONS) {{ ahs_release({w}); ahs_loop_limit(); }}"
+            ));
+            self.loop_stack
+                .push((self.frames.len(), self.try_stack.len()));
+            self.push_frame();
+            let c = self.declare_local(var);
+            self.note_assign(&c, Rep::Dyn);
+            self.line(&format!("{c} = {w};"));
         } else {
             let it = self.fresh("it");
             self.line(&format!("AV {it} = ahs_unit();"));
@@ -5096,6 +5150,62 @@ fn is_place(expr: &Expr) -> bool {
 
 fn stmt_line(stmt: &Stmt) -> usize {
     stmt.line()
+}
+
+/// For `d[k] = d.get(k, dflt) + add` with a name `d`, a name or a literal `k`, and a name or a
+/// literal for `dflt` and `add`: `dflt` and `add`.
+fn map_bump<'e>(target: &Expr, index: &Expr, value: &'e Expr) -> Option<(&'e Expr, &'e Expr)> {
+    let simple = |e: &Expr| {
+        matches!(
+            e,
+            Expr::Var(..) | Expr::IntLit(..) | Expr::FloatLit(..) | Expr::StrLit(..)
+        )
+    };
+    let same = |a: &Expr, b: &Expr| match (a, b) {
+        (Expr::Var(x, _), Expr::Var(y, _)) => x == y,
+        (Expr::IntLit(x, _), Expr::IntLit(y, _)) => x == y,
+        (Expr::StrLit(x, _), Expr::StrLit(y, _)) => x == y,
+        _ => false,
+    };
+    let Expr::Var(d, _) = target else {
+        return None;
+    };
+    let Expr::Binary {
+        op: BinOp::Add,
+        left,
+        right,
+        ..
+    } = value
+    else {
+        return None;
+    };
+    let Expr::MethodCall {
+        target: got,
+        method,
+        args,
+        ..
+    } = &**left
+    else {
+        return None;
+    };
+    match (&**got, method.as_str(), args.as_slice()) {
+        (Expr::Var(d2, _), "get", [k, dflt])
+            if d2 == d && same(k, index) && simple(index) && simple(dflt) && simple(right) =>
+        {
+            Some((dflt, right))
+        }
+        _ => None,
+    }
+}
+
+/// The text of `text.split()` with no separator, when that is what a loop walks.
+fn lazy_split(iter: &Expr) -> Option<&Expr> {
+    match iter {
+        Expr::MethodCall { target, method, args, .. } if method == "split" && args.is_empty() => {
+            Some(target)
+        }
+        _ => None,
+    }
 }
 
 /// The call `par::aot_rewrite` marked in a loop's body (`__par_loop_N(..)`), outside the bodies
