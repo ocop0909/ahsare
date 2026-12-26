@@ -34,7 +34,7 @@ SCHEMA = {
 }
 
 
-def infer(messages):
+def infer(messages, schema=SCHEMA):
     body = {
         "messages": messages,
         "temperature": 0,
@@ -43,7 +43,7 @@ def infer(messages):
         "cache_prompt": False,
         "response_format": {
             "type": "json_schema",
-            "json_schema": {"name": "patch", "strict": True, "schema": SCHEMA},
+            "json_schema": {"name": "patch", "strict": True, "schema": schema},
         },
     }
     req = urllib.request.Request(

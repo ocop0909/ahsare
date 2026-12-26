@@ -48,12 +48,13 @@ def prefix(s):
     return s[: len(s) - len(s.lstrip(" \t"))]
 
 
-def parse_answer(raw):
-    def unique(pairs):
-        if len(dict(pairs)) != len(pairs):
-            raise Invalid("duplicate key")
-        return dict(pairs)
+def unique(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise Invalid("duplicate key")
+    return dict(pairs)
 
+
+def parse_answer(raw):
     if len(raw) > LIMIT:
         raise Invalid("size")
     try:

@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from edit_protocol import reply, request
 from guarded_edit import Guard, Invalid
 
 SOURCE = b"def inc(x):\n    return x - 1\n"
@@ -69,6 +70,19 @@ class GuardTests(unittest.TestCase):
     def test_variants(self):
         g = Guard(b"def f(x):\n    return x < 12\n", [2])
         self.assertIn("    return x <= 12", [s for _, s, _ in g.variants()])
+
+    def test_retry_uses_only_visible_unique_fragments(self):
+        _, schema = request(self.guard, "report", "indent")
+        self.assertEqual(schema["properties"]["line"]["enum"], [2])
+        data = reply(self.guard, '{"line":2,"find":"-","new":"+"}', True)
+        self.assertEqual(data, SOURCE.replace(b"-", b"+"))
+        for raw in [
+            '{"line":1,"find":"inc","new":"dec"}',
+            '{"line":2,"find":"missing","new":"+"}',
+            '{"line":2,"find":"-","new":"+"}',
+        ]:
+            with self.assertRaises(Invalid):
+                reply(self.guard, raw, True)
 
     def test_cli(self):
         with tempfile.TemporaryDirectory() as d:
