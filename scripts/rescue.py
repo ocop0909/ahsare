@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from functools import partial
 from pathlib import Path
 
 BENCH = Path(__file__).resolve().parents[1] / "bench"
@@ -110,13 +111,15 @@ def diff(before, after, path):
     )
 
 
-def propose(root, case):
+def propose(root, case, response=None):
+    from answer import review, ticket
     from assist import assist
     from env import passed
     from preserve import preserve
     from trial import repair
 
-    result, chosen = repair(case, root, assist, preserve)
+    strategy = assist if response is None else partial(review, response=response)
+    result, chosen = repair(case, root, strategy, preserve)
     arm = result["lean"]
     attempts = arm.get("trials", [])
     trace = result["trace"]
@@ -150,6 +153,7 @@ def propose(root, case):
             patch=diff(before, chosen[last["candidate"]], arm["path"]),
         )
     if "handoff" in result:
+        report["base"] = ticket(root, case["test"], result["top"][0], arm["visible"])
         report.update(handoff=result["handoff"], source=result["source"])
     return report
 
@@ -172,6 +176,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repo", type=Path, nargs="?")
     parser.add_argument("--demo", action="store_true")
+    parser.add_argument(
+        "--answer", type=Path, help="local JSON file with base and edits"
+    )
     parser.add_argument("test", nargs="?", help="tests/test_example.py")
     parser.add_argument("--package", help="Python import name")
     parser.add_argument("--lang", choices=("tr", "en"), default="en")
@@ -207,7 +214,18 @@ def main():
             if not source.is_dir() or root.is_relative_to(source):
                 raise ValueError("project directory")
             snapshot(source, root)
-            report = propose(root, project(root, args.package, args.test))
+            response = None
+            if args.answer:
+                from edit_protocol import unique
+
+                with args.answer.open("rb") as f:
+                    raw = f.read(65537)
+                if len(raw) > 65536:
+                    raise ValueError("answer size")
+                response = json.loads(raw, object_pairs_hook=unique)
+                if type(response) is not dict:
+                    raise ValueError("answer")
+            report = propose(root, project(root, args.package, args.test), response)
     except (
         ValueError,
         OSError,

@@ -41,6 +41,10 @@ if mode == "observe":
     from observe import Monitor
 
     monitor = Monitor(prefix + sys.argv.pop(3))
+if mode == "edges":
+    from edges import Edges
+
+    monitor = Edges(prefix + sys.argv.pop(3), json.loads(sys.argv.pop(3)))
 stack = []
 error = ""
 
@@ -146,6 +150,8 @@ result = {"code": int(code), "counts": dict(outcomes), "failed": failed}
 if mode == "trace":
     result.update(stack=stack[-12:], error=error)
     result["hits"] = [[p, n, *info] for (p, n), info in frames.items() if info[0]]
-if monitor:
+if mode == "edges":
+    result["edges"] = monitor.evaluate()
+elif monitor:
     result["observed"] = monitor.stable
 print(json.dumps(result))

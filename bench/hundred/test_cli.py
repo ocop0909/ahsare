@@ -66,3 +66,34 @@ with tempfile.TemporaryDirectory() as d:
     src.write_bytes(before)
     refused = json.loads(run(root, "tests/test_count.py", "--json", code=1).stdout)
     assert refused["status"] == "suite_failed" and "patch" not in refused
+
+# A one-shot agent answer can be checked without repeating local search.
+with tempfile.TemporaryDirectory() as d:
+    root = Path(d) / "sample"
+    demo(root)
+    src = root / "demo/__init__.py"
+    src.write_text("def is_count(value):\n    return value.upper()\n")
+    (root / "tests/test_count.py").write_text(
+        "from demo import is_count\n"
+        "def test_number():\n    assert is_count('abc') == 'cba'\n"
+    )
+    job = json.loads(run(root, "tests/test_count.py", "--json", code=1).stdout)
+    assert job["handoff"]["messages"] and job["base"]
+    answer = Path(d) / "answer.json"
+    answer.write_text(
+        json.dumps(
+            {
+                "base": job["base"],
+                "edits": [{"line": 2, "replacement": "return value[::-1]"}],
+            }
+        )
+    )
+    cmd = [root, "tests/test_count.py", "--answer", answer, "--json"]
+    checked = json.loads(run(*cmd).stdout)
+    assert (
+        checked["method"] == "answer"
+        and checked["attempts"] == 1
+        and not checked["modelCalls"]
+    )
+    src.write_text(src.read_text() + "# changed\n")
+    assert "stale answer" in run(*cmd, code=2).stdout

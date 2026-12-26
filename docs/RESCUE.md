@@ -22,6 +22,10 @@ With a source checkout set AHSARE_CLI to the path of a compatible Ahsare executa
 * Observation compares common calls on simple inputs in previously passing tests, using two original runs. A changed result blocks the patch. Zero shared calls gives no behavioral evidence. Untested inputs, side effects, skipped calls and misleading tests can hide wrong fixes.
 * JSON includes ranked files, attempts, source digest when available and a compact prompt with allowed lines when search fails. The prompt may contain private source and test text. Keep it local unless reviewed. The demo is synthetic and excluded from research scores.
 
+### Check an agent answer
+
+If JSON returns a handoff, share its messages and schema with a trusted agent. Save its edits alongside the exact base value in a local file like `{"base":"…","edits":[{"line":2,"replacement":"return value[::-1]"}]}`. Run the original command with `--answer answer.json`. Rescue recomputes the target and allowed lines. It refuses to use a reply if the selected source, test or allowed lines changed. It checks the answer once without repeating local search. Inspect the patch before use. This check covers the selected source and test only.
+
 ## Türkçe
 
 Hata veren testin yolunu gösterin. Araç kaynak dosyasını arar ve geçici kopyada değişiklik dener. Asıl projeye yazmaz ve model çağırmaz. Öneriyi uygulamadan önce inceleyin.
@@ -41,3 +45,7 @@ Kaynak depodan kullanırken AHSARE_CLI değişkenine uyumlu Ahsare çalıştır�
 * Ahsare çalışan satırları sıralar ve değişiklikler üretir. Python izleri toplar, söz dizimini inceler ve testleri çalıştırır. İki dosyada toplam en çok 16 yerel deneme yapılır. Dosya testleri ile çağrı denetimini geçen ilk öneri için proje testleri bir kez çalışır.
 * Önceden geçen testlerdeki basit girdiler iki eski çalıştırmada tutarlıysa yeni sonuçla karşılaştırılır. Sonuç değişirse öneri elenir. Ortak çağrı yoksa davranış hakkında ek kanıt yoktur. Sınanmayan girdiler, yan etkiler, atlanan çağrılar ve yanıltıcı testler yanlış düzeltmeleri gizleyebilir.
 * JSON çıktısı sıralamayı, denemeleri, varsa kaynak özetini ve sonuç alınamazsa izin verilen satırlarla kısa bir model isteğini gösterir. İstek özel kod ve test içerebilir. İncelemeden paylaşmayın. Örnek yapaydır ve saha puanına katılmaz.
+
+### Ajan yanıtını sına
+
+JSON çıktısında handoff varsa iletileri ve şemayı güvendiğiniz ajana iletebilirsiniz. Düzenlemeleri aynı base değeriyle `{"base":"…","edits":[{"line":2,"replacement":"return value[::-1]"}]}` biçiminde yerel dosyaya kaydedin. İlk komuta `--answer answer.json` ekleyin. Rescue hedefi ve izin verilen satırları tekrar bulur. Seçilen dosya, test veya izin verilen satırlar değiştiyse yanıtı reddeder. Yerel yama aramasını tekrarlamadan yanıtı bir kez sınar. Uygulamadan önce yamayı inceleyin. Güncellik denetimi yalnızca seçilen kaynak ve test ile sınırlıdır.
