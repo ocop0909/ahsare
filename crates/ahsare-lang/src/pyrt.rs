@@ -532,12 +532,10 @@ fn pad(name: &str, args: &[Value]) -> Result<Value, LangError> {
                     Some(Value::Int(n)) => n as u8,
                     _ => b' ',
                 },
-                Some(other) => {
-                    return Err(err(format!(
-                        "TypeError: {method}() argument 2 must be a byte string of length 1, not {}",
-                        kind_name(other)
-                    )))
-                }
+                Some(other) => return Err(err(format!(
+                    "TypeError: {method}() argument 2 must be a byte string of length 1, not {}",
+                    kind_name(other)
+                ))),
             };
             let items: Vec<i64> = l
                 .iter()
@@ -592,7 +590,11 @@ fn pad(name: &str, args: &[Value]) -> Result<Value, LangError> {
         }
     };
     let t = text.as_str();
-    let len = if t.is_ascii() { t.len() } else { t.chars().count() };
+    let len = if t.is_ascii() {
+        t.len()
+    } else {
+        t.chars().count()
+    };
     let Some((left, right)) = sides(len)? else {
         return Ok(args[0].clone());
     };
