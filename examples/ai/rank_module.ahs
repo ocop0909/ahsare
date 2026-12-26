@@ -1,0 +1,14 @@
+# Rank an executed module using test names, locality and the execution score.
+# A public package entry point can forward the call to an implementation.
+fn adjust(row: List) -> Int:
+    let direct = 115 if row[0] else 0
+    let token = 50 if row[1] else 0
+    let entry = 55 if row[2] else 0
+    return direct+token-entry
+
+fn main():
+    for i in 0..50000:
+        let line = sys.stdin.readline()
+        if line=="": return
+        print(json_encode(adjust(json_decode_exact(line))))
+    assert sys.stdin.readline()=="", "E_LIMIT"

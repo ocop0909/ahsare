@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from guarded_edit import Guard
+from improved import editable, locate
 from recovery import proposals
 from search import solve, view
 
@@ -43,6 +44,37 @@ class Search(unittest.TestCase):
         items = {k: d for k, _, d in proposals(g, {3: 0, 4: 1}, "OverflowError: input")}
         self.assertIn(b"if x is not None:", items["present"])
         self.assertIn(b"except (TypeError, OverflowError):", items["catch"])
+
+    def test_test_helpers_are_never_targets(self):
+        for path in (
+            "src/test_helpers.py",
+            "a/testing/data.py",
+            "x/foo_test.py",
+            "tests/y.py",
+            "src/conftest.py",
+            "../outside.py",
+        ):
+            self.assertFalse(editable(path))
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for name in ("test_helpers.py", "core.py", "other.py"):
+                (root / name).write_text("def f():\n    return 0\n")
+            trace = {
+                "hits": [
+                    ["test_helpers.py", 2, 4, 0, 9],
+                    ["core.py", 2, 1, 1, 1],
+                    ["other.py", 2, 1, 0, 2],
+                ],
+                "stack": [["test_helpers.py", 2]],
+            }
+            hits = locate(root, "tests/test_core.py", trace, "f()")
+            self.assertEqual([r[0] for _, r in hits], ["core.py", "other.py"])
+            self.assertEqual(
+                locate(
+                    root, "tests/test_core.py", {"hits": [], "stack": []}, "return f()"
+                )[0][1][0],
+                "core.py",
+            )
 
     def test_budget(self):
         code = b"x = 1\n" * 200
