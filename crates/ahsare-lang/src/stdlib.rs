@@ -1563,6 +1563,38 @@ fn round_float_places(x: f64, p: i64) -> f64 {
 /// itself, each product in 128 bits, so it is exact for every Int; a negative exponent takes
 /// the inverse of `base` (Python 3.8). The result has the sign of `modulus`, as `%` gives it.
 fn power_mod(base: &Value, exponent: &Value, modulus: &Value) -> Result<Value, LangError> {
+    // A side past 64 bits (Python's rules only), with an exponent that is not negative: by
+    // squaring, each product taken modulo `modulus` (DESIGN_V178).
+    if [base, exponent, modulus].iter().any(|v| matches!(v, Value::Big(_))) {
+        let big = |v: &Value| match v {
+            Value::Big(b) => Some((**b).clone()),
+            Value::Int(n) => Some(crate::bigint::Big::from_i64(*n)),
+            Value::Bool(b) => Some(crate::bigint::Big::from_i64(i64::from(*b))),
+            _ => None,
+        };
+        let (Some(b), Some(e), Some(m)) = (big(base), big(exponent), big(modulus)) else {
+            return Err(err(
+                "TypeError: pow() 3rd argument not allowed unless all arguments are integers",
+            ));
+        };
+        if m.is_zero() {
+            return Err(err("ValueError: pow() 3rd argument cannot be 0"));
+        }
+        let Some(mut k) = e.to_i64().filter(|k| *k >= 0) else {
+            return Err(err("ValueError: pow() exponent too large or negative for a number past 64 bits"));
+        };
+        let modulo = |x: &crate::bigint::Big| x.div_mod_floor(&m).map(|(_, r)| r).unwrap_or_else(|| crate::bigint::Big::from_i64(0));
+        let mut x = modulo(&b);
+        let mut r = modulo(&crate::bigint::Big::from_i64(1));
+        while k > 0 {
+            if k & 1 == 1 {
+                r = modulo(&r.mul(&x));
+            }
+            x = modulo(&x.mul(&x));
+            k >>= 1;
+        }
+        return Ok(r.into_value());
+    }
     let whole = |v: &Value| match v {
         Value::Int(n) => Some(*n),
         Value::Bool(b) => Some(i64::from(*b)),

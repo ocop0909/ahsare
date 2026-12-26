@@ -56,13 +56,14 @@ static int ahs_par_on = 0;
 /* Set on a worker thread: an error goes to the worker's own handler. */
 static AHS_TLS int ahs_in_worker = 0;
 
-typedef enum { AT_UNIT, AT_INT, AT_FLOAT, AT_BOOL, AT_STR, AT_LIST, AT_MAP, AT_MODEL, AT_QTY } AhsTag;
+typedef enum { AT_UNIT, AT_INT, AT_FLOAT, AT_BOOL, AT_STR, AT_LIST, AT_MAP, AT_MODEL, AT_QTY, AT_BIG } AhsTag;
 
 struct AStr;
 struct AList;
 struct AMap;
 struct AModel;
 struct AQty;
+struct ABig;
 
 typedef struct AV {
     AhsTag tag;
@@ -76,6 +77,7 @@ typedef struct AV {
         struct AMap *m;
         struct AModel *d;
         struct AQty *q;
+        struct ABig *g;
     } u;
 } AV;
 
@@ -477,6 +479,9 @@ static void ahs_free_obj(AV v) {
         free(v.u.q->label);
         free(v.u.q);
         break;
+    case AT_BIG:
+        free(v.u.g);
+        break;
     default:
         break;
     }
@@ -735,6 +740,514 @@ static AV sb_finish(SB *b) {
     return v;
 }
 
+AHS_FN AV ahs_arith(char op, AV a, AV b);
+static const char *ahs_type_name(AV v);
+/* ---------------------------------------------------------------- whole numbers past 64 bits */
+
+/* A whole number past 64 bits, as the interpreter's `Value::Big` (bigint.rs): Python programs
+   only (`ahs_py_order`); Ahsare's own programs stop at 64 bits. Magnitude in base 2^32 limbs,
+   least significant first, no leading zero limb; never one that fits in 64 bits (those are
+   AT_INT). (docs/DESIGN_V178.md) */
+typedef struct ABig {
+    size_t rc;
+    int neg;
+    size_t n;
+    uint32_t d[];
+} ABig;
+
+static ABig *big_alloc(size_t n) {
+    ABig *b = (ABig *)ahs_alloc(sizeof(ABig) + (n ? n : 1) * sizeof(uint32_t));
+    b->rc = 1;
+    b->neg = 0;
+    b->n = n;
+    return b;
+}
+
+static void big_trim(ABig *b) {
+    while (b->n > 0 && b->d[b->n - 1] == 0) b->n--;
+    if (b->n == 0) b->neg = 0;
+}
+
+/* A magnitude of at most 64 bits fits an Int when it is below 2^63 (or exactly 2^63 and
+   negative); then it is one, and the number is freed. */
+static AV big_value(ABig *b) {
+    AV v;
+    big_trim(b);
+    if (b->n <= 2) {
+        uint64_t m = b->n == 0 ? 0 : (b->n == 1 ? b->d[0] : ((uint64_t)b->d[1] << 32 | b->d[0]));
+        if (m <= (uint64_t)INT64_MAX || (b->neg && m == (uint64_t)INT64_MAX + 1)) {
+            int64_t i = b->neg ? (int64_t)(0 - m) : (int64_t)m;
+            free(b);
+            return ahs_int(i);
+        }
+    }
+    v.tag = AT_BIG;
+    v.u.g = b;
+    return v;
+}
+
+/* The digits of an Int or a Big (a new number the caller frees, or `own` for an Int). */
+typedef struct {
+    int neg;
+    size_t n;
+    const uint32_t *d;
+    uint32_t own[2];
+} BigView;
+
+static void big_view(AV v, BigView *w) {
+    if (v.tag == AT_BIG) {
+        w->neg = v.u.g->neg;
+        w->n = v.u.g->n;
+        w->d = v.u.g->d;
+        return;
+    }
+    {
+        int64_t i = v.tag == AT_BOOL ? (int64_t)v.u.b : v.u.i;
+        uint64_t m = i < 0 ? 0 - (uint64_t)i : (uint64_t)i;
+        w->neg = i < 0;
+        w->own[0] = (uint32_t)m;
+        w->own[1] = (uint32_t)(m >> 32);
+        w->n = m == 0 ? 0 : (m >> 32 ? 2 : 1);
+        w->d = w->own;
+    }
+}
+
+static int big_cmp_mag(const uint32_t *a, size_t an, const uint32_t *b, size_t bn) {
+    size_t k;
+    if (an != bn) return an < bn ? -1 : 1;
+    for (k = an; k-- > 0;) {
+        if (a[k] != b[k]) return a[k] < b[k] ? -1 : 1;
+    }
+    return 0;
+}
+
+/* |a| + |b| or |a| - |b| (|a| >= |b|) into a new number. */
+static ABig *big_add_mag(const uint32_t *a, size_t an, const uint32_t *b, size_t bn) {
+    ABig *r = big_alloc(an + 1);
+    uint64_t carry = 0;
+    size_t k;
+    for (k = 0; k < an; k++) {
+        carry += (uint64_t)a[k] + (k < bn ? b[k] : 0);
+        r->d[k] = (uint32_t)carry;
+        carry >>= 32;
+    }
+    r->d[an] = (uint32_t)carry;
+    return r;
+}
+static ABig *big_sub_mag(const uint32_t *a, size_t an, const uint32_t *b, size_t bn) {
+    ABig *r = big_alloc(an);
+    int64_t borrow = 0;
+    size_t k;
+    for (k = 0; k < an; k++) {
+        int64_t t = (int64_t)a[k] - (k < bn ? b[k] : 0) - borrow;
+        borrow = t < 0;
+        r->d[k] = (uint32_t)(t + (borrow ? ((int64_t)1 << 32) : 0));
+    }
+    return r;
+}
+
+static AV big_addsub(AV x, AV y, int sub) {
+    BigView a, b;
+    ABig *r;
+    int bneg;
+    big_view(x, &a);
+    big_view(y, &b);
+    bneg = sub ? !b.neg : b.neg;
+    if (b.n == 0) bneg = 0;
+    if (a.neg == bneg) {
+        r = a.n >= b.n ? big_add_mag(a.d, a.n, b.d, b.n) : big_add_mag(b.d, b.n, a.d, a.n);
+        r->neg = a.neg;
+    } else if (big_cmp_mag(a.d, a.n, b.d, b.n) >= 0) {
+        r = big_sub_mag(a.d, a.n, b.d, b.n);
+        r->neg = a.neg;
+    } else {
+        r = big_sub_mag(b.d, b.n, a.d, a.n);
+        r->neg = bneg;
+    }
+    return big_value(r);
+}
+
+static AV big_mul(AV x, AV y) {
+    BigView a, b;
+    ABig *r;
+    size_t i, j;
+    big_view(x, &a);
+    big_view(y, &b);
+    r = big_alloc(a.n + b.n);
+    memset(r->d, 0, (a.n + b.n) * sizeof(uint32_t));
+    for (i = 0; i < a.n; i++) {
+        uint64_t carry = 0;
+        for (j = 0; j < b.n; j++) {
+            uint64_t t = (uint64_t)a.d[i] * b.d[j] + r->d[i + j] + carry;
+            r->d[i + j] = (uint32_t)t;
+            carry = t >> 32;
+        }
+        r->d[i + b.n] = (uint32_t)carry;
+    }
+    r->neg = a.neg != b.neg;
+    return big_value(r);
+}
+
+/* |a| divided by |b| (b non-zero), quotient and remainder of the magnitudes (Knuth's
+   algorithm D in base 2^32). */
+static void big_divmod_mag(const uint32_t *a, size_t an, const uint32_t *b, size_t bn, ABig **qo,
+                           ABig **ro) {
+    ABig *q, *r;
+    size_t j, k;
+    if (big_cmp_mag(a, an, b, bn) < 0) {
+        *qo = big_alloc(0);
+        r = big_alloc(an);
+        if (an) memcpy(r->d, a, an * sizeof(uint32_t));
+        *ro = r;
+        return;
+    }
+    if (bn == 1) {
+        uint64_t rem = 0;
+        q = big_alloc(an);
+        for (k = an; k-- > 0;) {
+            uint64_t cur = rem << 32 | a[k];
+            q->d[k] = (uint32_t)(cur / b[0]);
+            rem = cur % b[0];
+        }
+        r = big_alloc(1);
+        r->d[0] = (uint32_t)rem;
+        *qo = q;
+        *ro = r;
+        return;
+    }
+    {
+        int s = __builtin_clz(b[bn - 1]);
+        uint32_t *u = (uint32_t *)ahs_alloc((an + 1) * sizeof(uint32_t));
+        uint32_t *v = (uint32_t *)ahs_alloc(bn * sizeof(uint32_t));
+        size_t m = an - bn;
+        for (k = bn; k-- > 0;) v[k] = (b[k] << s) | (s && k ? b[k - 1] >> (32 - s) : 0);
+        u[an] = s ? a[an - 1] >> (32 - s) : 0;
+        for (k = an; k-- > 0;) u[k] = (a[k] << s) | (s && k ? a[k - 1] >> (32 - s) : 0);
+        q = big_alloc(m + 1);
+        for (j = m + 1; j-- > 0;) {
+            uint64_t num = (uint64_t)u[j + bn] << 32 | u[j + bn - 1];
+            uint64_t qhat = num / v[bn - 1], rhat = num % v[bn - 1];
+            int64_t borrow = 0, t;
+            uint64_t carry = 0;
+            while (qhat >> 32 || qhat * v[bn - 2] > (rhat << 32 | u[j + bn - 2])) {
+                qhat--;
+                rhat += v[bn - 1];
+                if (rhat >> 32) break;
+            }
+            for (k = 0; k < bn; k++) {
+                uint64_t p = qhat * v[k] + carry;
+                carry = p >> 32;
+                t = (int64_t)u[j + k] - borrow - (int64_t)(uint32_t)p;
+                borrow = t < 0;
+                u[j + k] = (uint32_t)t;
+            }
+            t = (int64_t)u[j + bn] - borrow - (int64_t)carry;
+            borrow = t < 0;
+            u[j + bn] = (uint32_t)t;
+            if (borrow) {
+                uint64_t c = 0;
+                qhat--;
+                for (k = 0; k < bn; k++) {
+                    c += (uint64_t)u[j + k] + v[k];
+                    u[j + k] = (uint32_t)c;
+                    c >>= 32;
+                }
+                u[j + bn] += (uint32_t)c;
+            }
+            q->d[j] = (uint32_t)qhat;
+        }
+        r = big_alloc(bn);
+        for (k = 0; k < bn; k++) r->d[k] = s ? (u[k] >> s) | (uint32_t)((uint64_t)u[k + 1] << (32 - s)) : u[k];
+        free(u);
+        free(v);
+        *qo = q;
+        *ro = r;
+    }
+}
+
+/* Ahsare's `/` and `%` on whole numbers: quotient toward zero, remainder with the sign of
+   the left side (Python's `//` and `%` are made of these by the emitter). */
+static AV big_div(AV x, AV y, int want_rem) {
+    BigView a, b;
+    ABig *q, *r;
+    big_view(x, &a);
+    big_view(y, &b);
+    if (b.n == 0) ahs_fail(want_rem ? "Modulo by zero" : "Division by zero");
+    big_divmod_mag(a.d, a.n, b.d, b.n, &q, &r);
+    q->neg = a.neg != b.neg;
+    r->neg = a.neg;
+    if (want_rem) {
+        free(q);
+        return big_value(r);
+    }
+    free(r);
+    return big_value(q);
+}
+
+static int big_cmp(AV x, AV y) {
+    BigView a, b;
+    int c;
+    big_view(x, &a);
+    big_view(y, &b);
+    if (a.n == 0) a.neg = 0;
+    if (b.n == 0) b.neg = 0;
+    if (a.neg != b.neg) return a.neg ? -1 : 1;
+    c = big_cmp_mag(a.d, a.n, b.d, b.n);
+    return a.neg ? -c : c;
+}
+
+/* Decimal digits (sign included) into `sb`. */
+static void sb_put_big(SB *sb, const ABig *g) {
+    uint32_t *t = (uint32_t *)ahs_alloc((g->n ? g->n : 1) * sizeof(uint32_t));
+    size_t n = g->n, cap = g->n * 10 + 2, len = 0, k;
+    char *out = (char *)ahs_alloc(cap);
+    memcpy(t, g->d, g->n * sizeof(uint32_t));
+    while (n > 0) {
+        uint64_t rem = 0;
+        int z;
+        for (k = n; k-- > 0;) {
+            uint64_t cur = rem << 32 | t[k];
+            t[k] = (uint32_t)(cur / 1000000000u);
+            rem = cur % 1000000000u;
+        }
+        while (n > 0 && t[n - 1] == 0) n--;
+        for (z = 0; z < 9 && (n > 0 || rem > 0); z++) {
+            out[len++] = (char)('0' + rem % 10);
+            rem /= 10;
+        }
+    }
+    if (len == 0) out[len++] = '0';
+    if (g->neg) sb_putc(sb, '-');
+    for (k = len; k-- > 0;) sb_putc(sb, out[k]);
+    free(out);
+    free(t);
+}
+
+/* A whole number from digits already checked (`0-9a-z` below `base`), as a Big when it does
+   not fit 64 bits. */
+static AV big_from_digits(const char *p, size_t len, int base, int neg) {
+    ABig *r = big_alloc(len / 8 + 2);
+    size_t k;
+    r->n = 0;
+    for (k = 0; k < len; k++) {
+        uint64_t carry;
+        size_t j;
+        char c = p[k];
+        if (c == '_') continue;
+        carry = (uint64_t)(c <= '9' ? c - '0' : c - 'a' + 10);
+        for (j = 0; j < r->n; j++) {
+            uint64_t t = (uint64_t)r->d[j] * (uint64_t)base + carry;
+            r->d[j] = (uint32_t)t;
+            carry = t >> 32;
+        }
+        if (carry) r->d[r->n++] = (uint32_t)carry;
+    }
+    r->neg = neg;
+    return big_value(r);
+}
+
+/* Decimal digits with an optional sign (and Python's `_`): `ok` 0 if anything else. */
+static AV big_parse(const char *p, size_t len, int *ok) {
+    size_t k = 0, j;
+    int neg = 0, digits = 0;
+    *ok = 0;
+    if (k < len && (p[k] == '-' || p[k] == '+')) neg = p[k++] == '-';
+    for (j = k; j < len; j++) {
+        if (p[j] >= '0' && p[j] <= '9') digits++;
+        else if (p[j] != '_' || j == k || j + 1 == len || p[j + 1] == '_') return ahs_int(0);
+    }
+    if (!digits) return ahs_int(0);
+    *ok = 1;
+    return big_from_digits(p + k, len - k, 10, neg);
+}
+
+/* A Float as a whole number (it is finite and whole), a Big past 64 bits. */
+static AV big_from_double(double f) {
+    int e;
+    double m;
+    ABig *r;
+    size_t n, k;
+    if (f > -9223372036854775808.0 && f < 9223372036854775808.0) return ahs_int((int64_t)f);
+    m = frexp(fabs(f), &e); /* fabs(f) = m * 2^e, m in [0.5, 1), e > 63 */
+    {
+        uint64_t mant = (uint64_t)ldexp(m, 53); /* 53 bits */
+        int shift = e - 53;
+        n = (size_t)(e / 32) + 2;
+        r = big_alloc(n);
+        memset(r->d, 0, n * sizeof(uint32_t));
+        for (k = 0; k < 53; k++) {
+            if (mant >> k & 1) {
+                size_t bit = (size_t)shift + k;
+                r->d[bit / 32] |= (uint32_t)1 << (bit % 32);
+            }
+        }
+    }
+    r->neg = f < 0;
+    return big_value(r);
+}
+
+/* A Big as the nearest Float, infinite past the largest. */
+static double big_to_double_raw(const ABig *g);
+static int big_order_num(AV a, AV b);
+static double big_to_double_raw(const ABig *g) {
+    SB s = {NULL, 0, 0};
+    double x;
+    sb_put_big(&s, g);
+    sb_putc(&s, '\0');
+    x = strtod(s.p, NULL);
+    free(s.p);
+    return x;
+}
+/* A Big as a Float (correctly rounded, through its digits); Python's OverflowError past the
+   largest. */
+static double big_to_double(const ABig *g) {
+    double x = big_to_double_raw(g);
+    if (isinf(x)) ahs_fail("OverflowError: int too large to convert to float");
+    return x;
+}
+/* The order of two numbers where one is a Big (Int, Bool, Float or Big on the other side). */
+static int big_order_num(AV a, AV b) {
+    if (a.tag == AT_FLOAT || b.tag == AT_FLOAT) {
+        double l = a.tag == AT_FLOAT ? a.u.f : big_to_double_raw(a.u.g);
+        double r = b.tag == AT_FLOAT ? b.u.f : big_to_double_raw(b.u.g);
+        if (a.tag == AT_FLOAT && b.tag != AT_BIG) r = b.tag == AT_INT ? (double)b.u.i : (double)b.u.b;
+        if (b.tag == AT_FLOAT && a.tag != AT_BIG) l = a.tag == AT_INT ? (double)a.u.i : (double)a.u.b;
+        return l < r ? -1 : (l > r);
+    }
+    return big_cmp(a, b);
+}
+/* The sign of an Int or a Big. */
+static int ahs_whole_sign(AV v) {
+    if (v.tag == AT_BIG) return v.u.g->neg ? -1 : 1;
+    return v.u.i < 0 ? -1 : (v.u.i > 0);
+}
+static int ahs_is_big_pair(AV a, AV b) {
+    return (a.tag == AT_BIG && (b.tag == AT_INT || b.tag == AT_BIG || b.tag == AT_FLOAT || b.tag == AT_BOOL)) ||
+           (b.tag == AT_BIG && (a.tag == AT_INT || a.tag == AT_FLOAT || a.tag == AT_BOOL));
+}
+
+/* `x << n` and `x >> n` (n >= 0) of a whole number by Python's rules: `>>` rounds down. */
+static AV big_shift(AV x, int64_t n, int left) {
+    BigView a;
+    ABig *r;
+    size_t limbs = (size_t)(n / 32), k;
+    int bits = (int)(n % 32);
+    big_view(x, &a);
+    if (a.n == 0) return ahs_int(0);
+    if (left) {
+        if (n > ((int64_t)AHS_MAX_BUILT) * 32) ahs_fail("OverflowError: too many digits in integer");
+        r = big_alloc(a.n + limbs + 1);
+        memset(r->d, 0, (a.n + limbs + 1) * sizeof(uint32_t));
+        for (k = 0; k < a.n; k++) {
+            uint64_t t = (uint64_t)a.d[k] << bits;
+            r->d[k + limbs] |= (uint32_t)t;
+            r->d[k + limbs + 1] |= (uint32_t)(t >> 32);
+        }
+        r->neg = a.neg;
+        return big_value(r);
+    }
+    {
+        int lost = 0;
+        if (limbs >= a.n) return ahs_int(a.neg ? -1 : 0);
+        for (k = 0; k < limbs; k++) lost |= a.d[k] != 0;
+        if (bits && (a.d[limbs] & (((uint32_t)1 << bits) - 1))) lost = 1;
+        r = big_alloc(a.n - limbs + 1);
+        for (k = 0; k + limbs < a.n; k++) {
+            uint64_t lo = a.d[k + limbs], hi = k + limbs + 1 < a.n ? a.d[k + limbs + 1] : 0;
+            r->d[k] = (uint32_t)((hi << 32 | lo) >> bits);
+        }
+        r->n = a.n - limbs;
+        r->neg = 0;
+        if (a.neg && lost) { /* round toward minus: one more in size */
+            AV mag = big_value(r), one = big_addsub(mag, ahs_int(1), 0), out;
+            ahs_release(mag);
+            out = big_addsub(ahs_int(0), one, 1);
+            ahs_release(one);
+            return out;
+        }
+        r->neg = a.neg;
+        return big_value(r);
+    }
+}
+
+/* `&`, `|`, `^` of whole numbers in two's complement, as Python reads them. */
+static AV big_bitop(char sign, AV x, AV y) {
+    BigView a, b;
+    size_t n, k;
+    uint32_t *ta, *tb;
+    ABig *r;
+    int neg;
+    big_view(x, &a);
+    big_view(y, &b);
+    n = (a.n > b.n ? a.n : b.n) + 1;
+    ta = (uint32_t *)ahs_alloc(n * sizeof(uint32_t));
+    tb = (uint32_t *)ahs_alloc(n * sizeof(uint32_t));
+    for (k = 0; k < n; k++) {
+        ta[k] = k < a.n ? a.d[k] : 0;
+        tb[k] = k < b.n ? b.d[k] : 0;
+    }
+#define AHS_TWOS(t, neg_)                                                                      \
+    if (neg_) {                                                                                \
+        uint64_t c_ = 1;                                                                       \
+        for (k = 0; k < n; k++) {                                                              \
+            c_ += (uint32_t)~t[k];                                                             \
+            t[k] = (uint32_t)c_;                                                               \
+            c_ >>= 32;                                                                         \
+        }                                                                                      \
+    }
+    AHS_TWOS(ta, a.neg && a.n)
+    AHS_TWOS(tb, b.neg && b.n)
+    r = big_alloc(n);
+    for (k = 0; k < n; k++)
+        r->d[k] = sign == '&' ? (ta[k] & tb[k]) : sign == '|' ? (ta[k] | tb[k]) : (ta[k] ^ tb[k]);
+    neg = (r->d[n - 1] >> 31) & 1;
+    {
+        uint32_t *t = r->d;
+        AHS_TWOS(t, neg)
+    }
+#undef AHS_TWOS
+    r->neg = neg;
+    free(ta);
+    free(tb);
+    return big_value(r);
+}
+
+AHS_FN AV ahs_whole_shift(AV x, AV nv, int left) {
+    if ((x.tag != AT_INT && x.tag != AT_BIG && x.tag != AT_BOOL) || nv.tag != AT_INT || nv.u.i < 0)
+        ahs_fail("`%s` takes a whole number and a count that is not negative, found %s and %s",
+                 left ? "<<" : ">>", ahs_type_name(x), ahs_type_name(nv));
+    if (x.tag == AT_BOOL) x = ahs_int(x.u.b);
+    if (x.tag == AT_INT && nv.u.i < 63) {
+        int64_t a = x.u.i, n = nv.u.i;
+        if (!left) return ahs_int(a >> n);
+        if (a >= 0 ? a <= (INT64_MAX >> n) : a >= (INT64_MIN >> n))
+            return ahs_int((int64_t)((uint64_t)a << n));
+    }
+    if (x.tag == AT_INT && !left) return ahs_int(x.u.i < 0 ? -1 : 0);
+    return big_shift(x, nv.u.i, left);
+}
+
+/* `a op b` where one side is a Big or two Ints overflowed, under Python's rules. */
+static __attribute__((noinline, cold)) AV ahs_big_arith(char op, AV a, AV b) {
+    if (a.tag == AT_FLOAT || b.tag == AT_FLOAT) {
+        double l = a.tag == AT_FLOAT ? a.u.f : (a.tag == AT_BIG ? big_to_double(a.u.g) : (double)a.u.i);
+        double r = b.tag == AT_FLOAT ? b.u.f : (b.tag == AT_BIG ? big_to_double(b.u.g) : (double)b.u.i);
+        return ahs_arith(op, ahs_float(l), ahs_float(r));
+    }
+    switch (op) {
+    case '+':
+        return big_addsub(a, b, 0);
+    case '-':
+        return big_addsub(a, b, 1);
+    case '*':
+        return big_mul(a, b);
+    case '/':
+        return big_div(a, b, 0);
+    default:
+        return big_div(a, b, 1);
+    }
+}
+
 static int utf8_len(unsigned char c) {
     if (c < 0x80) return 1;
     if ((c >> 5) == 0x6) return 2;
@@ -838,6 +1351,7 @@ static const char *ahs_type_name(AV v) {
     case AT_UNIT:
         return "Unit";
     case AT_INT:
+    case AT_BIG:
         return "Int";
     case AT_FLOAT:
         return "Float";
@@ -1130,6 +1644,9 @@ static void sb_put_value(SB *b, AV v, int nested) {
         sb_put(b, tmp + n, sizeof tmp - n);
         break;
     }
+    case AT_BIG:
+        sb_put_big(b, v.u.g);
+        break;
     case AT_FLOAT:
         sb_put_float(b, v.u.f);
         break;
@@ -1505,6 +2022,7 @@ static void sb_put_py(SB *b, AV v, int repr) {
         sb_puts(b, v.u.b ? "True" : "False");
         break;
     case AT_INT:
+    case AT_BIG:
         sb_put_value(b, v, 0);
         break;
     case AT_FLOAT:
@@ -1713,6 +2231,7 @@ static void ahs_json_write(SB *b, const AJsonStyle *st, AV v, size_t depth) {
         sb_puts(b, num);
         return;
     }
+    case AT_BIG: sb_put_big(b, v.u.g); return;
     case AT_FLOAT:
         if (isnan(v.u.f)) sb_puts(b, "NaN");
         else if (isinf(v.u.f)) sb_puts(b, v.u.f > 0 ? "Infinity" : "-Infinity");
@@ -1950,8 +2469,15 @@ static AV ahs_int_base(AV sv, AV bv) {
         if (d >= b) goto bad;
         if (__builtin_mul_overflow(acc, b, &acc) ||
             (neg ? __builtin_sub_overflow(acc, (int64_t)d, &acc)
-                 : __builtin_add_overflow(acc, (int64_t)d, &acc)))
-            ahs_fail("OverflowError: Integer overflow: whole numbers have 64 bits");
+                 : __builtin_add_overflow(acc, (int64_t)d, &acc))) {
+            size_t j;
+            for (j = k + 1; j < n; j++) {
+                char cj = buf[j];
+                int dj = cj >= '0' && cj <= '9' ? cj - '0' : cj >= 'a' && cj <= 'z' ? cj - 'a' + 10 : 99;
+                if (dj >= b) goto bad;
+            }
+            return big_from_digits(buf + start, n - start, (int)b, neg);
+        }
     }
     return ahs_int(acc);
 bad:
@@ -4774,7 +5300,7 @@ static int ahs_is_number(AV v) {
 static const char *ahs_kind_name(AV v) {
     switch (v.tag) {
     case AT_UNIT: return "NoneType";
-    case AT_INT: return "int";
+    case AT_INT: case AT_BIG: return "int";
     case AT_FLOAT: return "float";
     case AT_BOOL: return "bool";
     case AT_STR: return "str";
@@ -4794,6 +5320,10 @@ AHS_FN int ahs_cmp_fi(int op, double f, int64_t i);
 static int ahs_py_equal(AV a, AV b, int depth) {
     size_t k, pos;
     if (depth > 1000) ahs_fail("Maximum call depth exceeded in a comparison");
+    if (__builtin_expect(a.tag == AT_BIG || b.tag == AT_BIG, 0)) {
+        if (a.tag == AT_BIG && b.tag == AT_BIG) return big_cmp(a, b) == 0;
+        return ahs_is_big_pair(a, b) && big_order_num(a, b) == 0;
+    }
     if (a.tag != b.tag && ahs_is_number(a) && ahs_is_number(b)) {
         if (a.tag != AT_FLOAT && b.tag != AT_FLOAT)
             return (a.tag == AT_BOOL ? a.u.b : a.u.i) == (b.tag == AT_BOOL ? b.u.b : b.u.i);
@@ -4804,6 +5334,8 @@ static int ahs_py_equal(AV a, AV b, int depth) {
     }
     if (a.tag != b.tag) return 0;
     switch (a.tag) {
+    case AT_BIG:
+        return big_cmp(a, b) == 0;
     case AT_UNIT:
         return 1;
     case AT_INT:
@@ -4861,8 +5393,11 @@ static int ahs_py_equal(AV a, AV b, int depth) {
 static int ahs_struct_eq(AV a, AV b) {
     size_t k;
     if (ahs_py_order) return ahs_py_equal(a, b, 0);
+    if (a.tag == AT_BIG && b.tag == AT_BIG) return big_cmp(a, b) == 0;
     if (a.tag != b.tag) return 0;
     switch (a.tag) {
+    case AT_BIG:
+        return big_cmp(a, b) == 0;
     case AT_UNIT:
         return 1;
     case AT_INT:
@@ -4944,6 +5479,11 @@ AHS_FN AV ahs_cmp(int op, AV a, AV b) {
         return ahs_bool(ahs_apply_ord(op, a.u.i < b.u.i ? -1 : (a.u.i > b.u.i)));
     if (a.tag == AT_INT && b.tag == AT_FLOAT) return ahs_bool(ahs_cmp_if(op, a.u.i, b.u.f));
     if (a.tag == AT_FLOAT && b.tag == AT_INT) return ahs_bool(ahs_cmp_fi(op, a.u.f, b.u.i));
+    if (__builtin_expect(ahs_is_big_pair(a, b), 0)) {
+        if ((a.tag == AT_FLOAT && isnan(a.u.f)) || (b.tag == AT_FLOAT && isnan(b.u.f)))
+            return ahs_bool(op == AHS_NE);
+        return ahs_bool(ahs_apply_ord(op, big_order_num(a, b)));
+    }
     if ((a.tag == AT_INT || a.tag == AT_FLOAT) && (b.tag == AT_INT || b.tag == AT_FLOAT)) {
         double l = a.tag == AT_INT ? (double)a.u.i : a.u.f;
         double r = b.tag == AT_INT ? (double)b.u.i : b.u.f;
@@ -5028,6 +5568,7 @@ AHS_FN bool ahs_truth(AV v) {
     case AT_UNIT:
         return false;
     case AT_MODEL:
+    case AT_BIG:
         return true;
     default:
         ahs_fail("Expected a condition (Bool, number, String, List or Map), found %s",
@@ -5040,6 +5581,7 @@ AHS_FN bool ahs_truth(AV v) {
 static int ahs_rank(AV v) {
     switch (v.tag) {
     case AT_INT:
+    case AT_BIG:
     case AT_FLOAT:
         return 0;
     case AT_QTY:
@@ -5088,6 +5630,7 @@ static int ahs_total_order(AV a, AV b) {
         if (b.tag == AT_BOOL && (a.tag == AT_INT || a.tag == AT_FLOAT)) b = ahs_int(b.u.b);
     }
     if (a.tag == AT_INT && b.tag == AT_INT) return a.u.i < b.u.i ? -1 : (a.u.i > b.u.i);
+    if (__builtin_expect(ahs_is_big_pair(a, b), 0)) return big_order_num(a, b);
     if (a.tag == AT_INT && b.tag == AT_FLOAT) return cmp_int_float(a.u.i, b.u.f);
     if (a.tag == AT_FLOAT && b.tag == AT_INT) return -cmp_int_float(b.u.i, a.u.f);
     if (a.tag == AT_FLOAT && b.tag == AT_FLOAT) return a.u.f < b.u.f ? -1 : (a.u.f > b.u.f);
@@ -5771,6 +6314,12 @@ static void ahs_key_enc(SB *b, AV v) {
         sb_put(b, v.u.s->data, v.u.s->len);
         return;
     case AT_INT: ahs_key_int(b, v.u.i); return;
+    case AT_BIG:
+        /* Never a key an Int has: those fit 64 bits. */
+        sb_putc(b, 0);
+        sb_putc(b, 'g');
+        sb_put_big(b, v.u.g);
+        return;
     case AT_BOOL: ahs_key_int(b, v.u.b ? 1 : 0); return;
     case AT_FLOAT: {
         double f = v.u.f;
@@ -5871,7 +6420,7 @@ static int ahs_keyable(AV v, AV *bad) {
         depth--;
         return fine;
     }
-    case AT_STR: case AT_INT: case AT_BOOL: case AT_FLOAT: case AT_UNIT: return 1;
+    case AT_STR: case AT_INT: case AT_BOOL: case AT_FLOAT: case AT_UNIT: case AT_BIG: return 1;
     case AT_LIST:
         for (k = 0; k < v.u.l->len; k++)
             if (!ahs_keyable(v.u.l->items[k], bad)) return 0;
@@ -5994,6 +6543,10 @@ static AV ahs_key_value_n(const char *p, size_t n) {
         return ahs_float(f);
     }
     if (n >= 2 && p[1] == 'n') return ahs_unit();
+    if (n >= 3 && p[1] == 'g') {
+        int ok;
+        return big_parse(p + 2, n - 2, &ok);
+    }
     if (n >= 2 && (p[1] == 'o' || p[1] == 't') && ahs_object_keys_set) {
         AV key = ahs_str_new(p, n);
         size_t pos;
@@ -6396,24 +6949,39 @@ AHS_FN AV ahs_arith(char op, AV a, AV b) {
         return sb_finish(&s);
     }
     if (a.tag == AT_QTY || b.tag == AT_QTY) return ahs_qty_arith(op, a, b);
+    if ((a.tag == AT_BIG && (b.tag == AT_INT || b.tag == AT_BIG || b.tag == AT_FLOAT)) ||
+        (b.tag == AT_BIG && (a.tag == AT_INT || a.tag == AT_FLOAT)))
+        return ahs_big_arith(op, a, b);
     if (a.tag == AT_INT && b.tag == AT_INT) {
         switch (op) {
         case '+':
-            if (__builtin_add_overflow(a.u.i, b.u.i, &r)) ahs_fail("Integer overflow");
+            if (__builtin_add_overflow(a.u.i, b.u.i, &r)) {
+                if (ahs_py_order) return ahs_big_arith(op, a, b);
+                ahs_fail("Integer overflow");
+            }
             return ahs_int(r);
         case '-':
-            if (__builtin_sub_overflow(a.u.i, b.u.i, &r)) ahs_fail("Integer overflow");
+            if (__builtin_sub_overflow(a.u.i, b.u.i, &r)) {
+                if (ahs_py_order) return ahs_big_arith(op, a, b);
+                ahs_fail("Integer overflow");
+            }
             return ahs_int(r);
         case '*':
-            if (__builtin_mul_overflow(a.u.i, b.u.i, &r)) ahs_fail("Integer overflow");
+            if (__builtin_mul_overflow(a.u.i, b.u.i, &r)) {
+                if (ahs_py_order) return ahs_big_arith(op, a, b);
+                ahs_fail("Integer overflow");
+            }
             return ahs_int(r);
         case '/':
             if (b.u.i == 0) ahs_fail("Division by zero");
-            if (a.u.i == INT64_MIN && b.u.i == -1) ahs_fail("Integer overflow");
+            if (a.u.i == INT64_MIN && b.u.i == -1) {
+                if (ahs_py_order) return ahs_big_arith(op, a, b);
+                ahs_fail("Integer overflow");
+            }
             return ahs_int(a.u.i / b.u.i);
         default:
             if (b.u.i == 0) ahs_fail("Modulo by zero");
-            if (a.u.i == INT64_MIN && b.u.i == -1) ahs_fail("Integer overflow");
+            if (a.u.i == INT64_MIN && b.u.i == -1) return ahs_int(0);
             return ahs_int(a.u.i % b.u.i);
         }
     }
@@ -6440,6 +7008,8 @@ AHS_FN AV ahs_arith(char op, AV a, AV b) {
 }
 
 AHS_FN AV ahs_neg(AV v) {
+    if (v.tag == AT_BIG || (ahs_py_order && v.tag == AT_INT && v.u.i == INT64_MIN))
+        return big_addsub(ahs_int(0), v, 1);
     if (v.tag == AT_INT) {
         if (v.u.i == INT64_MIN) ahs_fail("Integer overflow on negation");
         return ahs_int(-v.u.i);
@@ -6722,10 +7292,13 @@ AHS_FN AV ahs_f_int(AV v) {
     switch (v.tag) {
     case AT_INT:
         return v;
+    case AT_BIG:
+        return ahs_retain(v);
     case AT_BOOL:
         return ahs_int(v.u.b ? 1 : 0);
     case AT_FLOAT: {
         double t = trunc(v.u.f);
+        if (ahs_py_order && isfinite(t)) return big_from_double(t);
         if (!isfinite(t) || t < -9223372036854775808.0 || t >= 9223372036854775808.0) {
             /* The interpreter names the number, written as `print` writes it. */
             SB b = {NULL, 0, 0};
@@ -6747,8 +7320,19 @@ AHS_FN AV ahs_f_int(AV v) {
         for (; k < e; k++) {
             char c = v.u.s->data[k];
             if (c < '0' || c > '9') ahs_fail("Cannot convert \"%s\" to Int", v.u.s->data);
-            if (acc > (UINT64_MAX - 9) / 10) ahs_fail("Cannot convert \"%s\" to Int", v.u.s->data);
+            if (acc > (UINT64_MAX - 9) / 10) {
+                size_t j, from = s + (v.u.s->data[s] == '+' || v.u.s->data[s] == '-');
+                if (!ahs_py_order) ahs_fail("Cannot convert \"%s\" to Int", v.u.s->data);
+                for (j = k; j < e; j++)
+                    if (v.u.s->data[j] < '0' || v.u.s->data[j] > '9')
+                        ahs_fail("Cannot convert \"%s\" to Int", v.u.s->data);
+                return big_from_digits(v.u.s->data + from, e - from, 10, neg);
+            }
             acc = acc * 10 + (uint64_t)(c - '0');
+        }
+        if (ahs_py_order && acc > (uint64_t)INT64_MAX) {
+            size_t from = s + (v.u.s->data[s] == '+' || v.u.s->data[s] == '-');
+            return big_from_digits(v.u.s->data + from, e - from, 10, neg);
         }
         if (neg) {
             if (acc > (uint64_t)INT64_MAX + 1) ahs_fail("Cannot convert \"%s\" to Int", v.u.s->data);
@@ -6809,6 +7393,8 @@ AHS_FN AV ahs_f_float(AV v) {
     switch (v.tag) {
     case AT_INT:
         return ahs_float((double)v.u.i);
+    case AT_BIG:
+        return ahs_float(big_to_double(v.u.g));
     case AT_FLOAT:
         return v;
     case AT_STR: {
@@ -6886,9 +7472,48 @@ static uint64_t ahs_mulmod(uint64_t a, uint64_t b, uint64_t n) {
 
 /* `pow(base, exponent, modulus)` (stdlib.rs `power_mod`): exact for every Int, a negative
    exponent takes the inverse, the result has the sign of the modulus. */
+AHS_FN AV ahs_f___py_mod(AV a, AV b);
+/* `pow(b, e, m)` where a side is past 64 bits and `e` is not negative. */
+static AV big_pow_mod(AV base, AV exponent, AV modulus) {
+    AV acc = ahs_int(1), sq, t;
+    int64_t e;
+#define AHS_WHOLE_ARG(v) ((v).tag == AT_INT || (v).tag == AT_BIG || (v).tag == AT_BOOL)
+    if (!AHS_WHOLE_ARG(base) || !AHS_WHOLE_ARG(exponent) || !AHS_WHOLE_ARG(modulus))
+        ahs_fail("TypeError: pow() 3rd argument not allowed unless all arguments are integers");
+#undef AHS_WHOLE_ARG
+    if (base.tag == AT_BOOL) base = ahs_int(base.u.b);
+    if (modulus.tag == AT_BOOL) modulus = ahs_int(modulus.u.b);
+    if (exponent.tag == AT_BOOL) exponent = ahs_int(exponent.u.b);
+    if (ahs_whole_sign(modulus) == 0) ahs_fail("ValueError: pow() 3rd argument cannot be 0");
+    if (exponent.tag != AT_INT || exponent.u.i < 0)
+        ahs_fail("ValueError: pow() exponent too large or negative for a number past 64 bits");
+    e = exponent.u.i;
+    sq = ahs_f___py_mod(base, modulus);
+    while (e > 0) {
+        if (e & 1) {
+            t = ahs_big_arith('*', acc, sq);
+            ahs_release(acc);
+            acc = ahs_f___py_mod(t, modulus);
+            ahs_release(t);
+        }
+        e >>= 1;
+        if (e > 0) {
+            t = ahs_big_arith('*', sq, sq);
+            ahs_release(sq);
+            sq = ahs_f___py_mod(t, modulus);
+            ahs_release(t);
+        }
+    }
+    ahs_release(sq);
+    t = ahs_f___py_mod(acc, modulus);
+    ahs_release(acc);
+    return t;
+}
 AHS_FN AV ahs_f_pow_mod(AV base, AV exponent, AV modulus) {
     int64_t b, e, m;
     uint64_t n, x, r, k;
+    if (base.tag == AT_BIG || exponent.tag == AT_BIG || modulus.tag == AT_BIG)
+        return big_pow_mod(base, exponent, modulus);
 #define AHS_WHOLE(v, out) \
     if ((v).tag == AT_INT) out = (v).u.i; \
     else if ((v).tag == AT_BOOL) out = (v).u.b ? 1 : 0; \
@@ -6944,6 +7569,7 @@ AHS_FN AV ahs_f_whole(AV v, int mode) {
     const char *name = mode == 0 ? "round" : mode == 1 ? "floor" : "ceil";
     double whole;
     if (v.tag == AT_INT) return v;
+    if (v.tag == AT_BIG) return ahs_retain(v);
     if (mode == 0 && ahs_py_order) {
         /* Python's `round(x)`: a half goes to the even neighbour (stdlib.rs `python_round`) */
         if (v.tag == AT_BOOL) return ahs_int(v.u.b ? 1 : 0);
@@ -7064,6 +7690,7 @@ AHS_FN AV ahs_f_round_places(AV x, AV places) {
     if (places.tag != AT_INT || places.u.i < 0 || places.u.i > 15)
         ahs_fail("`round` places must be an Int from 0 to 15");
     if (x.tag == AT_INT) return x;
+    if (x.tag == AT_BIG) return ahs_retain(x);
     if (x.tag != AT_FLOAT) ahs_fail("`round` expects a number, found %s", ahs_type_name(x));
     scaled = x.u.f * pow10[places.u.i];
     if (!isfinite(scaled)) return x;
@@ -8150,8 +8777,41 @@ AHS_FN double ahs_float_power(double b, double e) {
 
 /* `base ** exponent`: exact for two Ints (by squaring, as the interpreter does), a Float
  * otherwise. */
+/* `base ** n` for whole numbers past 64 bits (n >= 0), by squaring. */
+static AV big_pow(AV base, int64_t n) {
+    AV acc = ahs_int(1), sq = ahs_retain(base), t;
+    while (n > 0) {
+        if (n & 1) {
+            t = ahs_big_arith('*', acc, sq);
+            ahs_release(acc);
+            acc = t;
+        }
+        n >>= 1;
+        if (n > 0) {
+            t = ahs_big_arith('*', sq, sq);
+            ahs_release(sq);
+            sq = t;
+        }
+    }
+    ahs_release(sq);
+    return acc;
+}
 AHS_FN AV ahs_f_pow(AV base, AV exponent) {
     double b, e, result;
+    if (__builtin_expect(base.tag == AT_BIG || exponent.tag == AT_BIG, 0) && ahs_py_order) {
+        if (exponent.tag == AT_BIG) {
+            if (base.tag == AT_INT && (base.u.i == 0 || base.u.i == 1)) return base;
+            if (base.tag == AT_INT && base.u.i == -1)
+                return ahs_int((exponent.u.g->d[0] & 1) ? -1 : 1);
+            if (base.tag == AT_FLOAT || exponent.u.g->neg)
+                return ahs_f_pow(ahs_float(base.tag == AT_BIG ? big_to_double(base.u.g) : base.tag == AT_INT ? (double)base.u.i : base.u.f),
+                                 ahs_float(big_to_double(exponent.u.g)));
+            ahs_fail("OverflowError: exponent too large");
+        }
+        if (exponent.tag == AT_INT && exponent.u.i >= 0) return big_pow(base, exponent.u.i);
+        if (exponent.tag == AT_INT || exponent.tag == AT_FLOAT)
+            return ahs_f_pow(ahs_float(big_to_double(base.u.g)), exponent);
+    }
     /* Python's `2 ** -1` is 0.5 (stdlib.rs `power`) */
     if (base.tag == AT_INT && exponent.tag == AT_INT && !(ahs_py_order && exponent.u.i < 0)) {
         int64_t acc = 1, sq = base.u.i, n = exponent.u.i;
@@ -8159,9 +8819,15 @@ AHS_FN AV ahs_f_pow(AV base, AV exponent) {
             ahs_fail("`**` with two Ints needs an exponent of 0 or more; use a Float base for a "
                      "negative power (`2.0 ** -1`)");
         while (n > 0) {
-            if ((n & 1) && __builtin_mul_overflow(acc, sq, &acc)) ahs_fail("Integer overflow");
+            if ((n & 1) && __builtin_mul_overflow(acc, sq, &acc)) {
+                if (ahs_py_order) return big_pow(base, exponent.u.i);
+                ahs_fail("Integer overflow");
+            }
             n >>= 1;
-            if (n > 0 && __builtin_mul_overflow(sq, sq, &sq)) ahs_fail("Integer overflow");
+            if (n > 0 && __builtin_mul_overflow(sq, sq, &sq)) {
+                if (ahs_py_order) return big_pow(base, exponent.u.i);
+                ahs_fail("Integer overflow");
+            }
         }
         return ahs_int(acc);
     }
@@ -8549,6 +9215,8 @@ AHS_FN AV ahs_f_any_all(AV a, int is_all) {
 }
 
 AHS_FN AV ahs_f_abs(AV v) {
+    if (v.tag == AT_BIG || (ahs_py_order && v.tag == AT_INT && v.u.i == INT64_MIN))
+        return ahs_whole_sign(v) < 0 ? big_addsub(ahs_int(0), v, 1) : ahs_retain(v);
     if (v.tag == AT_INT) {
         if (v.u.i == INT64_MIN) ahs_fail("Integer overflow in `abs`");
         return ahs_int(v.u.i < 0 ? -v.u.i : v.u.i);
@@ -8659,6 +9327,9 @@ static void ahs_json_put(SB *b, AV v) {
     case AT_INT:
         snprintf(tmp, sizeof tmp, "%lld", (long long)v.u.i);
         sb_puts(b, tmp);
+        break;
+    case AT_BIG:
+        sb_put_big(b, v.u.g);
         break;
     case AT_FLOAT:
         if (!isfinite(v.u.f)) ahs_fail("Cannot encode non-finite float to JSON");
