@@ -299,7 +299,7 @@ pub(crate) fn python_space(c: char) -> bool {
 
 /// [`STRIP_FN`], [`LSTRIP_FN`], [`RSTRIP_FN`] on the text `s`.
 fn strip(name: &str, s: &Value, chars: &Value) -> Result<Value, LangError> {
-    let method = name.trim_start_matches("__py_");
+    let method = name.strip_prefix("__py_").unwrap_or(name);
     if let Value::List(l) = s {
         if l.shape().is_bytes() {
             return strip_bytes(name, l, chars);
@@ -387,12 +387,16 @@ fn strip_bytes(name: &str, l: &crate::list::List, chars: &Value) -> Result<Value
 /// `capitalize` puts the first character in title case and the rest in lower. Bytes change only ASCII letters.
 fn recase(name: &str, s: &Value) -> Result<Value, LangError> {
     // One ASCII letter as it comes out, given whether the character before was cased.
+    // Which of the three, settled once and not at each letter.
+    let (title, swap) = (name == TITLE_FN, name == SWAPCASE_FN);
     let ascii = |k: usize, b: u8, prev: bool| -> u8 {
         let (up, low) = (b.is_ascii_uppercase(), b.is_ascii_lowercase());
-        let to_upper = match name {
-            TITLE_FN => !prev,
-            SWAPCASE_FN => low,
-            _ => k == 0,
+        let to_upper = if title {
+            !prev
+        } else if swap {
+            low
+        } else {
+            k == 0
         };
         if to_upper && low {
             b - 32
@@ -428,7 +432,7 @@ fn recase(name: &str, s: &Value) -> Result<Value, LangError> {
         return Err(err(format!(
             "AttributeError: '{}' object has no attribute '{}'",
             kind_name(s),
-            name.trim_start_matches("__py_")
+            name.strip_prefix("__py_").unwrap_or(name)
         )));
     };
     let t = text.as_str();
@@ -516,7 +520,7 @@ fn istitle(s: &Value) -> Result<Value, LangError> {
 /// [`ZFILL_FN`], [`CENTER_FN`], [`LJUST_FN`], [`RJUST_FN`]: `args` are the text or bytes, the
 /// width and, but for `zfill`, the fill character, `()` when it was left out.
 fn pad(name: &str, args: &[Value]) -> Result<Value, LangError> {
-    let method = name.trim_start_matches("__py_");
+    let method = name.strip_prefix("__py_").unwrap_or(name);
     let bytes = matches!(&args[0], Value::List(l) if l.shape().is_bytes());
     if !bytes && !matches!(args[0], Value::Str(_)) {
         return Err(err(format!(
@@ -630,9 +634,24 @@ fn pad(name: &str, args: &[Value]) -> Result<Value, LangError> {
     if signed {
         out.push_str(&t[..1]);
     }
-    out.extend(std::iter::repeat_n(fill, left));
+    // An ASCII fill goes in as bytes, a run at a time.
+    let fill_with = |out: &mut String, n: usize| {
+        if fill.is_ascii() {
+            let run = [fill as u8; 32];
+            let run = std::str::from_utf8(&run).unwrap_or_default();
+            let mut n = n;
+            while n > 0 {
+                let k = n.min(run.len());
+                out.push_str(&run[..k]);
+                n -= k;
+            }
+        } else {
+            out.extend(std::iter::repeat_n(fill, n));
+        }
+    };
+    fill_with(&mut out, left);
     out.push_str(&t[usize::from(signed)..]);
-    out.extend(std::iter::repeat_n(fill, right));
+    fill_with(&mut out, right);
     Ok(Value::Str(crate::Text::from(out)))
 }
 
