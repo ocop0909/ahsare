@@ -31,6 +31,11 @@ if package == "markdown":
     # It is a suite container, not a TestCase.
     unittest.TestSuite.__test__ = False
 assert Path(__import__(package).__file__).resolve().is_relative_to(root)
+if mode == "witness":
+    from witness import evaluate
+
+    print(json.dumps({"values": evaluate(package)}))
+    raise SystemExit(0)
 stack = []
 error = ""
 

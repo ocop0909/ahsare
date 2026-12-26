@@ -1,0 +1,1586 @@
+{
+  "candidates": 82,
+  "cases": [
+    {
+      "additional": {
+        "exact": 1,
+        "inputs": 0,
+        "local": 1,
+        "localPass": 1,
+        "module": 1,
+        "outputs": 0,
+        "passed": 1,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": true,
+      "five": true,
+      "index": 0,
+      "lean": {
+        "exact": 0,
+        "inputs": 411,
+        "local": 3,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 31,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 442
+      },
+      "simulation": {
+        "exact": 1,
+        "inputs": 0,
+        "local": 1,
+        "localPass": 1,
+        "module": 1,
+        "outputs": 0,
+        "passed": 1,
+        "requests": 0,
+        "tokens": 0
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 944,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 42,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 986
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 11,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": true,
+      "five": true,
+      "index": 1,
+      "lean": {
+        "exact": 0,
+        "inputs": 433,
+        "local": 4,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 50,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 483
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 433,
+        "local": 15,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 50,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 483
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 1127,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 50,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 1177
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 1,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": false,
+      "five": true,
+      "index": 2,
+      "lean": {
+        "exact": 0,
+        "inputs": 333,
+        "local": 6,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 39,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 372
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 333,
+        "local": 7,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 39,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 372
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 544,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 54,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 598
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 9,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": true,
+      "five": true,
+      "index": 5,
+      "lean": {
+        "exact": 0,
+        "inputs": 462,
+        "local": 6,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 192,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 654
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 462,
+        "local": 15,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 192,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 654
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 1078,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 137,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 1215
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 2,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": true,
+      "five": true,
+      "index": 6,
+      "lean": {
+        "exact": 0,
+        "inputs": 355,
+        "local": 10,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 37,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 392
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 355,
+        "local": 12,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 37,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 392
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 810,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 36,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 846
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 4,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": true,
+      "five": true,
+      "index": 8,
+      "lean": {
+        "exact": 0,
+        "inputs": 415,
+        "local": 4,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 40,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 455
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 415,
+        "local": 8,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 40,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 455
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 824,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 41,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 865
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 12,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": false,
+      "five": true,
+      "index": 9,
+      "lean": {
+        "exact": 0,
+        "inputs": 427,
+        "local": 7,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 32,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 459
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 427,
+        "local": 19,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 32,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 459
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 954,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 159,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 1113
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 1,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": false,
+      "five": true,
+      "index": 10,
+      "lean": {
+        "exact": 0,
+        "inputs": 407,
+        "local": 3,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 39,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 446
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 407,
+        "local": 4,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 39,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 446
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 633,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 49,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 682
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 12,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": true,
+      "five": true,
+      "index": 13,
+      "lean": {
+        "exact": 0,
+        "inputs": 520,
+        "local": 5,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 192,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 712
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 520,
+        "local": 17,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 192,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 712
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 1175,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 55,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 1230
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 2,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": false,
+      "five": true,
+      "index": 14,
+      "lean": {
+        "exact": 0,
+        "inputs": 495,
+        "local": 8,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 44,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 539
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 495,
+        "local": 10,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 44,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 539
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 1160,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 37,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 1197
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 12,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": false,
+      "five": true,
+      "index": 16,
+      "lean": {
+        "exact": 0,
+        "inputs": 484,
+        "local": 3,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 81,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 565
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 484,
+        "local": 15,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 81,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 565
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 1039,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 50,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 1089
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": false,
+      "five": false,
+      "index": 17,
+      "lean": {
+        "exact": 0,
+        "inputs": 296,
+        "local": 3,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 48,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 344
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 296,
+        "local": 3,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 48,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 344
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 358,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 47,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 405
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": false,
+      "five": false,
+      "index": 22,
+      "lean": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 1,
+        "localPass": 1,
+        "module": 1,
+        "outputs": 0,
+        "passed": 1,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": true,
+      "five": true,
+      "index": 24,
+      "lean": {
+        "exact": 0,
+        "inputs": 376,
+        "local": 3,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 39,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 415
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 1,
+        "localPass": 1,
+        "module": 1,
+        "outputs": 0,
+        "passed": 1,
+        "requests": 0,
+        "tokens": 0
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 990,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 73,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 1063
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": false,
+      "five": true,
+      "index": 25,
+      "lean": {
+        "exact": 0,
+        "inputs": 317,
+        "local": 1,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 39,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 356
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 317,
+        "local": 1,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 39,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 356
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 587,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 37,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 624
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 1,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": false,
+      "five": true,
+      "index": 26,
+      "lean": {
+        "exact": 0,
+        "inputs": 293,
+        "local": 6,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 41,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 334
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 293,
+        "local": 7,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 41,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 334
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 434,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 49,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 483
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 2,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": true,
+      "five": true,
+      "index": 30,
+      "lean": {
+        "exact": 0,
+        "inputs": 391,
+        "local": 1,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 60,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 451
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 391,
+        "local": 3,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 60,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 451
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 1036,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 46,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 1082
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 3,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": true,
+      "five": true,
+      "index": 32,
+      "lean": {
+        "exact": 0,
+        "inputs": 345,
+        "local": 3,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 89,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 434
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 345,
+        "local": 6,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 89,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 434
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 1112,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 35,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 1147
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 12,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": false,
+      "five": false,
+      "index": 33,
+      "lean": {
+        "exact": 0,
+        "inputs": 404,
+        "local": 11,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 66,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 470
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 404,
+        "local": 23,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 66,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 470
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 1024,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 151,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 1175
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 1,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": false,
+      "five": true,
+      "index": 34,
+      "lean": {
+        "exact": 0,
+        "inputs": 329,
+        "local": 6,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 135,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 464
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 329,
+        "local": 7,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 135,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 464
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 585,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 135,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 720
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 12,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": true,
+      "five": true,
+      "index": 40,
+      "lean": {
+        "exact": 0,
+        "inputs": 493,
+        "local": 4,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 40,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 533
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 493,
+        "local": 16,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 40,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 533
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 1094,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 168,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 1262
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": false,
+      "five": true,
+      "index": 41,
+      "lean": {
+        "exact": 0,
+        "inputs": 282,
+        "local": 1,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 50,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 332
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 282,
+        "local": 1,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 50,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 332
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 359,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 68,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 427
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 1,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": false,
+      "five": true,
+      "index": 42,
+      "lean": {
+        "exact": 0,
+        "inputs": 413,
+        "local": 6,
+        "localPass": 0,
+        "module": 1,
+        "outputs": 37,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 450
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 413,
+        "local": 7,
+        "localPass": 0,
+        "module": 1,
+        "outputs": 37,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 450
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 543,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 78,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 621
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 12,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": false,
+      "five": true,
+      "index": 47,
+      "lean": {
+        "exact": 0,
+        "inputs": 434,
+        "local": 4,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 152,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 586
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 434,
+        "local": 16,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 152,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 586
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 992,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 39,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 1031
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 12,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": false,
+      "five": false,
+      "index": 48,
+      "lean": {
+        "exact": 0,
+        "inputs": 405,
+        "local": 11,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 46,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 451
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 405,
+        "local": 23,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 46,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 451
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 920,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 38,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 958
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 1,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": false,
+      "five": true,
+      "index": 49,
+      "lean": {
+        "exact": 0,
+        "inputs": 411,
+        "local": 6,
+        "localPass": 0,
+        "module": 1,
+        "outputs": 37,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 448
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 411,
+        "local": 7,
+        "localPass": 0,
+        "module": 1,
+        "outputs": 37,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 448
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 561,
+        "local": 0,
+        "localPass": 0,
+        "module": 1,
+        "outputs": 37,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 598
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 3,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": true,
+      "five": true,
+      "index": 54,
+      "lean": {
+        "exact": 0,
+        "inputs": 356,
+        "local": 10,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 40,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 396
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 356,
+        "local": 13,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 40,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 396
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 543,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 40,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 583
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 12,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": false,
+      "five": true,
+      "index": 55,
+      "lean": {
+        "exact": 0,
+        "inputs": 391,
+        "local": 7,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 116,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 507
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 391,
+        "local": 19,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 116,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 507
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 1144,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 168,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 1312
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 1,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": false,
+      "five": false,
+      "index": 56,
+      "lean": {
+        "exact": 0,
+        "inputs": 277,
+        "local": 3,
+        "localPass": 0,
+        "module": 1,
+        "outputs": 37,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 314
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 277,
+        "local": 4,
+        "localPass": 0,
+        "module": 1,
+        "outputs": 37,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 314
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 372,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 42,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 414
+      }
+    },
+    {
+      "additional": {
+        "exact": 0,
+        "inputs": 0,
+        "local": 3,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 0,
+        "passed": 0,
+        "requests": 0,
+        "tokens": 0
+      },
+      "first": false,
+      "five": false,
+      "index": 60,
+      "lean": {
+        "exact": 0,
+        "inputs": 339,
+        "local": 3,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 56,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 395
+      },
+      "simulation": {
+        "exact": 0,
+        "inputs": 339,
+        "local": 6,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 56,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 395
+      },
+      "wide": {
+        "exact": 0,
+        "inputs": 1072,
+        "local": 0,
+        "localPass": 0,
+        "module": 0,
+        "outputs": 36,
+        "passed": 0,
+        "requests": 1,
+        "tokens": 1108
+      }
+    }
+  ],
+  "eligible": 36,
+  "exploration": {
+    "additional": {
+      "exact": 1,
+      "inputs": 0,
+      "local": 144,
+      "localPass": 2,
+      "module": 2,
+      "outputs": 0,
+      "passed": 2,
+      "requests": 0,
+      "tokens": 0
+    },
+    "reserve": {
+      "exact": 0,
+      "inputs": 0,
+      "local": 38,
+      "localPass": 0,
+      "module": 0,
+      "outputs": 0,
+      "passed": 0,
+      "requests": 0,
+      "tokens": 0
+    },
+    "simulation": {
+      "exact": 1,
+      "inputs": 10507,
+      "local": 286,
+      "localPass": 2,
+      "module": 5,
+      "outputs": 1835,
+      "passed": 2,
+      "requests": 27,
+      "tokens": 12342
+    }
+  },
+  "first": 11,
+  "five": 24,
+  "retest": {
+    "all": {
+      "exact": 2,
+      "first": 25,
+      "five": 29,
+      "inputs": 12606,
+      "local": 373,
+      "localPass": 6,
+      "module": 6,
+      "outputs": 2666,
+      "passed": 6,
+      "requests": 30,
+      "tested": 36,
+      "tokens": 15272,
+      "unranked": 0
+    },
+    "remaining": {
+      "exact": 0,
+      "first": 4,
+      "five": 4,
+      "inputs": 2089,
+      "local": 67,
+      "localPass": 1,
+      "module": 1,
+      "outputs": 646,
+      "passed": 1,
+      "requests": 5,
+      "tested": 6,
+      "tokens": 2735,
+      "unranked": 0
+    },
+    "same": {
+      "exact": 2,
+      "first": 21,
+      "five": 25,
+      "inputs": 10517,
+      "local": 306,
+      "localPass": 5,
+      "module": 5,
+      "outputs": 2020,
+      "passed": 5,
+      "requests": 25,
+      "tested": 30,
+      "tokens": 12537,
+      "unranked": 0
+    }
+  },
+  "tested": 30,
+  "totals": {
+    "lean": {
+      "exact": 0,
+      "inputs": 11294,
+      "local": 148,
+      "localPass": 0,
+      "module": 3,
+      "outputs": 1905,
+      "passed": 0,
+      "requests": 29,
+      "tokens": 13199
+    },
+    "wide": {
+      "exact": 0,
+      "inputs": 24014,
+      "local": 0,
+      "localPass": 0,
+      "module": 1,
+      "outputs": 1997,
+      "passed": 0,
+      "requests": 29,
+      "tokens": 26011
+    }
+  },
+  "unranked": 1
+}

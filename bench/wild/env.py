@@ -99,7 +99,13 @@ def check(root, c, mode, *nodes):
             cmd,
             check=False,
             capture_output=True,
-            timeout={"suite": 150, "trace": 100, "focus": 55, "fast": 15}[mode],
+            timeout={
+                "suite": 150,
+                "trace": 100,
+                "focus": 55,
+                "fast": 15,
+                "witness": 30,
+            }[mode],
         )
         if p.returncode in (125, 126, 127):
             raise RuntimeError("Docker failed", p.stderr[-300:])

@@ -1,7 +1,7 @@
 name: Unseen Python projects
 on:
   push:
-    branches: [wild/freeze, wild/controls, wild/trial, wild/explore, wild/improved]
+    branches: [wild/freeze, wild/controls, wild/trial, wild/explore, wild/improved, wild/replay]
 permissions:
   contents: read
 jobs:
@@ -175,4 +175,35 @@ jobs:
         if: always()
         with:
           name: improved-${{ matrix.shard }}
+          path: records.jsonl
+
+  replay:
+    needs: guard
+    if: github.ref_name == 'wild/replay'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0,1,2,3,4,5]
+    env:
+      SHARD: ${{ matrix.shard }}
+      PYTHONPATH: ${{ github.workspace }}/scripts:${{ github.workspace }}/bench/live:${{ github.workspace }}/bench/blind
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build -t wild bench/wild
+      - uses: actions/download-artifact@v4
+        with:
+          name: wild-cli
+          path: ${{ runner.temp }}/cli
+      - run: |
+          export AHSARE_CLI="$RUNNER_TEMP/cli/ahsare"
+          chmod +x "$AHSARE_CLI"
+          python3 bench/wild/replay.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: replay-${{ matrix.shard }}
           path: records.jsonl

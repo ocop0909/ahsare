@@ -1,3 +1,6 @@
+import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -75,6 +78,35 @@ class Search(unittest.TestCase):
                 )[0][1][0],
                 "core.py",
             )
+
+    def test_command_with_saved_evidence(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "test_calc.py").write_text(
+                "def test_calc():\n    assert add(2, 1) == 3\n"
+            )
+            path = root / "calc.py"
+            origin = "def add(x,y):\n    return x-y\n"
+            path.write_text(origin)
+            trace = root / "trace.json"
+            trace.write_text(
+                json.dumps(
+                    {
+                        "code": 1,
+                        "counts": {"failed": 1},
+                        "failed": ["test_calc.py::test_calc"],
+                        "hits": [["calc.py", 2, 1, 0, 1]],
+                        "stack": [],
+                    }
+                )
+            )
+            script = Path(__file__).resolve().parents[2] / "scripts/locate_fault.py"
+            out = subprocess.check_output(
+                [sys.executable, script, root, "test_calc.py", "--trace", trace],
+                cwd=root,
+            )
+            self.assertEqual(json.loads(out)["file"], "calc.py")
+            self.assertEqual(path.read_text(), origin)
 
     def test_budget(self):
         code = b"x = 1\n" * 200
