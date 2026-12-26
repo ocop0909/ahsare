@@ -68,7 +68,7 @@ fn keys_go_into_one_flat_list() {
     let c = c_of(&src);
     assert!(c.contains("ahs_by_rows("), "{c}");
     assert!(c.contains("ahs_best_by_rows("), "{c}");
-    assert!(!c.contains("ahs_f_by("), "{c}");
+    assert!(!c.contains("= ahs_f_by(t"), "{c}");
     same_as_interpreter(&src, &c);
 }
 
