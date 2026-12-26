@@ -1007,7 +1007,7 @@ fn fork_stmts(
             value: Expr::Call {
                 name: PAR_FORK.to_string(),
                 args: vec![
-                    Expr::StrLit(name, line),
+                    Expr::StrLit(name.clone(), line),
                     Expr::ListLit(captured.iter().map(|c| Expr::Var(c.clone(), line)).collect(), line),
                 ],
                 line,
@@ -1021,9 +1021,10 @@ fn fork_stmts(
         // statement runs as written (`__par_fork_try`).
         let forked = std::mem::replace(&mut body[k], original.clone());
         body[k] = Stmt::If {
+            // The place it asks for: built programs keep which places proved short there.
             cond: Expr::Call {
                 name: PAR_FORK_TRY.to_string(),
-                args: Vec::new(),
+                args: vec![Expr::StrLit(name.clone(), line)],
                 line,
             },
             then_body: vec![
@@ -2422,6 +2423,9 @@ pub(crate) fn aot_rewrite(program: &Program) -> AotRewrite {
         };
         for f in out.functions.iter_mut() {
             if recursive.contains(f.name.as_str()) {
+                // Two calls of a function that calls itself, side by side
+                // (docs/DESIGN_V184.md).
+                fork_stmts(&mut f.body, &effects, &mut loops.forked, &mut loops.forks);
                 continue;
             }
             aot_loops(&mut f.body, &effects, &mut loops);
@@ -2438,8 +2442,26 @@ pub(crate) fn aot_rewrite(program: &Program) -> AotRewrite {
             crate::desugar::walk_expr(&mut g.init, &mut rewrite);
         }
     }
+    // What each function made for two calls side by side reads besides its parameters.
+    {
+        let effects = Effects::new(program);
+        for f in &loops.forked {
+            let mut outside = BTreeSet::new();
+            stmt_exprs(&f.body, &mut |e| outside.extend(effects.reads_of(e)));
+            for p in &f.params {
+                outside.remove(&p.name);
+            }
+            for s in &f.body {
+                if let Stmt::Let { name, .. } = s {
+                    outside.remove(name);
+                }
+            }
+            loops.reads.insert(f.name.clone(), outside.into_iter().collect());
+        }
+    }
     out.functions.extend(made);
     out.functions.extend(loops.made);
+    out.functions.extend(loops.forked);
     reads.extend(loops.reads);
     AotRewrite {
         program: out,
@@ -2490,6 +2512,9 @@ struct AotLoops {
     count: usize,
     /// The counted `while` loops taken, for the names of what they make.
     whiles: usize,
+    /// The functions made for two calls side by side, and how many.
+    forked: Vec<FnDecl>,
+    forks: usize,
 }
 
 /// For `ahsare build`: in a `for x in a..b` loop whose body makes a call that changes nothing

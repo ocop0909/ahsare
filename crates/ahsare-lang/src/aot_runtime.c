@@ -12086,6 +12086,246 @@ static int ahs_par_spread(AhsParJob *j, int threads) {
 
 static AHS_TLS int ahs_par_inside = 0;
 
+/* Two calls of a function that calls itself, side by side (docs/DESIGN_V184.md): in the top
+   levels of the recursion, the first call goes to a thread kept for it when one is idle, and
+   this thread makes the second. A thread that hands over a call only hands it to a thread
+   idle for it, so it never waits on itself, and the call it hands over may hand over calls
+   in turn. Threads read only values `ahs_par_ready_deep` allows, as for a comprehension; a
+   call that fails makes the statement run as written, for its own error. Not on macOS,
+   where a thread's own values are reached through a call (docs/DESIGN_V117.md). */
+#if AHS_PAR_OK && !defined(AHS_TLS_SLOW)
+#define AHS_FORK_OK 1
+#else
+#define AHS_FORK_OK 0
+#endif
+/* The levels of the recursion where calls go side by side. */
+#define AHS_FORK_DEPTH 24
+/* Two calls that took less than this, in nanoseconds, are made one after the other at that
+   place and level from then on. */
+#define AHS_FORK_SHORT_NS 200000
+
+/* Set on a thread that takes part in calls side by side: it may hand over calls itself. */
+static AHS_TLS int ahs_fork_mine __attribute__((unused)) = 0;
+
+#if AHS_FORK_OK
+typedef struct {
+    AhsParFn fn;
+    void *ctx;
+    AV out;
+    int ok, depth, done;
+} AhsForkTask;
+#ifdef _WIN32
+static AhsSrw ahs_fork_mu, ahs_fork_cv;
+#define AHS_FORK_LOCK() AcquireSRWLockExclusive(&ahs_fork_mu)
+#define AHS_FORK_UNLOCK() ReleaseSRWLockExclusive(&ahs_fork_mu)
+#define AHS_FORK_WAIT(c) SleepConditionVariableSRW(&(c), &ahs_fork_mu, 0xFFFFFFFFUL, 0)
+#define AHS_FORK_WAKE(c) WakeAllConditionVariable(&(c))
+#else
+static pthread_mutex_t ahs_fork_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t ahs_fork_cv = PTHREAD_COND_INITIALIZER;
+#define AHS_FORK_LOCK() pthread_mutex_lock(&ahs_fork_mu)
+#define AHS_FORK_UNLOCK() pthread_mutex_unlock(&ahs_fork_mu)
+#define AHS_FORK_WAIT(c) pthread_cond_wait(&(c), &ahs_fork_mu)
+#define AHS_FORK_WAKE(c) pthread_cond_broadcast(&(c))
+#endif
+static AhsForkTask *ahs_fork_q[64];
+static int ahs_fork_qn, ahs_fork_idle, ahs_fork_made, ahs_fork_active;
+
+/* The time the program has used, in nanoseconds, as the comprehensions read it. */
+static int64_t ahs_fork_now(void) {
+    clock_t c = clock();
+    return c == (clock_t)-1 ? 0 : (int64_t)((double)c * 1e9 / CLOCKS_PER_SEC);
+}
+
+/* One call, under a handler of its own: 0 when it fails. */
+static int ahs_fork_side(AhsParFn fn, void *ctx, size_t side, AV *out) {
+    AhsTry h;
+    ahs_try_enter(&h, 0);
+    if (setjmp(h.jb)) {
+        ahs_release(h.err);
+        return 0;
+    }
+    (void)fn(ctx, side, out);
+    ahs_try_top = h.prev;
+    return 1;
+}
+
+#ifdef _WIN32
+static unsigned long __stdcall ahs_fork_thread(void *arg) {
+#else
+static void *ahs_fork_thread(void *arg) {
+#endif
+    (void)arg;
+    ahs_in_worker = 1;
+    ahs_fork_mine = 1;
+    for (;;) {
+        AhsForkTask *task;
+        AHS_FORK_LOCK();
+        while (ahs_fork_qn == 0) AHS_FORK_WAIT(ahs_fork_cv);
+        task = ahs_fork_q[--ahs_fork_qn];
+        AHS_FORK_UNLOCK();
+        /* As a new thread would start. */
+        ahs_try_top = NULL;
+        ahs_roots_len = 0;
+        ahs_raising_user = 0;
+        ahs_par_inside = 0;
+        ahs_call_depth = task->depth;
+        task->ok = ahs_fork_side(task->fn, task->ctx, 0, &task->out);
+        ahs_par_thread_done();
+        ahs_key_scratch_cap = 0;
+        ahs_key_enc_room.len = ahs_key_enc_room.cap = 0;
+        AHS_FORK_LOCK();
+        __atomic_store_n(&task->done, 1, __ATOMIC_RELEASE);
+        ahs_fork_idle++;
+        AHS_FORK_WAKE(ahs_fork_cv);
+        AHS_FORK_UNLOCK();
+    }
+#ifdef _WIN32
+    return 0;
+#else
+    return NULL;
+#endif
+}
+#endif
+
+/* Whether two calls may go side by side here: threads allowed, a level near the top of the
+   recursion, no comprehension spread meanwhile, and not a place where they proved short. */
+AHS_FN int ahs_fork_try(unsigned char *small) {
+#if AHS_FORK_OK
+    int depth = ahs_call_depth;
+    if (depth < 0 || depth > AHS_FORK_DEPTH) return 0;
+    if (ahs_in_worker && !ahs_fork_mine) return 0;
+    if (__atomic_load_n(&small[depth], __ATOMIC_RELAXED)) return 0;
+    return ahs_par_threads() > 1;
+#else
+    (void)small;
+    return 0;
+#endif
+}
+
+/* `fn` for sides 0 and 1, side by side when a thread is idle for side 0: 1 with both in
+   `out`, 0 when one failed. */
+AHS_FN int ahs_fork_two(AhsParFn fn, void *ctx, AV out[2], unsigned char *small) {
+#if AHS_FORK_OK
+    AhsForkTask task;
+    int queued = 0, here, saved_worker = ahs_in_worker, saved_mine = ahs_fork_mine;
+    int depth = ahs_call_depth;
+    AhsTry *saved_try = ahs_try_top;
+    size_t saved_roots = ahs_roots_len;
+    int64_t began = ahs_fork_now();
+    task.fn = fn;
+    task.ctx = ctx;
+    task.out.tag = AT_UNIT;
+    task.ok = 0;
+    task.depth = depth;
+    task.done = 0;
+    AHS_FORK_LOCK();
+    if (ahs_fork_idle == 0 && ahs_fork_made < ahs_par_threads() - 1 && ahs_fork_made < 63) {
+        int k, started = 0;
+        if (ahs_fork_made == 0) {
+            /* What is read once and kept, read now, before threads read it. */
+            (void)ahs_par_eager();
+            /* The one-character texts are made on first use: all of them now. */
+            for (k = 0; k < 128; k++) {
+                char c = (char)k;
+                (void)ahs_str_char(&c, 1);
+            }
+        }
+#ifdef _WIN32
+        {
+            void *h = CreateThread(NULL, AHS_STACK_BYTES, ahs_fork_thread, NULL, 0x00010000UL, NULL);
+            if (h) {
+                CloseHandle(h);
+                started = 1;
+            }
+        }
+#else
+        {
+            pthread_t th;
+            pthread_attr_t attr;
+            if (pthread_attr_init(&attr) == 0) {
+                if (pthread_attr_setstacksize(&attr, AHS_STACK_BYTES) == 0 &&
+                    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED) == 0 &&
+                    pthread_create(&th, &attr, ahs_fork_thread, NULL) == 0)
+                    started = 1;
+                pthread_attr_destroy(&attr);
+            }
+        }
+#endif
+        if (started) {
+            ahs_fork_made++;
+            ahs_fork_idle++;
+        }
+    }
+    if (ahs_fork_idle > 0) {
+        ahs_fork_idle--;
+        if (ahs_fork_active++ == 0) ahs_par_on = 1;
+        ahs_fork_q[ahs_fork_qn++] = &task;
+        queued = 1;
+        AHS_FORK_WAKE(ahs_fork_cv);
+    }
+    AHS_FORK_UNLOCK();
+    if (!queued) {
+        if (!ahs_fork_side(fn, ctx, 0, &out[0])) return 0;
+        if (!ahs_fork_side(fn, ctx, 1, &out[1])) {
+            ahs_release(out[0]);
+            return 0;
+        }
+        return 1;
+    }
+    ahs_in_worker = 1;
+    ahs_fork_mine = 1;
+    here = ahs_fork_side(fn, ctx, 1, &out[1]);
+    {
+        int spin;
+        for (spin = 0; spin < 20000 && !__atomic_load_n(&task.done, __ATOMIC_ACQUIRE); spin++)
+            ahs_pool_pause();
+    }
+    /* While the first call is not back, this thread takes calls handed over meanwhile: it
+       counts as idle, so the thread making the first call may hand one to it. */
+    AHS_FORK_LOCK();
+    ahs_fork_idle++;
+    while (!__atomic_load_n(&task.done, __ATOMIC_ACQUIRE)) {
+        if (ahs_fork_qn > 0) {
+            AhsForkTask *other = ahs_fork_q[--ahs_fork_qn];
+            AHS_FORK_UNLOCK();
+            ahs_call_depth = other->depth;
+            other->ok = ahs_fork_side(other->fn, other->ctx, 0, &other->out);
+            ahs_call_depth = depth;
+            AHS_FORK_LOCK();
+            __atomic_store_n(&other->done, 1, __ATOMIC_RELEASE);
+            ahs_fork_idle++;
+            AHS_FORK_WAKE(ahs_fork_cv);
+            continue;
+        }
+        AHS_FORK_WAIT(ahs_fork_cv);
+    }
+    ahs_fork_idle--;
+    if (--ahs_fork_active == 0) ahs_par_on = 0;
+    AHS_FORK_UNLOCK();
+    ahs_in_worker = saved_worker;
+    ahs_fork_mine = saved_mine;
+    ahs_try_top = saved_try;
+    ahs_roots_len = saved_roots;
+    ahs_call_depth = depth;
+    if (!ahs_par_eager() && ahs_fork_now() - began < AHS_FORK_SHORT_NS)
+        __atomic_store_n(&small[depth], 1, __ATOMIC_RELAXED);
+    if (here && task.ok) {
+        out[0] = task.out;
+        return 1;
+    }
+    if (here) ahs_release(out[1]);
+    if (task.ok) ahs_release(task.out);
+    return 0;
+#else
+    (void)fn;
+    (void)ctx;
+    (void)out;
+    (void)small;
+    return 0;
+#endif
+}
+
 /* Whether threads may read `v`: a number, a boolean, or a text, whose counts are taken now. */
 AHS_FN int ahs_par_ready(AV v) {
     if (v.tag < AT_STR) return 1;
