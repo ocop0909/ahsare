@@ -1,0 +1,191 @@
+[
+  {
+    "repo": "networkx",
+    "fix": "2fbfa1447c2780e80d357df01e5c940186356a05",
+    "base": "7bae4cac876598a7f4a2b624f7948fea12ee785e",
+    "date": "2026-12-01",
+    "test": "networkx/algorithms/tests/test_chordal.py"
+  },
+  {
+    "repo": "networkx",
+    "fix": "9f6079c0120416599ea5d4018bbaba229ea2e456",
+    "base": "4a72b69adcf22da900710cd39cf6212b9420db12",
+    "date": "2026-09-25",
+    "test": "networkx/algorithms/tests/test_structuralholes.py"
+  },
+  {
+    "repo": "networkx",
+    "fix": "73cb92bbaed12828848f2609340442119e7e0fe8",
+    "base": "a7d049b4992a1f7e9bd376ce7378d3825d0cfa0e",
+    "date": "2026-08-29",
+    "test": "networkx/algorithms/centrality/tests/test_group.py"
+  },
+  {
+    "repo": "networkx",
+    "fix": "6eb2a1db962286b5e26c2ccd8901cfeccd960b44",
+    "base": "c343eb9cd51ba581efb73614b172b4e0c09fe775",
+    "date": "2026-08-04",
+    "test": "networkx/readwrite/tests/test_gexf.py"
+  },
+  {
+    "repo": "networkx",
+    "fix": "139259c6c5479b35ddde9318203ae715b25a3192",
+    "base": "8751d1cfaacd8ca60f0a648abe4ecc13e5dc6b0c",
+    "date": "2026-08-04",
+    "test": "networkx/algorithms/isomorphism/tests/test_ismags.py"
+  },
+  {
+    "repo": "networkx",
+    "fix": "2ebe5f80a114a181e03e18acc9491e45346598c0",
+    "base": "e1193f66d97d45f814616562c052af36526d97af",
+    "date": "2026-07-30",
+    "test": "networkx/algorithms/operators/tests/test_unary.py"
+  },
+  {
+    "repo": "networkx",
+    "fix": "e9eac8a7e04df0b9cdcff8ed1682b3971678f4ed",
+    "base": "195092869192b762fa553ef3a9ca5758e1d83ee3",
+    "date": "2026-07-02",
+    "test": "networkx/generators/tests/test_geometric.py"
+  },
+  {
+    "repo": "networkx",
+    "fix": "f50c0c101368c77d371fc05aaa31fa88e4dcff76",
+    "base": "a52487a5f5589e80b3f287a42b59b312df4561dc",
+    "date": "2026-01-06",
+    "test": "networkx/drawing/tests/test_layout.py"
+  },
+  {
+    "repo": "packaging",
+    "fix": "17517100c95af0ffb8ad304c1cca77258c35c29b",
+    "base": "1eb66ee0a5259a2f6ffb23735bf9a6757abc1e7b",
+    "date": "2026-12-07",
+    "test": "tests/test_tags.py"
+  },
+  {
+    "repo": "packaging",
+    "fix": "ae9d39c13b5f5485b6295eb100b08ef9c3dde852",
+    "base": "332d716676eb934b67ede4054a3e3e0d4022b2d3",
+    "date": "2026-10-13",
+    "test": "tests/test_pylock.py"
+  },
+  {
+    "repo": "packaging",
+    "fix": "0625596e502163179b9a82796aee82c178efc16d",
+    "base": "959bb79c06cb883bf1ecd1ddc94a079294907e0f",
+    "date": "2026-10-05",
+    "test": "tests/test_utils.py"
+  },
+  {
+    "repo": "packaging",
+    "fix": "2602dd07d8bd5d6c54a3ce0e212f52eb2e127f3e",
+    "base": "23669b1b69fb5fffbc773a68fc099166fc847356",
+    "date": "2026-10-01",
+    "test": "tests/test_requirements.py"
+  },
+  {
+    "repo": "packaging",
+    "fix": "b80e6eb0a6c0f61dcaa9b1587f3aab370263dc65",
+    "base": "3db4261366eebeb802574458dd037b3e13515e2e",
+    "date": "2026-08-05",
+    "test": "tests/test_pylock_select.py"
+  },
+  {
+    "repo": "packaging",
+    "fix": "8af75907bf1140071a6a706874fcf1d73cc39c71",
+    "base": "9c6f09ba6b313a561d6a64d988647ff3115e82ae",
+    "date": "2026-07-20",
+    "test": "tests/test_utils.py"
+  },
+  {
+    "repo": "packaging",
+    "fix": "abf000549c2ec5b31357046498d6e4f0f9d7d743",
+    "base": "58c6cd700bdfd33cb3ebfbb9ad5d8cfde4e82f08",
+    "date": "2026-07-20",
+    "test": "tests/test_metadata.py"
+  },
+  {
+    "repo": "packaging",
+    "fix": "256686340e6b9247fae23045715d54bac9b3204c",
+    "base": "1ecb191ad00037cf4d2ae9d468ef1ac594521127",
+    "date": "2026-06-19",
+    "test": "tests/test_tags.py"
+  },
+  {
+    "repo": "packaging",
+    "fix": "82ca37d936dfcfa4d64f57d52d0a24ccfbf1be61",
+    "base": "07265129295b4b95b9143b50e3ce4709f31a8c49",
+    "date": "2026-06-19",
+    "test": "tests/test_tags.py"
+  },
+  {
+    "repo": "packaging",
+    "fix": "ba17fcea2367a70cba21d6bfb0931ae476ee8583",
+    "base": "283811bffee5da95bda6d5332cb88f8b231187a2",
+    "date": "2026-06-08",
+    "test": "tests/test_utils.py"
+  },
+  {
+    "repo": "packaging",
+    "fix": "08bb047794f4e70b157dacef4538b3a6e3492743",
+    "base": "28c299e8a823600dd66d4adeb7c7cc98e11089d2",
+    "date": "2026-06-05",
+    "test": "tests/test_direct_url.py"
+  },
+  {
+    "repo": "packaging",
+    "fix": "553582d9162c761e4ab97ccc6cea43ac14ff2a8b",
+    "base": "00b7e7585715c808687ca2be0cd5fffefc38408f",
+    "date": "2026-03-18",
+    "test": "tests/test_metadata.py"
+  },
+  {
+    "repo": "packaging",
+    "fix": "42d1a7bd5c98e98a6c6acaedd0399c8f4533e269",
+    "base": "0e88c2d78a5ee6cfeb37eef93c75f2b0fc5361c4",
+    "date": "2026-02-10",
+    "test": "tests/test_markers.py"
+  },
+  {
+    "repo": "more-itertools",
+    "fix": "e5e076557ad92641081b5c136fc2f47ae00c36de",
+    "base": "a4e162b0ae81863dbd06843d71966ebda6270b89",
+    "date": "2026-12-10",
+    "test": "tests/test_more.py"
+  },
+  {
+    "repo": "more-itertools",
+    "fix": "f661ed5adececb4dae2a94da964060aedcbf62c0",
+    "base": "df68281d88520d7814eff0afd97d0cc0d496550e",
+    "date": "2026-12-08",
+    "test": "tests/test_recipes.py"
+  },
+  {
+    "repo": "more-itertools",
+    "fix": "c0ede7fcd50340170bc7f428b7b658f6e767a34c",
+    "base": "0fcdde9cce8bfdc3ba5e84711a990a32b74564a4",
+    "date": "2026-11-17",
+    "test": "tests/test_more.py"
+  },
+  {
+    "repo": "click",
+    "fix": "8b44edfff7d9a6c895fa804148c16b3a0bc9efb5",
+    "base": "9c4dfdaebe0e6b2aabc566eb81f6f10eb5cd6ea1",
+    "date": "2026-08-14",
+    "test": "tests/test_termui.py"
+  },
+  {
+    "repo": "click",
+    "fix": "1458800409ed12076f18451889b0857db36aa522",
+    "base": "04ef3a6f473deb2499721a8d11f92a7d2c0912f2",
+    "date": "2026-04-08",
+    "test": "tests/test_options.py"
+  },
+  {
+    "repo": "attrs",
+    "fix": "a572c3a4c558a8b9b48cf989fcd956ab1a279439",
+    "base": "af9c510912ce604a94896cc35c27368d5baf6ae6",
+    "date": "2026-03-14",
+    "test": "tests/test_setattr.py"
+  }
+]

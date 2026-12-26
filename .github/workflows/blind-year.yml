@@ -1,0 +1,51 @@
+name: Frozen repair rules on 2026 changes
+on:
+  push:
+    branches: [blind/year]
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0,1,2,3,4,5,6,7,8]
+    env:
+      BLIND_EXTRA: "1"
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch the verified field preview and exercise the Ahsare rules
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 4 https://github.com/ocop0909/ahsare/releases/download/field-preview-1/ahsare-field-linux-x64.zip -o kit.zip
+          echo 'a9656be731f090522a9266835e9accd5e598de535fad3c7e6f06835bff56ee34  kit.zip' | sha256sum --check
+          unzip -q kit.zip
+          chmod +x ahsare-field/ahsare
+          export AHSARE_CLI="$RUNNER_TEMP/ahsare-field/ahsare"
+          echo "AHSARE_CLI=$AHSARE_CLI" >> "$GITHUB_ENV"
+          cd "$GITHUB_WORKSPACE"
+          python3 bench/blind/localize.py
+      - name: Fetch the repositories used by this shard
+        run: |
+          for repo in networkx/networkx pypa/packaging more-itertools/more-itertools pallets/click python-attrs/attrs; do
+            if python3 -c 'import json,sys; sys.exit(sys.argv[1] not in {r["repo"] for r in json.load(open("bench/blind/fresh.json"))[int(sys.argv[2])::9]})' "${repo##*/}" "$SHARD"; then
+              git clone -q --bare --shallow-since=2025-01-01 "https://github.com/$repo.git" "$RUNNER_TEMP/${repo##*/}.git"
+            fi
+          done
+      - name: Install dependencies for the later checkouts
+        run: |
+          cd bench/blind
+          cp Dockerfile "$RUNNER_TEMP/dockerfile"
+          echo 'RUN pip install --only-binary=:all: numpy==2.2.6 scipy==1.15.3 hypothesis==6.135.9 cloudpickle==3.1.1 pympler==1.1 typing-extensions==4.14.0' >> "$RUNNER_TEMP/dockerfile"
+          docker build -f "$RUNNER_TEMP/dockerfile" -t blind-nx .
+      - run: python3 bench/blind/fresh.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fresh-${{ matrix.shard }}
+          path: fresh.jsonl

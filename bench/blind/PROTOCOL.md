@@ -31,3 +31,9 @@ Before reviewing the second-pass results, freeze nine more records from three pr
 ## Expected exception types
 
 An exploratory follow-up for the first 21 IDs only. The first context pass required the expected exception name to appear elsewhere in the source file. Also permit a class named by pytest.raises when the raised and expected types share a module alias declared by that source file. Test only these new proposals. No production path, task-specific symbol or patch is used to generate them. Report separately because this rule was motivated by a failing test in this set.
+
+## 2026 holdout · 2026 sınaması
+
+Freeze the exact replay solver and rule files at a7820ac. Take all 27 qualifying changes dated 2026 through the same six history endpoints using the additional-project first-parent procedure including merges. Jinja had no matching changes. Give the solver the parent tree and updated test file only. Run it once per case with no model or fallback, then read the reference. Require a reproducible failure with production coverage, green reference module and default suite, and count only identical production bytes in the right file with passing tests and matching suite counts as exact. List other suite passes separately. Keep every failure. This tests later changes in familiar projects. No token comparison.
+
+a7820ac sürümünün tekrar programını ve kurallarını sabitledik. Aynı altı projede aynı son kayıtlara kadar, birleştirmeleri de içeren seçim yöntemiyle 2026 tarihli 27 kayıt bulduk. Jinja’da koşula uyan kayıt çıkmadı. Her projede eski kaynak ve güncel testle tek arama yapıp ardından özgün çözümü okuyoruz. Üretim koduna ulaşan başarısız test ve özgün çözümle geçen modül ve test takımı gerekiyor. Birebir sonuç için doğru dosyanın içeriği ve geçen test takımının sayıları da eşleşmeli. Diğer sonuçları ayrı gösteriyoruz. Bu turda tanıdık projelerdeki yeni değişiklikleri sınıyoruz. Model ve token karşılaştırması yok.
