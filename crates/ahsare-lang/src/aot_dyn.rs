@@ -363,6 +363,9 @@ struct ParSite<'e> {
     deep: bool,
     /// The functions take the element's place after the element (docs/DESIGN_V166.md).
     indexed: bool,
+    /// Threads may read lists and records of plain values to any depth (two calls side by
+    /// side, which read a whole tree: docs/DESIGN_V191.md).
+    whole: bool,
 }
 
 /// One step from a variable to the place an argument names (`xs[i]`, `p.items`).
@@ -2980,6 +2983,7 @@ impl<'p> Emitter<'p> {
             dyn_reads,
             deep,
             indexed,
+            whole: false,
         };
         let (id, px, guard) = self.emit_par_context(&site, elems)?;
         // As for a comprehension: threads read only numbers, booleans and texts, and an
@@ -4418,6 +4422,7 @@ impl<'p> Emitter<'p> {
             // Nothing runs between a comprehension's work ahead and its use.
             deep: true,
             indexed: false,
+            whole: false,
         })
     }
 
@@ -4518,6 +4523,7 @@ impl<'p> Emitter<'p> {
             dyn_reads,
             deep: true,
             indexed: false,
+            whole: true,
         };
         let (id, px, guard) = self.emit_par_context(&site, ParElems::Range("0"))?;
         let two = self.fresh("fk");
@@ -4611,7 +4617,9 @@ impl<'p> Emitter<'p> {
         // Only values a thread may read: numbers, booleans and texts, and records of them
         // where nothing can change one in place meanwhile (docs/DESIGN_V157.md).
         let ready = |v: &str| {
-            if site.deep {
+            if site.whole {
+                format!("ahs_par_ready_all({v})")
+            } else if site.deep {
                 format!("ahs_par_ready_deep({v}, 3)")
             } else {
                 format!("ahs_par_ready({v})")

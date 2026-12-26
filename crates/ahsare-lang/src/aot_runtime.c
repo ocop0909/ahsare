@@ -12766,10 +12766,12 @@ static AHS_TLS int ahs_par_inside = 0;
    levels of the recursion, the first call goes to a thread kept for it when one is idle, and
    this thread makes the second. A thread that hands over a call only hands it to a thread
    idle for it, so it never waits on itself, and the call it hands over may hand over calls
-   in turn. Threads read only values `ahs_par_ready_deep` allows, as for a comprehension; a
-   call that fails makes the statement run as written, for its own error. Not on macOS,
-   where a thread's own values are reached through a call (docs/DESIGN_V117.md). */
-#if AHS_PAR_OK && !defined(AHS_TLS_SLOW)
+   in turn. Threads read only values `ahs_par_ready_all` allows (docs/DESIGN_V191.md); a
+   call that fails makes the statement run as written, for its own error. On macOS, where a
+   thread's own values are reached through a call (docs/DESIGN_V117.md), each thread kept for
+   calls has its values of its own, and the program's thread a copy of its own while calls
+   go side by side, taken back afterwards, as for a comprehension. */
+#if AHS_PAR_OK
 #define AHS_FORK_OK 1
 #else
 #define AHS_FORK_OK 0
@@ -12832,6 +12834,11 @@ static unsigned long __stdcall ahs_fork_thread(void *arg) {
 static void *ahs_fork_thread(void *arg) {
 #endif
     (void)arg;
+#if defined(AHS_TLS_SLOW)
+    AhsHot own;
+    memset(&own, 0, sizeof own);
+    ahs_hot_mine = &own;
+#endif
     ahs_in_worker = 1;
     ahs_fork_mine = 1;
     for (;;) {
@@ -12884,7 +12891,11 @@ AHS_FN int ahs_fork_try(unsigned char *small) {
 AHS_FN int ahs_fork_two(AhsParFn fn, void *ctx, AV out[2], unsigned char *small) {
 #if AHS_FORK_OK
     AhsForkTask task;
-    int queued = 0, here, saved_worker = ahs_in_worker, saved_mine = ahs_fork_mine;
+    int queued = 0, here, saved_worker = ahs_in_worker, saved_mine = ahs_fork_mine, first = 0;
+#if defined(AHS_TLS_SLOW)
+    /* This thread's values while calls go side by side: a copy, taken back afterwards. */
+    AhsHot mine;
+#endif
     int depth = ahs_call_depth;
     AhsTry *saved_try = ahs_try_top;
     size_t saved_roots = ahs_roots_len;
@@ -12935,7 +12946,14 @@ AHS_FN int ahs_fork_two(AhsParFn fn, void *ctx, AV out[2], unsigned char *small)
     }
     if (ahs_fork_idle > 0) {
         ahs_fork_idle--;
-        if (ahs_fork_active++ == 0) ahs_par_on = 1;
+        if (ahs_fork_active++ == 0) {
+            first = 1;
+#if defined(AHS_TLS_SLOW)
+            mine = ahs_hot_main;
+            ahs_hot_mine = &mine;
+#endif
+            ahs_par_on = 1;
+        }
         ahs_fork_q[ahs_fork_qn++] = &task;
         queued = 1;
         AHS_FORK_WAKE(ahs_fork_cv);
@@ -12977,8 +12995,18 @@ AHS_FN int ahs_fork_two(AhsParFn fn, void *ctx, AV out[2], unsigned char *small)
         AHS_FORK_WAIT(ahs_fork_cv);
     }
     ahs_fork_idle--;
-    if (--ahs_fork_active == 0) ahs_par_on = 0;
+    if (--ahs_fork_active == 0) {
+        ahs_par_on = 0;
+#if defined(AHS_TLS_SLOW)
+        /* The thread that started calls side by side ends them last: its values again. */
+        if (first) {
+            ahs_hot_main.roots = mine.roots;
+            ahs_hot_main.roots_cap = mine.roots_cap;
+        }
+#endif
+    }
     AHS_FORK_UNLOCK();
+    (void)first;
     ahs_in_worker = saved_worker;
     ahs_fork_mine = saved_mine;
     ahs_try_top = saved_try;
@@ -13107,6 +13135,57 @@ AHS_FN int ahs_par_ready_deep(AV v, int depth) {
     for (k = 0; k < v.u.d->n; k++)
         if (!ahs_par_ready_deep(v.u.d->vals[k], depth - 1)) return 0;
     return 1;
+}
+
+/* Whether threads may read all of `v`, however deep (docs/DESIGN_V191.md): numbers,
+   booleans, texts (counted now), and lists and records of them to any depth, at most a few
+   million values; a map is never read by threads. For two calls side by side, which read a
+   whole tree. */
+AHS_FN int ahs_par_ready_all(AV v) {
+    AV *stack;
+    size_t n = 0, cap = 64, seen = 0;
+    int ok = 1;
+    if (ahs_par_ready(v)) return 1;
+    if (v.tag != AT_LIST && v.tag != AT_MODEL) return 0;
+    stack = (AV *)malloc(cap * sizeof(AV));
+    if (!stack) return 0;
+    stack[n++] = v;
+    while (n > 0 && ok) {
+        AV x = stack[--n];
+        size_t k, len;
+        AV *kids;
+        if (++seen > ((size_t)1 << 22)) {
+            ok = 0;
+            break;
+        }
+        if (x.tag == AT_LIST) {
+            len = x.u.l->len;
+            kids = x.u.l->items;
+        } else {
+            len = x.u.d->n;
+            kids = x.u.d->vals;
+        }
+        for (k = 0; k < len; k++) {
+            AV c = kids[k];
+            if (ahs_par_ready(c)) continue;
+            if (c.tag != AT_LIST && c.tag != AT_MODEL) {
+                ok = 0;
+                break;
+            }
+            if (n == cap) {
+                AV *more = (AV *)realloc(stack, cap * 2 * sizeof(AV));
+                if (!more) {
+                    ok = 0;
+                    break;
+                }
+                stack = more;
+                cap *= 2;
+            }
+            stack[n++] = c;
+        }
+    }
+    free(stack);
+    return ok;
 }
 
 AHS_FN int ahs_par_ready_items_deep(AV l) {
