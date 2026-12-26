@@ -85,6 +85,32 @@ AHS_INLINE int64_t ahs_i_abs(int64_t a) {
     return a < 0 ? -a : a;
 }
 
+/* The same three, and `-a` and `abs(a)`, in a Python program: past 64 bits the result is a
+   Big (docs/DESIGN_V182.md). */
+AHS_INLINE AV ahs_w_add(int64_t a, int64_t b) {
+    int64_t r;
+    if (!AHS_RARE(__builtin_add_overflow(a, b, &r))) return ahs_int(r);
+    return ahs_big_arith('+', ahs_int(a), ahs_int(b));
+}
+AHS_INLINE AV ahs_w_sub(int64_t a, int64_t b) {
+    int64_t r;
+    if (!AHS_RARE(__builtin_sub_overflow(a, b, &r))) return ahs_int(r);
+    return ahs_big_arith('-', ahs_int(a), ahs_int(b));
+}
+AHS_INLINE AV ahs_w_mul(int64_t a, int64_t b) {
+    int64_t r;
+    if (!AHS_RARE(__builtin_mul_overflow(a, b, &r))) return ahs_int(r);
+    return ahs_big_arith('*', ahs_int(a), ahs_int(b));
+}
+AHS_INLINE AV ahs_w_neg(int64_t a) {
+    if (!AHS_RARE(a == INT64_MIN)) return ahs_int(-a);
+    return ahs_neg(ahs_int(a));
+}
+AHS_INLINE AV ahs_w_abs(int64_t a) {
+    if (!AHS_RARE(a == INT64_MIN)) return ahs_int(a < 0 ? -a : a);
+    return ahs_f_abs(ahs_int(a));
+}
+
 /* Float division and remainder: `ahs_arith` on two numbers that are not both Ints. */
 AHS_INLINE double ahs_d_div(double a, double b) {
     if (AHS_RARE(b == 0.0)) ahs_fail("Division by zero");
@@ -214,6 +240,22 @@ AHS_INLINE AV ahs_q_rem(AV a, AV b) {
         if (!AHS_RARE(b.u.i == 0 || (a.u.i == INT64_MIN && b.u.i == -1))) return ahs_int(a.u.i % b.u.i);
     }
     return ahs_arith('%', a, b);
+}
+
+/* Python's `a % b` and `a // k` of values held as `AV`: two Ints here, the rest in the
+   runtime. */
+AHS_FN AV ahs_f___py_mod(AV a, AV b);
+AHS_FN AV ahs_py_floordivk(AV a, int64_t k);
+AHS_INLINE AV ahs_q_floormod(AV a, AV b) {
+    if (a.tag == AT_INT && b.tag == AT_INT && !AHS_RARE(b.u.i == 0 || b.u.i == -1)) {
+        int64_t r = a.u.i % b.u.i;
+        return ahs_int(r != 0 && (r ^ b.u.i) < 0 ? r + b.u.i : r);
+    }
+    return ahs_f___py_mod(a, b);
+}
+AHS_INLINE AV ahs_q_floordivk(AV a, int64_t k) {
+    if (a.tag == AT_INT) return ahs_int(ahs_i_floordivk(a.u.i, k));
+    return ahs_py_floordivk(a, k);
 }
 
 /* `ahs_cmp`, as a C truth value. */
@@ -689,6 +731,10 @@ AHS_FN AV ahs_f___py_now(void) { return ahs_float((double)time(NULL)); }
 static AV ahs_py_bits(char sign, AV a, AV b) {
     if (a.tag == AT_INT && b.tag == AT_INT)
         return ahs_int(sign == '|' ? (a.u.i | b.u.i) : sign == '&' ? (a.u.i & b.u.i) : (a.u.i ^ b.u.i));
+    if (AHS_RARE((a.tag == AT_BIG || b.tag == AT_BIG) &&
+                 (a.tag == AT_INT || a.tag == AT_BIG || a.tag == AT_BOOL) &&
+                 (b.tag == AT_INT || b.tag == AT_BIG || b.tag == AT_BOOL)))
+        return big_bitop(sign, a, b);
     if (a.tag == AT_BOOL && b.tag == AT_BOOL)
         return ahs_bool(sign == '|' ? (a.u.b | b.u.b) : sign == '&' ? (a.u.b & b.u.b) : (a.u.b ^ b.u.b));
     if (a.tag == AT_LIST && b.tag == AT_LIST) {
@@ -903,8 +949,19 @@ AHS_FN AV ahs_f___py_setgenb(AV n) {
 }
 /* `a % b` with the sign of `b` (`python_mod` in pyrt.rs): for a divisor that cannot be read
    twice. */
+AHS_FN AV ahs_f___py_shl(AV a, AV n) { return ahs_whole_shift(a, n, 1); }
+AHS_FN AV ahs_f___py_shr(AV a, AV n) { return ahs_whole_shift(a, n, 0); }
 AHS_FN AV ahs_f___py_mod(AV a, AV b) {
     AV r = ahs_arith('%', a, b);
+    if (AHS_RARE(r.tag == AT_BIG || b.tag == AT_BIG) && (r.tag == AT_INT || r.tag == AT_BIG) &&
+        (b.tag == AT_INT || b.tag == AT_BIG)) {
+        if (ahs_whole_sign(r) != 0 && ahs_whole_sign(r) != ahs_whole_sign(b)) {
+            AV t = ahs_arith('+', r, b);
+            ahs_release(r);
+            return t;
+        }
+        return r;
+    }
     if (r.tag == AT_INT && b.tag == AT_INT) {
         if (r.u.i != 0 && ((r.u.i < 0) != (b.u.i < 0))) r.u.i += b.u.i;
     } else if (r.tag == AT_FLOAT && (b.tag == AT_FLOAT || b.tag == AT_INT)) {
@@ -918,6 +975,11 @@ AHS_FN AV ahs_f___py_mod(AV a, AV b) {
    division, a whole number however far `a - a % b` is from one. */
 AHS_FN AV ahs_f___py_fdiv(AV a, AV b) {
     double x, y;
+    if (AHS_RARE((a.tag == AT_BIG && b.tag == AT_FLOAT) || (a.tag == AT_FLOAT && b.tag == AT_BIG))) {
+        x = a.tag == AT_FLOAT ? a.u.f : big_to_double(a.u.g);
+        y = b.tag == AT_FLOAT ? b.u.f : big_to_double(b.u.g);
+        return ahs_float(ahs_d_floordiv(x, y));
+    }
     if ((a.tag != AT_FLOAT && a.tag != AT_INT) || (b.tag != AT_FLOAT && b.tag != AT_INT) ||
         (a.tag == AT_INT && b.tag == AT_INT))
         return ahs_arith('/', a, b);
