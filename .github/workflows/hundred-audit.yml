@@ -36,3 +36,33 @@ jobs:
         with:
           name: audit-${{ matrix.shard }}
           path: records.jsonl
+
+  score:
+    needs: audit
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: ${{ github.workspace }}/bench/wild
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: audit-*
+          path: raw
+      - run: |
+          python3 - <<'PY'
+          import json, pathlib
+          rows = [json.loads(line) for p in pathlib.Path("raw").glob("audit-*/records.jsonl") for line in p.read_text().splitlines()]
+          ordered = sorted(rows, key=lambda a:a["index"])
+          pathlib.Path("bench/hundred/results/audit.jsonl").write_text("".join(json.dumps(r)+"\n" for r in ordered))
+          PY
+          python3 bench/hundred/measure.py > bench/hundred/CASES.md
+          python3 bench/hundred/test_measure.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scores
+          path: |
+            bench/hundred/results/audit.jsonl
+            bench/hundred/results/summary.json
+            bench/hundred/CASES.md
