@@ -333,6 +333,17 @@ pub(crate) enum Op {
         b: Src,
         to: u32,
     },
+    /// `a + b` (and `-`, `*`, `<`, `<=`, `>`, `>=`, `==`) of a program whose classes take
+    /// that operator: two numbers at `base` and `base + 1` are answered here, and anything
+    /// else is a [`Op::Call`] of `f`, the operator's function (`habit_ops.rs`,
+    /// docs/DESIGN_V174.md).
+    OCall {
+        op: BinOp,
+        rel: u16,
+        f: u32,
+        base: u32,
+        dst: u32,
+    },
     /// Calls the function `f`; its arguments stand at `base..`, and they and its
     /// statements stand `rel` levels below the body's.
     Call {
@@ -2088,6 +2099,31 @@ impl<'c> Builder<'c> {
                 };
                 self.comp(cc, n1, dst, true, 0);
             }
+            // An operator a class of the program takes: two numbers are answered without
+            // the call.
+            Ex::CallFn(c)
+                if self.map.is_none()
+                    && c.args.len() == 2
+                    && self.fns[c.f as usize].nparams == 2
+                    && operator_of(&self.fns[c.f as usize].name).is_some() =>
+            {
+                let Some(op) = operator_of(&self.fns[c.f as usize].name) else {
+                    unreachable!("matched above")
+                };
+                let base = self.top;
+                for arg in c.args.iter() {
+                    let t = self.alloc();
+                    self.into(arg, n1, t);
+                }
+                self.emit(Op::OCall {
+                    op,
+                    rel: n1 as u16,
+                    f: c.f,
+                    base,
+                    dst,
+                });
+                self.native += 1;
+            }
             Ex::CallFn(c) if self.map.is_none() => {
                 let fns = self.fns;
                 let fc = &fns[c.f as usize];
@@ -3467,6 +3503,23 @@ fn meth_call(
             }
             eval_method_call(target, &m.name, std::slice::from_ref(x))
         }
+        // `xs[a:b]` of a list with whole-number or missing bounds: the part copied from where
+        // the list is, the bounds read where they are.
+        [lo, hi] if &*m.name == "slice" && matches!(target, Value::List(_)) => {
+            let lo = peek(script, slots, consts, *lo)?;
+            let hi = peek(script, slots, consts, *hi)?;
+            match (target, lo, hi) {
+                (Value::List(items), Value::Unit | Value::Int(_), Value::Unit | Value::Int(_)) => {
+                    stdlib::slice_bounds(lo, hi, items.len()).map(|(a, b)| {
+                        Value::List(
+                            crate::list::List::from_items(items.items().slice(a, b))
+                                .shaped(items.shape()),
+                        )
+                    })
+                }
+                _ => eval_method_call(target, &m.name, &[lo.clone(), hi.clone()]),
+            }
+        }
         // `m.get(key, default)` with a text key: read in place, nothing copied but the answer.
         [k, d] if &*m.name == "get" && matches!(target, Value::Map(_)) => {
             let key = peek(script, slots, consts, *k)?;
@@ -3824,6 +3877,22 @@ enum RecPart {
 pub(crate) struct RecMake {
     shape: &'static crate::value::Shape,
     parts: Box<[RecPart]>,
+}
+
+/// The operator of a function `habit_ops.rs` writes for an operator a class takes
+/// (`__py_o_add`), where two numbers give what the plain operator gives.
+fn operator_of(name: &str) -> Option<BinOp> {
+    Some(match name.strip_prefix("__py_o_")? {
+        "add" => BinOp::Add,
+        "sub" => BinOp::Sub,
+        "mul" => BinOp::Mul,
+        "lt" => BinOp::Lt,
+        "le" => BinOp::Le,
+        "gt" => BinOp::Gt,
+        "ge" => BinOp::Ge,
+        "eq" => BinOp::Eq,
+        _ => return None,
+    })
 }
 
 /// [`Op::Rec`]: the record, its given fields taken out of their temporaries.
@@ -5220,6 +5289,28 @@ impl AhsareInterpreter {
                         };
                         call_op!(rel, f, base, dst, true);
                     }
+                    Op::OCall {
+                        op,
+                        rel,
+                        f,
+                        base,
+                        dst,
+                    } => {
+                        let (a, b) = (Src::temp(base), Src::temp(base + 1));
+                        if let (Some(l), Some(r)) = (
+                            peek(&self.script, slots, consts, a),
+                            peek(&self.script, slots, consts, b),
+                        ) {
+                            if let Some(val) = number_plain(op, l, r) {
+                                release_plain(slots, a);
+                                release_plain(slots, b);
+                                put_plain(&mut slots[dst as usize], val);
+                                pc += 1;
+                                continue;
+                            }
+                        }
+                        call_op!(rel, f, base, dst, true);
+                    }
                     Op::Call { rel, f, base, dst } => {
                         call_op!(rel, f, base, dst, true);
                     }
@@ -6413,6 +6504,18 @@ impl AhsareInterpreter {
                 return Ok(Value::Str(joined));
             }
         }
+        // `[x] + rest`, `xs[:i] + xs[i + 1:]`: the right list read where it is, the left one
+        // grown in place when it is a list just made.
+        if op == BinOp::Add && lists_join(&self.script, slots, consts, a, b) {
+            let l = self.take(slots, consts, a)?;
+            if let (Value::List(x), Some(Value::List(y))) =
+                (l, peek(&self.script, slots, consts, b))
+            {
+                let sum = x.join(y);
+                release(slots, b);
+                return Ok(Value::List(sum));
+            }
+        }
         let l = self.take(slots, consts, a)?;
         let r = self.take(slots, consts, b)?;
         if let (Value::Int(x), Value::Int(y)) = (&l, &r) {
@@ -6826,4 +6929,16 @@ impl AhsareInterpreter {
         let idx_val = self.take(act.slots, consts, idx)?;
         self.index_store(var_of(root), op, rhs, idx_val, act)
     }
+}
+
+/// Whether `a + b` is of two lists that join: alike (a list with a list, a tuple with a
+/// tuple) and within the length limit. Their sum keeps the left list's items, grown in place
+/// when nothing else holds that list ([`crate::list::List::join`]).
+#[inline(never)]
+fn lists_join(script: &[Option<Value>], slots: &[Value], consts: &[Value], a: Src, b: Src) -> bool {
+    matches!(
+        (peek(script, slots, consts, a), peek(script, slots, consts, b)),
+        (Some(Value::List(x)), Some(Value::List(y)))
+            if x.alike(y) && x.len().saturating_add(y.len()) <= stdlib::MAX_BUILT_LEN
+    )
 }
