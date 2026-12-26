@@ -1,0 +1,14 @@
+import "@ai/codegen"
+
+# Accept prompts and result types only. The evaluator keeps all labels.
+fn main() uses FS:
+    let args = sys.argv
+    assert len(args)==2, "expected model"
+    let saved = code_load(file_read(args[1]))
+    for i in 0..100:
+        let line = sys.stdin.readline()
+        if line=="": return
+        let request = json_decode_exact(line)
+        assert len(request)==2, "E_REQUEST"
+        print(json_encode(code_candidates(saved,request[0],request[1])))
+    assert sys.stdin.readline()=="", "E_LIMIT"

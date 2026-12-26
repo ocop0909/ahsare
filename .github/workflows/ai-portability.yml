@@ -18,6 +18,12 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p ahsare-cli
+      - name: Train and verify Ahsare function completions on 100 tasks
+        shell: bash
+        run: |
+          cli=target/release/ahsare
+          if [[ -f "$cli.exe" ]]; then cli="$cli.exe"; fi
+          node scripts/check_codegen.mjs "$cli"
       - name: Compare forward, reverse and AdamW step with Ahsare
         shell: bash
         run: |

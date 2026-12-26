@@ -1,0 +1,25 @@
+# The host supplies only public examples and actual interpreter outputs.
+# Inspect disagreements in order of increasing absolute input.
+fn main():
+    let request = json_decode_exact(sys.stdin.readline())
+    let xs = request[0]
+    let examples = request[1]
+    let values = request[2]
+    assert len(examples)>0 and len(examples)<=len(xs), "E_EXAMPLES"
+    var matches = []
+    for i in 0..len(values):
+        let row = values[i]
+        if len(row)==len(xs) and row[0:len(examples)]==examples:
+            matches.push(i)
+    var witness = []
+    if len(matches)>1:
+        for j in len(examples)..len(xs):
+            var choices = []
+            for i in matches:
+                let value = values[i][j]
+                if not choices.contains(value):
+                    choices.push(value)
+            if len(choices)>1:
+                witness = [xs[j],choices]
+                break
+    print(json_encode([matches,witness]))

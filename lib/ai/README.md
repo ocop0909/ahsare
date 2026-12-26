@@ -29,6 +29,7 @@ Run it with `ahsare run --interp --no-return-value file.ahs`. Keep both `update[
 | `@ai/optim` | `zero_state`, `clipped`, `learning_rate`, `adamw` |
 | `@ai/session` | `plan_training`, `start_session`, `train_steps`, `write_session`, `read_session` |
 | `@ai/adapt` | `frozen_features`, `projection_grad`, `adapt_head`, `checked_head` for [output-layer updates](../../docs/AI_ADAPT_TR.md) |
+| `@ai/codegen` | `code_fit`, `code_load`, `code_candidates` for [small integer functions](../../examples/ai/code/README.md) |
 | `@ai/model_io` | `provenance`, `load_decoder` for the older fixed-width format |
 | `@ai/baselines` | `bigram_table`, `bigram_loss`, `mix_next`, `compare_predictors` |
 

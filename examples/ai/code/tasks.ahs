@@ -1,0 +1,59 @@
+# Evaluation only. No imports from the learner or its renderer.
+# The two sets share individual words. Only the first repeats training phrases.
+fn phrases(group: Int) -> List:
+    if group==0:
+        return ["ekle","azalt","ile çarp","alt sınır koy","üst sınır koy","ters fark","mutlak farkı al","büyük mü","küçük mü","eşit mi"]
+    return ["üzerine topla","kadar düş","ile çarpımını hesapla","minimum sınır uygula","maksimum sınır uygula","ters farkı hesapla","mutlak farkı bul","daha büyükse doğru","daha küçükse doğru","tam aynı mı"]
+
+fn oracle(op: Int, x: Int, n: Int):
+    if op==0: return n+x
+    if op==1: return x+(-n)
+    if op==2: return n*x
+    if op==3: return n if x<n else x
+    if op==4: return n if x>n else x
+    if op==5: return n+(-x)
+    if op==6: return n-x if n>x else x-n
+    if op==7: return n<x
+    if op==8: return n>x
+    if op==9: return n==x
+    raise "bad task"
+
+fn evaluate(steps: List, x: Int):
+    var v = x
+    for step in steps:
+        v = oracle(step[0],v,step[1])
+    return v
+
+fn main():
+    var seen = []
+    let probes = [-9,-1,0,3,11]
+    let hidden = [x for x in -32..33 if not probes.contains(x)]
+    assert len(hidden)==60, "split"
+    var state = 9527
+    for group in 0..2:
+        let words = phrases(group)
+        for j in 0..50:
+            let depth = 2+j%2
+            let last = j%10
+            var accepted = false
+            for retry in 0..500:
+                var steps = []
+                var text = []
+                for i in 0..depth:
+                    state = (state*48271)%2147483647
+                    let op = last if i==depth-1 else state%7
+                    state = (state*48271)%2147483647
+                    let n = 1+state%9
+                    steps.push([op,n])
+                    text.push(str(n)+" "+words[op])
+                let visible = [evaluate(steps,x) for x in probes]
+                let targets = [evaluate(steps,x) for x in hidden]
+                let signature = json_encode(visible+targets)
+                if not seen.contains(signature) and not (visible+targets)==[visible[0]]*65:
+                    seen.push(signature)
+                    let kind = "Bool" if last>=7 else "Int"
+                    print(json_encode({"group":group,"prompt":" sonra ".join(text),"kind":kind,"examples":[[probes[i],visible[i]] for i in 0..5],"expected":targets}))
+                    accepted = true
+                    break
+            assert accepted, "task generation"
+    assert len(seen)==100, "task count"

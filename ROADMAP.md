@@ -89,3 +89,5 @@ Use GitHub Actions for builds. The [context and delta experiment](docs/FUNCTION_
 [Local decisions](docs/LOCAL.md) cover [24 verified tasks](docs/LOCAL_CHECKS.md) with no model calls. The [Ahsare examples](examples/ai/README.md) train a classifier and a two-block Transformer from scratch. [Experiment records](docs/AI_RESULTS_TR.md) track [60 AI goals](docs/AI_ROADMAP_TR.md). All 60 have scoped experiments. The [local AI package](lib/ai/README.md) supports resumable training. [Scale trials](docs/AI_SCALE_TR.md) cover Metal products in the forward and backward passes. Keeping tensors and the optimizer resident on the device, improving speed and generalizing to unfamiliar text remain open.
 
 The [next 30 goals](docs/AI_NEXT_TR.md) track larger checkpoints, [output-layer adaptation](docs/AI_ADAPT_TR.md), independent transfer tests, device memory and agent costs. The release remains on hold pending reproducible user-facing gains.
+
+[36 additional goals](docs/AI_CODE_TR.md) cover learning to generate small functions, [testing proposals](examples/ai/code/README.md), resolving ambiguity and evaluating edits on independent projects.

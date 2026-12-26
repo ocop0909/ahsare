@@ -1,0 +1,64 @@
+# Follow-up suite, written after fixing repeated phrases. These reference
+# functions do not call the first benchmark's generator or operation table.
+fn prompts() -> List:
+    return [
+        "üzerine 6 ekle sonra 4 ile çarp",
+        "5 katını al sonra 7 azalt",
+        "sonucu 9 sayıdan çıkar sonra 3 artır",
+        "üst sınır 6 uygula sonra 4 düş",
+        "en az 4 olsun sonra en çok 8 olsun",
+        "2 ile uzaklığı bul sonra 3 ile çarp",
+        "5 ile çarp sonra 2 kadar azalt sonra 9 alt sınır koy",
+        "8 ters fark sonra 3 ters fark",
+        "2 üzerine topla sonra 7 ile mutlak farkı al",
+        "9 yukarıdan sınırla sonra en az 3 olsun sonra 6 çıkar",
+        "5 ile mesafeyi bul sonra 4 ters farkı hesapla",
+        "3 kadar artır sonra 2 katını al sonra 1 kadar azalt",
+        "3 farkını çıkar sonra 7 ile çarpımını bul",
+        "3 ile çarp sonra 4 ile çarp sonra 6 düş",
+        "1 ters farkı hesapla sonra 7 ters farkı hesapla sonra 8 ile çarp",
+        "7 ile mutlak farkı hesapla sonra 6 en çok olsun",
+        "4 katını al sonra 8 eşit mi",
+        "9 kadar azalt sonra 8 daha küçük mü",
+        "5 artır sonra 7 sınırı geçiyor mu",
+        "2 ile uzaklığı bul sonra 6 üzerinde mi",
+        "7 kadar azalt sonra en çok 8 olsun sonra 8 ile aynı mı",
+        "4 ters fark sonra 1 altında mı",
+        "3 alt sınır uygula sonra 2 katını al sonra 9 büyük mü",
+        "2 ters farkı hesapla sonra 9 kadar düş sonra 8 tam eşit mi"
+    ]
+
+fn target(i: Int, x: Int):
+    if i==0: return 4*x+24
+    if i==1: return 5*x-7
+    if i==2: return 12-x
+    if i==3: return min(x-4,2)
+    if i==4: return min(max(4,x),8)
+    if i==5: return 3*abs(2-x)
+    if i==6: return max(9,5*x-2)
+    if i==7: return x-5
+    if i==8: return abs(5-x)
+    if i==9: return max(-3,min(x-6,3))
+    if i==10: return 4-abs(5-x)
+    if i==11: return 2*x+5
+    if i==12: return 7*x-21
+    if i==13: return 12*x-6
+    if i==14: return 48+8*x
+    if i==15: return min(6,abs(7-x))
+    if i==16: return x==2
+    if i==17: return x<17
+    if i==18: return x>2
+    if i==19: return x < -4 or x>8
+    if i==20: return x>=15
+    if i==21: return x>3
+    if i==22: return x>=5
+    if i==23: return x == -15
+    raise "E_CASE"
+
+fn main():
+    let text = prompts()
+    let probes = [-3,0,1,6,9]
+    let hidden = [-100,100]+[x for x in -32..33 if not probes.contains(x)]
+    for i in 0..len(text):
+        let kind = "Int" if i<16 else "Bool"
+        print(json_encode({"prompt":text[i],"kind":kind,"examples":[[x,target(i,x)] for x in probes],"test":[[x,target(i,x)] for x in hidden]}))

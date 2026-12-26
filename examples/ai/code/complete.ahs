@@ -1,0 +1,6 @@
+import "@ai/codegen"
+fn main() uses FS:
+    let args = sys.argv
+    assert len(args)==4, "expected model, Int|Bool and prompt"
+    let saved = code_load(file_read(args[1]))
+    print(code_candidates(saved,args[3],args[2])[0])

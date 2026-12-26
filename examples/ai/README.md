@@ -1,5 +1,7 @@
 # Ahsare ile yapay zekâ yazmak
 
+[Türkçe işlem tarifinden kod üretimi](code/README.md) ile yerel bir sınıflandırıcı eğitin, üç işlev önerisini örneklerle denetleyin ve belirsizliği gösteren girdiyi alın.
+
 [Tek katman uyarlaması](../../docs/AI_ADAPT_TR.md) için `adapt.ahs` ve `scripts/adapt.sh` kullanın. Hazır temel modeli koruyarak başka bir konu için küçük bir çıktı katmanı üretebilirsiniz.
 
 Model kodu [yerel ai paketinde](../../lib/ai/README.md) bulunur. Bu dizindeki `ahsare.toml` paketi göreli yolla yükler. Örnekleri kopyalarken iki dizini ve aralarındaki yolu koruyun.

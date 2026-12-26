@@ -1,0 +1,145 @@
+import "transformer"
+
+# Small, closed expression language. The network predicts operation IDs.
+# Constants are copied as bounded integers. No user text becomes source.
+fn code_ops() -> List:
+    return ["add","sub","mul","floor","cap","reverse","distance","gt","lt","eq"]
+
+fn code_id(items: List, word: String) -> Int:
+    for i in 0..len(items):
+        if items[i]==word: return i
+    return -1
+
+fn word_vector(terms: List, words: List) -> List:
+    var row = [0.0]*len(terms)
+    for word in words:
+        let i = code_id(terms,word)
+        assert i>=0, "E_WORD"
+        row[i] = 1.0
+    return row
+
+fn code_fit(lines: List, seed: Int):
+    let ops = code_ops()
+    var terms = []
+    var labels = []
+    var phrases = []
+    for line in lines:
+        if len(line.trim())>0:
+            let fields = line.split("|")
+            assert len(fields)==2, "E_ROW"
+            let id = code_id(ops,fields[0])
+            assert id>=0, "E_LABEL"
+            let words = fields[1].split()
+            assert len(words)>0 and len(words)<=8, "E_PHRASE"
+            for word in words:
+                assert word.isalpha() and word!="sonra", "E_WORD"
+                if not terms.contains(word): terms.push(word)
+            assert not phrases.contains(words), "E_DUPLICATE"
+            phrases.push(words)
+            labels.push(id)
+    assert len(terms)<=512 and len(labels)<=512, "E_SIZE"
+    for id in 0..len(ops):
+        assert labels.contains(id), "E_MISSING_CLASS"
+    let x = [word_vector(terms,words) for words in phrases]
+    let xt = trans(x)
+    var weights = uniform_matrix(len(terms),len(ops),seed,0.2)
+    var moments = zero_state([weights])
+    let before = cross_entropy(matmul(x,weights),labels,len(labels))[0]
+    for step in 0..48:
+        let pair = cross_entropy(matmul(x,weights),labels,len(labels))
+        let grad = matmul(xt,pair[1])
+        let update = adamw([weights],[grad],moments,0.08,0.01)
+        weights = update[0][0]
+        moments = update[1]
+    let after = cross_entropy(matmul(x,weights),labels,len(labels))[0]
+    assert after<before, "E_LEARNING"
+    return {"format":"ahsare.operations.v1","classes":ops,"terms":terms,"weights":weights,"seed":seed,"samples":len(labels),"before":before,"after":after}
+
+fn code_load(raw: String):
+    assert len(raw)<=262144, "E_SIZE"
+    let model_data = json_decode_exact(raw)
+    assert model_data["format"]=="ahsare.operations.v1" and model_data["classes"]==code_ops(), "E_MODEL"
+    let terms = model_data["terms"]
+    assert len(terms)>0 and len(terms)<=512, "E_SIZE"
+    var seen = []
+    for word in terms:
+        assert word.isalpha() and not seen.contains(word), "E_TERMS"
+        seen.push(word)
+    assert dims(model_data["weights"])==[len(terms),len(code_ops())], "E_SHAPE"
+    for row in model_data["weights"]:
+        for v in row:
+            assert type(v)=="Float" and abs(v)<=100.0, "E_WEIGHT"
+    return model_data
+
+fn render_op(id: Int, x: String, n: Int) -> String:
+    if id==0: return "({x} + {n})"
+    if id==1: return "({x} - {n})"
+    if id==2: return "({x} * {n})"
+    if id==3: return "max({x}, {n})"
+    if id==4: return "min({x}, {n})"
+    if id==5: return "({n} - {x})"
+    if id==6: return "abs({x} - {n})"
+    if id==7: return "({x} > {n})"
+    if id==8: return "({x} < {n})"
+    if id==9: return "({x} == {n})"
+    raise "E_LABEL"
+
+fn code_clause(text: String, terms: List) -> List:
+    var n = 0
+    var words = []
+    for word in text.split():
+        if len(word)==1 and "123456789".contains(word):
+            assert n==0, "E_CONSTANT"
+            n = int(word)
+        else:
+            assert terms.contains(word), "E_WORD"
+            words.push(word)
+    assert n>0 and len(words)>0 and len(words)<=8, "E_CLAUSE"
+    return [word_vector(terms,words),n,words]
+
+# Scores differ from log probabilities by a shared offset per clause.
+fn best_three(entries: List) -> List:
+    var best = []
+    var taken = []
+    for i in 0..min(3,len(entries)):
+        var at = -1
+        for j in 0..len(entries):
+            if not taken.contains(j) and (at<0 or entries[j][0]>entries[at][0]):
+                at = j
+        taken.push(at)
+        best.push(entries[at])
+    return best
+
+fn code_candidates(saved, prompt: String, kind: String) -> List:
+    assert kind=="Int" or kind=="Bool", "E_TYPE"
+    assert len(prompt)<=192, "E_DEPTH"
+    let clauses = " ".join(prompt.split()).split(" sonra ")
+    assert len(clauses)<=3, "E_DEPTH"
+    var beam = [[0.0,"x",[]]]
+    var history = []
+    for i in 0..len(clauses):
+        let clause = code_clause(clauses[i],saved["terms"])
+        let scores = matmul([clause[0]],saved["weights"])[0]
+        let truth = i==len(clauses)-1 and kind=="Bool"
+        # Do not silently reinterpret an arithmetic request as a predicate
+        # (or coerce a Boolean intermediate into the next integer input).
+        if (label_of(scores)>=7)!=truth: raise "E_TYPE_CONFLICT"
+        let start = 7 if truth else 0
+        let end = 10 if truth else 7
+        # A repeated phrase can have a different constant but must
+        # retain its first interpretation along a particular path.
+        var prior = -1
+        for j in 0..len(history):
+            if history[j]==clause[2]: prior = j
+        history.push(clause[2])
+        var entries = []
+        for candidate in beam:
+            for j in start..end:
+                if prior<0 or candidate[2][prior]==j:
+                    let expr = render_op(j,candidate[1],clause[1])
+                    entries.push([candidate[0]+scores[j],expr,candidate[2]+[j]])
+        beam = best_three(entries)
+    var results = []
+    for item in beam:
+        results.push("fn apply(x: Int) -> {kind}:\n    return "+item[1])
+    return results

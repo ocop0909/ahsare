@@ -1,0 +1,22 @@
+import "@ai/codegen"
+
+# Untrained baseline under the same decoder. One vote per word/class
+# occurrence in the training examples. No gradient updates.
+fn main() uses FS:
+    let args = sys.argv
+    assert len(args)==2, "training file"
+    let ops = code_ops()
+    var terms = []
+    var weights = []
+    for line in file_read(args[1]).split("\n"):
+        if len(line.trim())>0:
+            let fields = line.split("|")
+            let id = code_id(ops,fields[0])
+            assert id>=0, "E_LABEL"
+            for word in fields[1].split():
+                if not terms.contains(word):
+                    terms.push(word)
+                    weights.push([0.0]*len(ops))
+                let i = code_id(terms,word)
+                weights[i][id] += 1.0
+    print(json_encode({"format":"ahsare.operations.v1","classes":ops,"terms":terms,"weights":weights}))

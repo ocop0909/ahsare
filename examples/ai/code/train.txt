@@ -1,0 +1,50 @@
+add|ekle
+add|artır
+add|topla
+add|üzerine ekle
+add|kadar artır
+sub|çıkar
+sub|azalt
+sub|düş
+sub|kadar azalt
+sub|farkını çıkar
+mul|çarp
+mul|katını al
+mul|ile çarp
+mul|çarpımını bul
+mul|çarpımını hesapla
+floor|alt sınır koy
+floor|en az olsun
+floor|aşağıdan sınırla
+floor|minimum sınır koy
+floor|alt sınır uygula
+cap|üst sınır koy
+cap|en çok olsun
+cap|yukarıdan sınırla
+cap|maksimum sınır koy
+cap|üst sınır uygula
+reverse|sayıdan sonucu çıkar
+reverse|sonucu sayıdan düş
+reverse|ters fark
+reverse|sonucu bu sayıdan çıkar
+reverse|ters çıkarma yap
+distance|uzaklığı bul
+distance|mutlak farkı al
+distance|mesafeyi hesapla
+distance|aradaki uzaklık
+distance|mutlak farkı hesapla
+gt|büyük mü
+gt|sınırı geçiyor mu
+gt|daha büyük mü
+gt|üzerinde mi
+gt|büyükse doğru
+lt|küçük mü
+lt|sınırın altında mı
+lt|daha küçük mü
+lt|altında mı
+lt|küçükse doğru
+eq|eşit mi
+eq|aynı mı
+eq|tam eşit mi
+eq|eşitse doğru
+eq|ile aynı mı

@@ -1,0 +1,7 @@
+import "@ai/codegen"
+fn main() uses FS:
+    let args = sys.argv
+    assert len(args)==3, "expected training file and seed"
+    let seed = int(args[2])
+    assert seed>0 and seed<2147483647, "E_SEED"
+    print(json_encode(code_fit(file_read(args[1]).split("\n"),seed)))

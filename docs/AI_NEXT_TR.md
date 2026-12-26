@@ -4,7 +4,7 @@
 
 **Yayım kararı.** Geliştirme dalında kal. Parametre artışı, tek eğitim örneğindeki düşüş veya testlerin geçmesi tek başına yayıma yetmez. Bu aşama için önerilen somut kazanım, aynı uyarlama sonucunda iki farklı ortamda yükleme dahil ortanca süreyi en az %20 düşürmek. Karşılaştırma 75. hedefteki düzenle yapılır. Eğitimdeki iyileşmeden ajan token tasarrufu sonucu çıkarılmaz. Yayım öncesinde bağımsız tekrar, hata kontrolleri ve mevcut sürüm sınamaları aranır.
 
-**Durum.** İlk 14 hedef belirtilen örneklerde doğrulandı. 75. hedef açık. Bir sentetik görev iki işletim sisteminde tekrarlandı. İzinli iki gerçek iş yükü ile bellek ve süre ölçümleri bekleniyor. GPU sınaması hız kazancı göstermedi.
+**Durum.** İlk 14 hedef ve 85. hedef belirtilen örneklerde doğrulandı. [91–126 arasındaki yeni hedefler](AI_CODE_TR.md) ayrı izleniyor. 75. hedef açık. Bir sentetik görev iki işletim sisteminde tekrarlandı. İzinli iki gerçek iş yükü ile bellek ve süre ölçümleri bekleniyor. GPU sınaması hız kazancı göstermedi.
 
 ## 1. Büyük modeli çalıştırma
 
@@ -44,7 +44,7 @@
 - [ ] 82. Karakter, bayt ve BPE sözlüklerini aynı eğitim bütçesiyle karşılaştır. Bilinmeyen karakter için kayıpsız geri dönüşü sına.
 - [ ] 83. En az üç başlangıçta daha önce görülmeyen konularda ikili sıklık ve karışım tahmincilerini geçip geçmediğini ölç.
 - [ ] 84. İzinli Ahsare kaynaklarını proje bazında ayır. Aynı işlevin küçük değişikliklerinin sınamaya sızmasını engelle.
-- [ ] 85. Ahsare ile yazılmış modeli 100 ayrı kod tamamlama işinde sına. Ayrıştırma, tip denetimi ve davranış başarısını ayrı say.
+- [x] 85. Ahsare ile yazılmış modeli 100 ayrı kod tamamlama işinde sına. Ayrıştırma, tip denetimi ve davranış başarısını ayrı say. [Deney](../examples/ai/code/README.md) tek tamsayı girdili sınırlı işlevleri kapsar.
 
 ## 6. Ajan maliyeti ve yayım kanıtı
 

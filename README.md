@@ -55,6 +55,7 @@ Ahsare is also a language of its own, with static checks Python does not have, p
 
 **In development for [0.4.0-alpha.14](docs/releases/0.4.0-alpha.14.md)**
 
+- [Train a small Ahsare model to propose integer functions](examples/ai/code/README.md). Compare three candidates on examples and request another input when they disagree.
 - [Adapt only the output layer](docs/AI_ADAPT_TR.md) of an Ahsare model and switch back by omitting the patch. [30 next goals](docs/AI_NEXT_TR.md) track usability, cost and transfer.
 - [Build a model with the local AI package](lib/ai/README.md). Plan a training run, resume AdamW and export weights. [Scale trials](docs/AI_SCALE_TR.md) cover up to 2,383,104 parameters, optional GPU matrix products and a failed transfer test.
 - [Train a two-block Transformer in Ahsare](examples/ai/README.md) from eight Turkish sentences. The example uses reverse-mode differentiation, AdamW and cached decoding. See [the experiments and limits](docs/AI_RESULTS_TR.md) and [60 goals in Turkish](docs/AI_ROADMAP_TR.md).
@@ -378,6 +379,8 @@ The whole syntax on one page, as one program the test suite runs, is [docs/QUICK
    - **MCP server (`ahsare mcp`):** a stdio JSON-RPC server with seven default tools and an [opt-in single saved change](docs/GOALS.md#ownership-and-one-approved-mcp-write). Default tools include `ahsare_context` for compact inspection and preview, `ahsare_capabilities` and `ahsare_check_program` for general programs (the same report and ids as `check --json`, also as `structuredContent`; no tool runs a program), and four AI-DSL/quantization tools.
 
 ## Türkçe özet
+
+[Ahsare kodu öneren model](examples/ai/code/README.md) ve [36 yeni hedef](docs/AI_CODE_TR.md) tek girdili işlevlerle başlıyor.
 
 [30 yeni hedef](docs/AI_NEXT_TR.md) ve [çıktı katmanını uyarlama deneyi](docs/AI_ADAPT_TR.md) geliştirme dalındadır.
 
