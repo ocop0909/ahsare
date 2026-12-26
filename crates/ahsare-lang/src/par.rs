@@ -902,7 +902,12 @@ pub(crate) fn parallelize(program: &mut Program) {
         for (k, g) in program.globals.iter().enumerate() {
             let mut init = g.init.clone();
             let mut changed = false;
+            let mut lazy = std::collections::HashSet::new();
+            crate::desugar::walk_expr(&mut init, &mut |e| lazy_comps(e, &mut lazy));
             crate::desugar::walk_expr(&mut init, &mut |e| {
+                if lazy.contains(&std::ptr::from_mut(e).addr()) {
+                    return;
+                }
                 if let Some(new) = rewrite_comp(e, &effects, &mut made, &mut count) {
                     *e = new;
                     changed = true;
@@ -1153,13 +1158,31 @@ fn rewrite_stmts(
     count: &mut usize,
 ) -> bool {
     let mut changed = rewrite_loops(body, effects, made, count);
+    let mut lazy = std::collections::HashSet::new();
+    crate::desugar::walk_stmts(body, &mut |e| lazy_comps(e, &mut lazy));
     crate::desugar::walk_stmts(body, &mut |e| {
+        if lazy.contains(&std::ptr::from_mut(e).addr()) {
+            return;
+        }
         if let Some(new) = rewrite_comp(e, effects, made, count) {
             *e = new;
             changed = true;
         }
     });
     changed
+}
+
+/// The places of the generators that `all(..)` and `any(..)` walk one element at a time
+/// (`parser::ALL_GEN`): they stop at the first element that settles the answer, so none
+/// is worked out ahead in parallel (docs/DESIGN_V196.md).
+fn lazy_comps(e: &mut Expr, lazy: &mut std::collections::HashSet<usize>) {
+    if let Expr::Call { name, args, .. } = e {
+        if matches!(name.as_str(), crate::parser::ALL_GEN | crate::parser::ANY_GEN) {
+            if let [comp @ Expr::ListComp { .. }] = args.as_mut_slice() {
+                lazy.insert(std::ptr::from_mut(comp).addr());
+            }
+        }
+    }
 }
 
 /// `[item for vars in iter if cond]` as a call of [`PAR_MAP`], when it may run in parallel.
@@ -2093,10 +2116,31 @@ fn while_as_for(st: &Stmt, effects: &Effects<'_>, count: &mut usize) -> Option<V
                 line,
             },
             then_body: vec![
-                Stmt::For {
-                    var,
-                    iter,
-                    body: inner,
+                // From 0, the loop walks the places of the sequence its call reads, as a `for`
+                // over `range(len(xs))` does (docs/DESIGN_V197.md).
+                Stmt::If {
+                    cond: Expr::Binary {
+                        op: BinOp::Eq,
+                        left: Box::new(v(&start_name)),
+                        right: Box::new(Expr::IntLit(0, line)),
+                        line,
+                    },
+                    then_body: vec![Stmt::For {
+                        var: var.clone(),
+                        iter: Expr::Range {
+                            start: Box::new(Expr::IntLit(0, line)),
+                            end: Box::new(v(&end_name)),
+                            line,
+                        },
+                        body: inner.clone(),
+                        line,
+                    }],
+                    else_body: vec![Stmt::For {
+                        var,
+                        iter,
+                        body: inner,
+                        line,
+                    }],
                     line,
                 },
                 Stmt::If {
@@ -3036,18 +3080,46 @@ fn at_place(fit: LoopFit, iter: &Expr) -> LoopFit {
     if !matches!(**start, Expr::IntLit(0, _)) {
         return fit;
     }
-    // Python's `len(xs)`, Ahsare's `xs.len`.
-    let seq = match &**end {
+    // Python's `len(xs)`, Ahsare's `xs.len`; any other end (`n`, a counted `while`'s end)
+    // when the call reads one sequence at the place: the values are worked out as far as the
+    // sequence reaches, and a place past it is the call's own (docs/DESIGN_V197.md).
+    let read_at = |e: &Expr, out: &mut BTreeSet<String>| {
+        visit(e, &mut |x| {
+            if let Expr::Index { target, index, .. } = x {
+                if let (Expr::Var(s, _), Expr::Var(k, _)) = (&**target, &**index) {
+                    if *k == fit.elem {
+                        out.insert(s.clone());
+                    }
+                }
+            }
+        })
+    };
+    let from_end = match &**end {
         Expr::Call { name, args, .. } if name == "len" => match args.as_slice() {
-            [Expr::Var(seq, _)] => seq,
+            [Expr::Var(seq, _)] => Some(seq.clone()),
             _ => return fit,
         },
         Expr::FieldAccess { target, field, .. } if field == "len" => match &**target {
-            Expr::Var(seq, _) => seq,
+            Expr::Var(seq, _) => Some(seq.clone()),
             _ => return fit,
         },
-        _ => return fit,
+        _ => None,
     };
+    let seq = match from_end {
+        Some(seq) => seq,
+        None => {
+            let mut seqs = BTreeSet::new();
+            read_at(&fit.call, &mut seqs);
+            if let Some(g) = &fit.guard {
+                read_at(g, &mut seqs);
+            }
+            match seqs.len() {
+                1 => seqs.into_iter().next().unwrap_or_default(),
+                _ => return fit,
+            }
+        }
+    };
+    let seq = &seq;
     if seq.starts_with("__") || fit.values.is_some() || fit.over.is_some() || !fit.derived.is_empty() {
         return fit;
     }

@@ -2114,6 +2114,23 @@ impl<'c> Builder<'c> {
                 };
                 self.comp(cc, n1, dst, true, 0);
             }
+            // `all(x for x in xs)`, `any(...)` of a program read by Python's rules: a loop
+            // that stops at the first element that settles the answer, with no list made
+            // (docs/DESIGN_V196.md).
+            Ex::CallFn(c)
+                if self.map.is_none()
+                    && matches!(
+                        &*self.fns[c.f as usize].name,
+                        crate::parser::ALL_GEN | crate::parser::ANY_GEN
+                    )
+                    && matches!(&c.args[..], [Ex::Comp(cc)] if comp_native(cc)) =>
+            {
+                let Ex::Comp(cc) = &c.args[0] else {
+                    unreachable!("matched above")
+                };
+                let all = &*self.fns[c.f as usize].name == crate::parser::ALL_GEN;
+                self.comp_settle(cc, n1, dst, all);
+            }
             // An operator a class of the program takes: two numbers are answered without
             // the call.
             Ex::CallFn(c)
@@ -2735,6 +2752,84 @@ impl<'c> Builder<'c> {
         } else {
             self.emit(Op::CompEnd { base, dst });
         }
+        if pairs {
+            self.clear(base + 4, base + 6);
+        }
+        self.native += 1;
+    }
+
+    /// [`Self::comp`] for `all` (`all` true) or `any` of a generator: each element is
+    /// tested as it comes, and the first that is false (for `all`) or true (for `any`)
+    /// ends the walk with that answer; at the end the answer is the other one.
+    fn comp_settle(&mut self, c: &CompEx, n1: usize, dst: u32, all: bool) {
+        let (next, exit, found, end) = (self.label(), self.label(), self.label(), self.label());
+        let pairs = c.vars.len() == 2;
+        let base = self.alloc();
+        for _ in 0..if pairs { 5 } else { 3 } {
+            self.alloc();
+        }
+        let items = match &c.iter {
+            Ex::CallAny(p)
+                if pairs && p.f.is_none() && &*p.name == stdlib::PAIRS_FN && p.args.len() == 1 =>
+            {
+                Some(items_of(&p.args[0]))
+            }
+            Ex::Method(_) if pairs => Some(items_of(&c.iter)).filter(|(_, meth)| *meth),
+            _ => None,
+        };
+        let range = if let Some((target, _)) = items {
+            self.into(target, n1, base);
+            false
+        } else if let Ex::Range(pair) = &c.iter {
+            self.into(&pair[0], n1, base);
+            self.emit(Op::RangeChk { t: base });
+            self.into(&pair[1], n1, base + 1);
+            self.emit(Op::RangeChk { t: base + 1 });
+            true
+        } else {
+            self.into(&c.iter, n1, base);
+            false
+        };
+        self.emit(Op::CompPrep {
+            base,
+            range,
+            cond: c.cond.is_some(),
+            map: false,
+            pairs,
+            items: items.is_some(),
+            meth: items.is_some_and(|(_, meth)| meth),
+            by: 0,
+        });
+        let var = if pairs { base + 4 } else { c.vars[0] };
+        self.emit(Op::CompNext { base, var, exit });
+        let head = self.label();
+        self.place(head);
+        if let [a, b] = c.vars[..] {
+            self.emit(Op::CompSplit { t: var, a, b });
+        }
+        if let Some(cond) = &c.cond {
+            self.jump(cond, n1, false, next);
+        }
+        // The element itself, tested by Python's truth as `all` and `any` test it.
+        self.jump(&c.item, n1, !all, found);
+        self.place(next);
+        self.clear(c.lo, c.hi);
+        self.emit(Op::CompMore {
+            base,
+            var,
+            body: head,
+        });
+        self.place(exit);
+        self.emit(Op::CompEnd { base, dst });
+        let walked = self.konst(&Value::Bool(all));
+        self.emit(Op::Load { dst, src: walked });
+        self.emit(Op::Jmp { to: end });
+        self.place(found);
+        self.clear(c.lo, c.hi);
+        self.emit(Op::CompEnd { base, dst });
+        let settled = self.konst(&Value::Bool(!all));
+        self.emit(Op::Load { dst, src: settled });
+        self.place(end);
         if pairs {
             self.clear(base + 4, base + 6);
         }

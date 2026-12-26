@@ -262,6 +262,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
         raw: false,
         lazy_arg: false,
         last_fn_value: false,
+        lazy_all_any: [false; 2],
         fn_head: false,
         loop_head: false,
         fn_name: None,
@@ -279,6 +280,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, LangError> {
         example_fns: Vec::new(),
         global_names,
     };
+    parser.lazy_all_any = [!own_name(tokens, "all"), !own_name(tokens, "any")];
     parser
         .parse_program()
         .map_err(|e| crate::hints::explain_parse_error(e, tokens, python))
@@ -299,6 +301,7 @@ pub(crate) fn parse_raw(tokens: &[Token]) -> Result<Program, LangError> {
         raw: true,
         lazy_arg: false,
         last_fn_value: false,
+        lazy_all_any: [false; 2],
         fn_head: false,
         loop_head: false,
         fn_name: None,
@@ -334,6 +337,11 @@ const INTERP_DEPTH_COST: usize = 4;
 
 /// Name bound by `for xs:` and `xs where cond` to the current element.
 pub const IT: &str = "it";
+
+/// `all(...)` and `any(...)` of a sole generator expression in a program read by Python's
+/// rules: helpers of `habit_calls.rs` that `vm.rs` runs as a loop that stops early.
+pub(crate) const ALL_GEN: &str = "__py_allg";
+pub(crate) const ANY_GEN: &str = "__py_anyg";
 
 struct Parser<'a> {
     tokens: &'a [Token],
@@ -383,6 +391,9 @@ struct Parser<'a> {
     global_names: Vec<String>,
     /// Whether the last `fn` parsed was `fn name(...) = value`.
     last_fn_value: bool,
+    /// The program gives `all` and `any` no meaning of its own (a `def`, a name set or
+    /// passed on): only then are they the built-ins that stop early (docs/DESIGN_V196.md).
+    lazy_all_any: [bool; 2],
     /// Whether the line being parsed is in the head of a function body, where contract lines
     /// stand: no statement of the body has been parsed yet.
     fn_head: bool,
@@ -413,6 +424,21 @@ enum ContractKind {
 /// Contract words (`requires`, `ensures`, `example` and their Turkish forms) that the program
 /// declares as functions (`fn example(x):`, `example(x) = ...`, a method) or as a model: there the word
 /// keeps its old meaning everywhere, so no program written before contract lines changes.
+/// Whether `word` is anything in `tokens` but a call of the built-in: a function of that
+/// name (`def word(` or `fn word(`), or the name written without a call after it.
+fn own_name(tokens: &[Token], word: &str) -> bool {
+    tokens.iter().enumerate().any(|(i, t)| {
+        matches!(&t.kind, TokenKind::Ident(w) if w == word)
+            && (!matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokenKind::LParen))
+                || matches!(
+                    i.checked_sub(1).map(|p| &tokens[p].kind),
+                    Some(TokenKind::Kw(Keyword::Fn))
+                )
+                || matches!(i.checked_sub(1).map(|p| &tokens[p].kind),
+                    Some(TokenKind::Ident(d)) if d == "def"))
+    })
+}
+
 fn declared_contract_words(tokens: &[Token]) -> Vec<String> {
     let mut found = Vec::new();
     for (i, t) in tokens.iter().enumerate() {
@@ -5816,15 +5842,27 @@ impl<'a> Parser<'a> {
                         self.lazy_arg = false;
                         let args = self.parse_arg_list()?;
                         self.expect_kind(&TokenKind::RParen, ")")?;
-                        // `any(f(x) for x in xs)`: marked for `habit_anyall`.
+                        // `any(f(x) for x in xs)`: marked for `habit_anyall`, unless the
+                        // program gives the name a meaning of its own (docs/DESIGN_V196.md).
                         let line = if self.lazy_arg
                             && self.python
                             && !self.raw
-                            && matches!(name.as_str(), "any" | "all")
+                            && match name.as_str() {
+                                "all" => self.lazy_all_any[0],
+                                "any" => self.lazy_all_any[1],
+                                _ => false,
+                            }
                         {
                             line | crate::ast::LAZY_CALL_LINE
                         } else {
                             line
+                        };
+                        // Marked, the call also names the helper that takes the elements one
+                        // at a time, wherever it stands (docs/DESIGN_V196.md).
+                        let name = match name.as_str() {
+                            "all" if line & crate::ast::LAZY_CALL_LINE != 0 => ALL_GEN.to_string(),
+                            "any" if line & crate::ast::LAZY_CALL_LINE != 0 => ANY_GEN.to_string(),
+                            _ => name,
                         };
                         self.lazy_arg = false;
                         Ok(Expr::Call { name, args, line })
@@ -6106,6 +6144,7 @@ impl<'a> Parser<'a> {
                         raw: false,
                         lazy_arg: false,
                         last_fn_value: false,
+        lazy_all_any: [false; 2],
                         fn_head: false,
                         loop_head: false,
                         fn_name: None,
@@ -6210,6 +6249,7 @@ impl<'a> Parser<'a> {
             raw: false,
             lazy_arg: false,
             last_fn_value: false,
+        lazy_all_any: [false; 2],
             fn_head: false,
             loop_head: false,
             fn_name: None,
