@@ -2027,43 +2027,6 @@ mod outside {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_twister_draws_what_python_draws() {
-        // `random.seed(42); random.random()` and two more in CPython.
-        let mut t = Twister::from_int(42);
-        assert_eq!(t.unit(), 0.6394267984578837);
-        assert_eq!(t.unit(), 0.025010755222666936);
-        assert_eq!(t.unit(), 0.27502931836911926);
-    }
-
-    #[test]
-    fn dates_go_there_and_back() {
-        for z in (-719_162..2_932_896).step_by(97) {
-            let (y, m, d) = civil_from_days(z);
-            assert_eq!(days_from_civil(y, m, d), z);
-            assert!(d <= month_days(y, m));
-        }
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-    }
-
-    #[test]
-    fn wildcards_match_whole_names() {
-        let m = |n: &str, p: &str| {
-            wildcard(
-                &n.chars().collect::<Vec<_>>(),
-                &p.chars().collect::<Vec<_>>(),
-            )
-        };
-        assert!(m("a.txt", "*.txt") && m("abc", "a?c") && m("x1", "x[0-9]") && m("", "*"));
-        assert!(!m("a.txt", "*.tx") && !m("x1", "x[!0-9]") && !m("ab", "a"));
-        assert!(m("aXbXc", "a*X*c") && m("[a", "[a"));
-    }
-}
-
 /// Whether Python's type of `v` has the attribute `name`: `None` for a value whose type is not
 /// one of these, and for a name of the `__` kind, which this does not know.
 fn builtin_has(v: &Value, name: &str) -> Option<bool> {
@@ -2112,5 +2075,42 @@ fn py_type(v: &Value) -> &'static str {
         Value::List(_) => "list",
         Value::Unit => "NoneType",
         _ => "object",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_twister_draws_what_python_draws() {
+        // `random.seed(42); random.random()` and two more in CPython.
+        let mut t = Twister::from_int(42);
+        assert_eq!(t.unit(), 0.6394267984578837);
+        assert_eq!(t.unit(), 0.025010755222666936);
+        assert_eq!(t.unit(), 0.27502931836911926);
+    }
+
+    #[test]
+    fn dates_go_there_and_back() {
+        for z in (-719_162..2_932_896).step_by(97) {
+            let (y, m, d) = civil_from_days(z);
+            assert_eq!(days_from_civil(y, m, d), z);
+            assert!(d <= month_days(y, m));
+        }
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+    }
+
+    #[test]
+    fn wildcards_match_whole_names() {
+        let m = |n: &str, p: &str| {
+            wildcard(
+                &n.chars().collect::<Vec<_>>(),
+                &p.chars().collect::<Vec<_>>(),
+            )
+        };
+        assert!(m("a.txt", "*.txt") && m("abc", "a?c") && m("x1", "x[0-9]") && m("", "*"));
+        assert!(!m("a.txt", "*.tx") && !m("x1", "x[!0-9]") && !m("ab", "a"));
+        assert!(m("aXbXc", "a*X*c") && m("[a", "[a"));
     }
 }
